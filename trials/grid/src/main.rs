@@ -49,6 +49,8 @@ struct Grid {
     target: Entity<TextareaState>,
     side: Side,
     short: bool,
+    /// Left and Right in Hebrew and Arabic: as seen on the screen, or in the order of reading.
+    as_seen: bool,
     look: Look,
     key_at: Option<Instant>,
     typed: bool,
@@ -128,6 +130,7 @@ impl Grid {
             target,
             side: Side::Target,
             short: true,
+            as_seen: false,
             look,
             key_at: None,
             typed: false,
@@ -487,6 +490,7 @@ impl Grid {
         };
         let s_text = s.source.clone();
         let t_text = s.target.clone();
+        let rtl = tags::right_to_left(&t_text);
         let draft = s.state == State::Draft;
         let (source, target) = if open {
             (
@@ -534,7 +538,11 @@ impl Grid {
                     )
                 })
                 .children(missing.into_iter().enumerate().map(|(n, tag)| {
-                    let name = if short { tag.1.clone() } else { tag.0.clone() };
+                    let name = if short {
+                        tags::facing(&tag.1, rtl)
+                    } else {
+                        tag.0.clone().into()
+                    };
                     div()
                         .id(("missing", ix * 1000 + n))
                         .role(Role::Button)
@@ -709,7 +717,11 @@ impl Grid {
                 move |t: &gpui_kit::component::input::InlineTokenContext,
                       _: &mut Window,
                       _: &mut App| {
-                    chip(t.token().label().clone(), t.is_selected(), look)
+                    chip(
+                        tags::facing(t.token().label(), t.is_rtl()),
+                        t.is_selected(),
+                        look,
+                    )
                 },
             );
         let area = area.readonly(!writable).aria_label(name);
@@ -786,6 +798,25 @@ impl Grid {
                         "Show short tags"
                     })
                     .on_click(cx.listener(|this, _, window, cx| this.set_short(window, cx))),
+            )
+            .child(
+                Button::new("arrows")
+                    .ghost()
+                    .small()
+                    .label(if self.as_seen { "Arrow keys: as seen" } else { "Arrow keys: as read" })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.as_seen = !this.as_seen;
+                        let as_seen = this.as_seen;
+                        for state in [&this.source, &this.target] {
+                            state.update(cx, |s, _| s.set_visual_arrows(as_seen));
+                        }
+                        this.note = if as_seen {
+                            "Hebrew and Arabic: the cursor always goes where the arrow points.".into()
+                        } else {
+                            "Hebrew and Arabic: the cursor goes in the order of reading, as in Windows and Chrome.".into()
+                        };
+                        cx.notify();
+                    })),
             )
             .child(
                 Button::new("look")

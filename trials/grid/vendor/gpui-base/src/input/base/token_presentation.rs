@@ -12,6 +12,7 @@ pub struct InlineTokenContext {
     readonly: bool,
     line_height: Pixels,
     available_width: Pixels,
+    rtl: bool,
 }
 impl InlineTokenContext {
     pub fn token(&self) -> &InlineToken {
@@ -28,6 +29,15 @@ impl InlineTokenContext {
     }
     pub fn is_readonly(&self) -> bool {
         self.readonly
+    }
+    /// Whether the text around the token reads right to left. Known when it is drawn, not when it
+    /// is measured, so it must not change the token's width.
+    pub fn is_rtl(&self) -> bool {
+        self.rtl
+    }
+    pub(super) fn with_rtl(mut self, rtl: bool) -> Self {
+        self.rtl = rtl;
+        self
     }
     pub fn line_height(&self) -> Pixels {
         self.line_height
@@ -231,6 +241,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             readonly: self.readonly,
             line_height,
             available_width: width,
+            rtl: false,
         }
     }
     /// The token starting at `start`, paired with the listener that opens it.

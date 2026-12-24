@@ -3459,7 +3459,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     layout.lines[ix].position_for_index(span.range().start - start, layout, false)
                 {
                     // Where its line reads right to left, a token starts at its right edge.
-                    if layout.lines[ix].is_rtl_at(span.range().start - start) {
+                    let rtl = layout.lines[ix].is_rtl_at(span.range().start - start);
+                    if rtl {
                         let width = state
                             .token_layout_cache
                             .as_ref()
@@ -3468,7 +3469,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                         position.x -= width;
                     }
                     placements.push((
-                        state.token_context(span, layout.line_height, width),
+                        state.token_context(span, layout.line_height, width).with_rtl(rtl),
                         bounds.origin + position + point(layout.text_origin_x, y),
                     ));
                 }
@@ -3478,9 +3479,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         let mut out = Vec::new();
         let mut token_bounds = std::collections::HashMap::new();
         for (token, origin) in placements {
+            // What was drawn to be measured did not know its direction yet.
             let (mut element, element_size) = match measured.remove(&token.range().start) {
-                Some(found) => found,
-                None => {
+                Some(found) if !token.is_rtl() => found,
+                _ => {
                     let mut element = self.token_element(&token, window, cx);
                     let element_size = element.layout_as_root(
                         size(

@@ -363,7 +363,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         after: bool,
         left: bool,
     ) -> Option<(usize, bool)> {
-        if self.masked || self.is_code_editor() {
+        if !self.visual_arrows || self.masked || self.is_code_editor() {
             return None;
         }
         let point = self.text.offset_to_point(offset);
@@ -375,6 +375,27 @@ impl<M: InputModeKind> InputBaseState<M> {
             None if left == rtl => (self.next_boundary(start + line.len()), false),
             None => (self.previous_boundary(start), true),
         })
+    }
+
+    /// In a line with right-to-left text there are two customs. By the order of reading (`false`, as
+    /// Windows and Chrome do): the arrow that points where the line goes always goes on to the next
+    /// character, so in a word of the other direction the caret moves against the arrow. By what is
+    /// seen (`true`, as macOS and Firefox do): the caret always moves the way the arrow points.
+    pub fn set_visual_arrows(&mut self, visual: bool) {
+        self.visual_arrows = visual;
+    }
+
+    /// Whether a caret that has just passed the character before `offset` stays against it, so that
+    /// it is seen to move over that character where the direction changes.
+    pub(super) fn attaches_back(&self, offset: usize) -> bool {
+        if self.masked || self.is_code_editor() {
+            return false;
+        }
+        let point = self.text.offset_to_point(offset);
+        self.last_layout
+            .as_ref()
+            .and_then(|layout| layout.line(point.row))
+            .is_some_and(|line| line.has_rtl() && !line.wraps_at(point.column))
     }
 
     /// Moves every caret with [`Self::visual_target`]; `false` when no line needs it.
@@ -500,7 +521,8 @@ impl<M: InputModeKind> InputBaseState<M> {
                 } else {
                     sel.end
                 };
-                (offset, s.preferred_column_for(offset), false)
+                let after = s.attaches_back(offset);
+                (offset, s.preferred_column_for_with_affinity(offset, after), after)
             },
             None,
             window,

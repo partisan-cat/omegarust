@@ -2101,6 +2101,15 @@ impl LineLayout {
         self.wrapped_lines.iter().any(|line| line.has_rtl())
     }
 
+    /// Whether a wrapped row ends at `offset` and another follows.
+    pub(crate) fn wraps_at(&self, offset: usize) -> bool {
+        let mut end = 0;
+        self.wrapped_lines[..self.wrapped_lines.len().saturating_sub(1)].iter().any(|line| {
+            end += line.len;
+            end == offset
+        })
+    }
+
     /// The place next to the caret on its left or right, as it is seen; the first `None` when the
     /// line has no right-to-left text to make that differ from the order of the source, the second
     /// when the caret leaves the line there. `rtl` is the direction of the line.

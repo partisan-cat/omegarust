@@ -12,11 +12,14 @@ Rows 1 to 12 say it themselves. For gate A:
 | What | Good when |
 |---|---|
 | Japanese or Chinese keyboard, row 3 | the list of words opens at the caret; Enter picks a word and does not leave the row |
-| Hebrew and Arabic, rows 4 and 5 | the order is right, clicks land where pressed, arrows always go the way they point |
+| Hebrew and Arabic, rows 4 and 5 | the order is right, clicks land where pressed, the arrow of a tag points to what it holds, and native speakers say which `Arrow keys` they expect |
 | `Test typing` | the 95% figure is under 16 ms |
 | `Test scrolling`, and by hand | no jerks to the eye, with the pointer over any column; the 95% figure of "worked out" is under 16 ms |
 | Narrator (Ctrl+Win+Enter), any row | it reads the translation aloud when the row opens, and the source after Tab |
 | Memory, at the bottom | under 150 MB |
+
+`Arrow keys: as read` goes on in the order of reading, as Windows and Chrome do: inside an English name in a Hebrew
+sentence, Left moves right. `as seen` always goes where the arrow points, as macOS and Firefox do.
 
 `Copy report` puts the figures in the clipboard.
 

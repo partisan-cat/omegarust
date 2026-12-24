@@ -3,7 +3,10 @@
 
 use std::{ops::Range, sync::LazyLock};
 
-use gpui_kit::component::input::{InlineToken, InputContent};
+use gpui_kit::{
+    SharedString,
+    component::input::{InlineToken, InputContent},
+};
 use regex::Regex;
 
 /// Tags and placeholders: `<b>`, `{0}`, `{{name}}`, `${name}`, `%s`, `%1$@`, `[player]`, `\n`.
@@ -122,6 +125,22 @@ pub fn content(text: &str, names: &Names, short: bool) -> InputContent {
     c
 }
 
+/// A short name as it stands in the text: between right-to-left words an opening tag is on the right of what it
+/// holds, so its arrow turns, as a bracket does.
+pub fn facing(name: &str, rtl: bool) -> SharedString {
+    let name = name.trim();
+    if !rtl {
+        return name.to_string().into();
+    }
+    if let Some(n) = name.strip_suffix('▸') {
+        format!("◂{n}").into()
+    } else if let Some(n) = name.strip_prefix('◂') {
+        format!("{n}▸").into()
+    } else {
+        name.to_string().into()
+    }
+}
+
 /// Whether a text runs from right to left: its first letter with a direction decides.
 pub fn right_to_left(text: &str) -> bool {
     let mut rest = text;
@@ -170,6 +189,15 @@ mod tests {
         let n = Names::of("{0} {0} <b>x</b>");
         let m: Vec<_> = n.missing("{0} <b>x").into_iter().map(|(t, _)| t).collect();
         assert_eq!(m, ["{0}", "</b>"]);
+    }
+
+    #[test]
+    fn arrows_face_what_the_tag_holds() {
+        assert_eq!(facing("1▸", false), "1▸");
+        assert_eq!(facing("1▸", true), "◂1");
+        assert_eq!(facing("◂1", true), "1▸");
+        assert_eq!(facing("2", true), "2");
+        assert_eq!(facing("<b>", true), "<b>");
     }
 
     #[test]

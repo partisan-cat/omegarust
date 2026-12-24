@@ -37,8 +37,9 @@ Git's own data are in `C:\OmegaRust` (`tools/first-setup.cmd` set this up). Neve
 - 2026-12-24: project set up; the confirmation rules in the core, with tests. **Next: module 0**, the answer key from
   the Java version and the trial grid in GPUI Kit.
 - 2026-12-24: the trial grid (`trials/grid`, run with `tools/run-grid.cmd`). On Guido's Windows: 124 MB with 50,000
-  segments, a key press drawn within 10 ms and scrolling pictures within 8.8 ms (95%); Japanese input, Narrator and
-  clicks in Hebrew and Arabic are fine. He found two faults, corrected and seen working on Linux: the arrow keys in
-  Hebrew and Arabic, and the wheel over the source and target columns. **To pass gate A he still checks those two and
-  Chinese input.** It uses a corrected copy of one part of the toolkit (`trials/grid/vendor/gpui-base/CHANGED.md`).
-  Then: the answer key.
+  segments, a key press drawn within 10 ms and scrolling pictures within 8.8 ms (95%); Japanese input, Narrator, clicks
+  and the wheel are fine. **Still to check for gate A:** Chinese input, and the arrow keys in Hebrew and Arabic. These
+  have two customs (`Arrow keys` in the toolbar): in the order of reading, the default, which makes the same steps as
+  Chrome in nine test sentences, or as seen. Native speakers choose the default; the program should offer both, as Word
+  does. It uses a corrected copy of one part of the toolkit (`trials/grid/vendor/gpui-base/CHANGED.md`). Then: the
+  answer key.

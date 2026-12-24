@@ -558,6 +558,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) show_whitespaces: bool,
     /// This flag tells the renderer to prefer the end of the current visual line.
     pub(crate) cursor_line_end_affinity: bool,
+    /// Left and Right go by what is seen, not by the order of reading.
+    pub(super) visual_arrows: bool,
     pub(super) pattern: Option<regex::Regex>,
     pub(super) validate: Option<Box<dyn Fn(&str, &mut App) -> bool + 'static>>,
     /// The step strategy for [`super::NumberInput`] to increment/decrement.
@@ -1193,6 +1195,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             _subscriptions,
             _pending_update: false,
             cursor_line_end_affinity: false,
+            visual_arrows: false,
             auto_scroll: AutoScroll::default(),
         }
     }
@@ -1949,7 +1952,8 @@ impl<M: InputModeKind> InputBaseState<M> {
                 if let Some(to) = s.visual_target(at, s.line_end_affinity_for(sel), true) {
                     to
                 } else if mirrored {
-                    (s.next_boundary(at), false)
+                    let to = s.next_boundary(at);
+                    (to, s.attaches_back(to))
                 } else {
                     (s.previous_boundary(at), false)
                 }
@@ -1969,7 +1973,8 @@ impl<M: InputModeKind> InputBaseState<M> {
                 } else if mirrored {
                     (s.previous_boundary(at), false)
                 } else {
-                    (s.next_boundary(at), false)
+                    let to = s.next_boundary(at);
+                    (to, s.attaches_back(to))
                 }
             },
             false,
