@@ -3,3 +3,5 @@ target/
 .cargo/config.toml
 .SynologyWorkingDirectory/
 desktop.ini
+# test files that belong to other projects (docs/SAMPLES.md)
+samples/

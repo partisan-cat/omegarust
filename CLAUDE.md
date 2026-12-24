@@ -6,6 +6,7 @@ commands, explain plainly, and keep "compiled", "ran" and "seen working" apart. 
 
 ## Where things are
 - `docs/ROADMAP.md`: the 14 modules, what goes in each, and when each is done. **Work on one module at a time.**
+- `trials/`: throwaway programs that answer a question; outside the workspace and the checks on GitHub.
 - `docs/DECISIONS.md`: Guido's decisions. Read the entry before changing what it covers.
 - The Java version, `C:\OmegaQ\Source`: **read only, never change it from here.** Its `FEATURES.md` and
   `docs/DECISIONS.md` say how each feature behaves; its tests and samples are the answer key.
@@ -35,3 +36,9 @@ Git's own data are in `C:\OmegaRust` (`tools/first-setup.cmd` set this up). Neve
 ## State
 - 2026-12-24: project set up; the confirmation rules in the core, with tests. **Next: module 0**, the answer key from
   the Java version and the trial grid in GPUI Kit.
+- 2026-12-24: the trial grid (`trials/grid`, run with `tools/run-grid.cmd`). On Guido's Windows: 124 MB with 50,000
+  segments, a key press drawn within 10 ms and scrolling pictures within 8.8 ms (95%); Japanese input, Narrator and
+  clicks in Hebrew and Arabic are fine. He found two faults, corrected and seen working on Linux: the arrow keys in
+  Hebrew and Arabic, and the wheel over the source and target columns. **To pass gate A he still checks those two and
+  Chinese input.** It uses a corrected copy of one part of the toolkit (`trials/grid/vendor/gpui-base/CHANGED.md`).
+  Then: the answer key.
