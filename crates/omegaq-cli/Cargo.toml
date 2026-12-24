@@ -1,0 +1,16 @@
+[package]
+name = "omegaq-cli"
+description = "The omegaq command: OmegaQ's core without any window."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "omegaq"
+path = "src/main.rs"
+
+[lints]
+workspace = true

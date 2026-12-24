@@ -1,0 +1,404 @@
+# OmegaQ in Rust: roadmap
+
+Copy of 2026-12-24 of the shared document, whose two drawings are only there:
+<https://claude.ai/artifact/X6Yu3LZ2PQ4xtKiuXnnZfA>
+
+Dec 24, 2026 · @Guido
+
+## Summary
+
+OmegaQ can be rebuilt in Rust in 14 modules and three releases: first an Editor for one translator, then the PM app, then the server. The riskiest part, the translation editor itself, is tested first, before anything else is built on it.
+
+- **The Java version stays in use** until each Rust release replaces it. It also serves as the answer key: the Rust version must read the same segments, give the same match scores and raise the same QA findings.
+- **Every module ends with something you can open and try.** A module is finished when you have used it, not when its tests pass.
+- **Three gates can stop or redirect the project:** the editor test (module 0), a real job done in the new Editor (module 6), and a load and security test (module 11).
+- **Rust was decided on 24 December 2026, after a comparison with C#.** On 10 November the idea had been dropped, because it would save only 150–200 MB per awake customer server. A new test shows more can be saved, but part of that saving does not need Rust (next section).
+- **No dates yet.** Module sizes are relative. After module 2 there is a measured pace to plan from.
+
+The roadmap is based on your notes, decisions, audits and plans in the source folder, and on memoQ’s online documentation.
+
+## What Rust buys, and what it does not
+
+Memory is a real gain. Security improves mainly through a simpler design, and only a little through the language.
+
+### Memory
+
+| What | Java today (your measurements) | Rust |
+| --- | --- | --- |
+| TM of 1,000,000 entries, one language | About 500 MB, held by the server | **Tested:** 10 MB held, plus up to 330 MB of file cache the system can take back |
+| One match search in that TM | 0.96 ms | **Tested:** 0.84–0.91 ms (a different computer) |
+| The same TM with only 200 MB / 100 MB allowed | Not measured | **Tested:** works, 2.4 ms / 11 ms per search. With 50 MB, 5,000 searches did not finish in 150 s |
+| Idle server after a working day | 224 MB, of which 42 MB is data | Not measured. A bare Rust server with a database took 5 MB |
+| Reading a document of 2,000 segments | A separate Java program, 164 MB | Not measured. No separate runtime to start |
+| Editor with Test4 open | 494–524 MB | Target: under 150 MB |
+
+The test used your 1M-entry es-AR load TM and the same way of choosing candidates as `FuzzyIndex`. Three limits: that TM has only 188 different words, the hits were not compared one by one with Java’s, and the test computer had 2 processors.
+
+**The TM saving does not strictly need Rust.** It comes from keeping the index in a file instead of in memory, which Java can also do, for far less work. What only leaving Java can save is Java’s own share: about 180 MB per awake server, plus the cost of each background job.
+
+### Security
+
+Java already prevents the memory errors Rust is famous for preventing. None of the 21 headline findings I read in your audit of 28 October was one. They were:
+
+| Kind of finding | Examples | What prevents it in the new design |
+| --- | --- | --- |
+| Someone could read or do too much | B1, B3, B4 | One permission check that every request must pass; no request can be written without it |
+| A name or path from outside was trusted | F1, F2, D1, I1 | Checked types for names and paths; no command lines to other programs |
+| Hostile files | C1, C2 | An XML reader that never fetches outside addresses; files read in a restricted process |
+| The server could be exhausted | H1, H2, H5 | Limits on time, size and memory for every request from the first day |
+| Work lost or skipped | E1–E6, E8, K1 | Permanent segment IDs and one database per project |
+| Personal data | G1 | People stored once and referred to by ID |
+
+Rust adds a smaller program, no Java or plugins to keep patched, and fewer mistakes when many people work at once. The outside penetration test is still needed.
+
+### What it costs
+
+The Java source is 308,319 lines, plus 112,126 lines of tests. Of the source, 150,003 lines are in files that are yours; the rest came with OmegaT. Two large Java libraries have no Rust equal:
+
+- **Okapi** (InDesign, FrameMaker, Trados and others): each format has to be written again.
+- **LanguageTool** (grammar): it can only be used as an optional outside program, and takes about 390 MB there.
+
+## Foundations
+
+The Editor, PM app and server are three thin programs over one shared core, as your two apps and server are today.
+
+*Diagram: Three programs share one core, so a feature is written once (how the parts fit together)*
+
+OmegaQ Editor · Linguists. Works alone · or with a server.\
+OmegaQ PM · The editor, plus projects, · people and resources.\
+OmegaQ Server · One per customer. · Decides who may do what.\
+both apps,\
+by HTTPS\
+The core (no windows, tested on its own)\
+Segments and workflow · Roles, drafts, history, LQA\
+File formats · Read, cut, write back\
+Translation memories · Matches, concordance, counts\
+Term bases · Entries, matching rules\
+QA and tags · Checks, regex tags, limits\
+Projects · Languages, people, updates\
+On disk · One database per project, with every language in it. One index file per TM, shared by all projects. · The original documents, unchanged. TMX, TBX and TSV for exchange with other tools.
+
+A local project is worked on directly. A server project goes through the server, which holds the only true copy.
+
+### Design choices that remove old problems
+
+1. **Every segment gets a permanent ID when it is first read.** Today a segment is recognised by its text and neighbours, so keys had to be migrated, remapped and repaired. That whole layer goes away.
+2. **One project holds all its languages.** An Excel file with every language filled in then becomes an ordinary export. Today it is only possible through Google Sheets.
+3. **Changes are saved one by one, as they happen.** No rewriting of whole files, no lock files between programs.
+4. **Server projects are not copies that get replaced.** The app keeps a local store and exchanges changes with the server, so unsent work is never at risk from a fresh checkout.
+5. **Every text of the interface is in a text file from the first day.** The roughly 876 texts written in the Java code are not repeated here, and customer versions become possible.
+
+### Building blocks
+
+Versions are those published on 24 December 2026.
+
+| Need | Choice | Watch out for |
+| --- | --- | --- |
+| Windows and controls | [GPUI Kit](https://fosspost.org/gpui-kit-reaches-1-0-the-first-stable-release-of-the-rust-desktop-ui-toolkit/) 1.1, free licence (Apache 2.0) | Its 1.0 is only days old, and [GPUI underneath is still pre-1.0](https://crates.io/crates/gpui). Tested in module 0 |
+| Second choice for windows | Tauri 2 (the system’s web view) | Mature text handling, but [more memory](https://betterstack.com/community/guides/scaling-nodejs/tauri-vs-electron-vs-deno-vs-electrobun/): 109 MB for a small app in one test |
+| Project database | SQLite (`rusqlite`) | None known; crash-safe and very widely used |
+| TM index | Our own file format, as in the test | Must be rebuilt safely after a crash |
+| XML, ZIP, Office files | `quick-xml`, `zip`; Excel read with `calamine` | Translations are written into the original file, never into a rebuilt one |
+| Your regex rules | `regex`, and `fancy-regex` where a rule looks ahead or behind | Rules are now in Java’s dialect; each is checked when it is moved |
+| Word and sentence cutting | ICU4X, Snowball stemmers, our own SRX reader | The ready-made [SRX library](https://docs.rs/crate/srx/latest) says it is not fully compliant, and dates from 2023 |
+| Spelling | `spellbook`, which reads Hunspell dictionaries | Check your language pairs early |
+| Server | `axum`, `rustls`, `openidconnect` for company sign-in | None beyond normal updates |
+
+Two other known choices were set aside. Slint has [no component for editing formatted text](https://github.com/omerdn/secondbrainv4/issues/876), according to a team that had to write its own. Iced’s [support for screen readers is still open work](https://gpui-kit.com/docs/comparison/), according to GPUI Kit’s own comparison.
+
+## Roadmap at a glance
+
+*Diagram: Editor first, then PM, then server, with three gates (roadmap · 14 modules, 3 releases, 3 gates)*
+
+Proof · 0 Editor test answer key · A · Typing in every script, tags, 50,000 rows, screen reader, memory\
+Release 1: OmegaQ Editor for one translator\
+1 Core and project file\
+2 First working editor\
+3 Translation memory\
+4 Everyday file formats\
+5 Terms, tags and QA\
+6 Complete editor\
+B\
+One real, paid job done entirely in the new Editor\
+Release 2: OmegaQ PM on one computer · 7 Projects, resources · 8 Advanced PM work\
+Release 3: OmegaQ Server for teams and customers · 9 Server, permissions · 10 Working together · 11 Running for customers · C · Load, attack and outside penetration tests\
+Alongside, in small pieces · 12 Remaining file formats: any time after module 4, one format at a time · 13 memoQ features OmegaQ never had: after release 1, each one your choice
+
+The Editor comes before the server for two reasons. It holds the largest technical risk, and you have no customer servers running yet that need replacing.
+
+| Module | What you can do when it is done | Size |
+| --- | --- | --- |
+| 0 Editor test and answer key | Type in a trial grid with real tags, and see whether it feels right | Small |
+| 1 Core and project file | Turn a PO or XLIFF file into a project and back, from one command | Medium |
+| 2 First working editor | Open a PO or XLIFF file, translate, confirm, export | Large |
+| 3 Translation memory | Get matches, concordance and analysis from your TMX files | Medium |
+| 4 Everyday file formats | Translate Word, Excel, PowerPoint, HTML, JSON and XML | Large |
+| 5 Terms, tags and QA | Pick terms, protect tags by rule, run QA | Large |
+| 6 Complete editor | Do a whole job without opening the Java version | Medium |
+| 7 Projects and resources | Set up a multilingual project with the wizard and the library | Large |
+| 8 Advanced PM work | Update documents, slice, automate, exchange with memoQ and others | Very large |
+| 9 Server and permissions | Sign in to a server; everyone sees only what they may | Large |
+| 10 Working together | Assign, translate, review and deliver with several people at once | Large |
+| 11 Running for customers | Set up, update, back up and monitor a customer’s server | Medium |
+| 12 Remaining file formats | InDesign, Trados, subtitles and the rest, one by one | Very large |
+| 13 memoQ features OmegaQ never had | Your choice from a list | Open |
+
+Sizes compare modules with each other. They come from how much Java each part has today and how much has to be written new. They are not durations.
+
+## The modules
+
+Each module lists what goes in, the memoQ pages it follows, and what must be true before it counts as done.
+
+### 0. Editor test and answer key
+
+A throwaway trial grid answers the hardest question first: can a Rust window toolkit carry a professional translation editor?
+
+- A two-column grid of 50,000 segments with tag chips, built in GPUI Kit. If it fails, the same grid in Tauri.
+- The answer key: a small addition to the Java version writes out what it reads and calculates. That covers segments of every sample file, match scores, word counts and QA findings.
+- The empty Rust project, with automatic builds and tests on Windows, Linux and macOS from the first day.
+
+**Gate A, done when** you have typed in the grid yourself and all of these hold:
+
+- Japanese or Chinese input, and Arabic or Hebrew mixed with tags, behave correctly.
+- A key press shows within 16 ms, and scrolling 50,000 rows stays smooth.
+- Windows Narrator reads a segment aloud.
+- The grid uses less than 150 MB.
+
+If neither toolkit passes, the project stops here, having cost one small module.
+
+### 1. Core and project file
+
+The segment model that everything else uses, and a project saved safely on disk.
+
+- Segments with permanent IDs, tags, history, comments, locks and context.
+- Roles, confirmations, drafts and LQA as in your decisions: Translator, Reviewer 1, Reviewer 2, LQA.
+- Sentence cutting by SRX rules, per project and per document, plus join and split.
+- PO and XLIFF 1.2 read and written.
+- A `omegaq` command that imports, lists and exports without any window.
+
+**Done when** PO and XLIFF samples give the same segments as Java, come back byte for byte when nothing was translated, and a project survives the program being killed mid-save.
+
+### 2. First working editor
+
+The trial grid is replaced by a real editor on the real core.
+
+- Side-by-side grid, tags as blocks, short tags, broken tags shown in place.
+- Ctrl+Enter confirms, every other exit keeps a draft, your own keys and Tab behaviour.
+- Join and split, multi-segment commands, locked segments, undo.
+- The look from your UI specification, light and dark, from `tokens.json`; the ribbon.
+
+**memoQ:** [Translation editor](https://docs.memoq.com/current/en/Workspace/translation-editor.html), [keyboard sheet](https://docs.memoq.com/helpcenter/memoQ-desktop-app/Getting-Started/Keyboard-Cheat-Sheet.htm).
+
+**Done when** you have translated and delivered a small PO or XLIFF file with it. From here, the pace of modules 0–2 gives the first honest dates.
+
+### 3. Translation memory
+
+- The TM index from the test, made safe for daily changes; TMX import and export.
+- 100%, 101% and 102% matches, fuzzy matches, differences shown, patched insert, Ctrl+1 to Ctrl+9.
+- Concordance, the match column, analysis with memoQ’s bands, new/edited/deleted words in fuzzies, pre-translation.
+
+**memoQ:** [Match rates](https://docs-memoq-com.azurewebsites.net/current/en/Concepts/concepts-match-rates-from-translation-m.html), [double context](https://docs-memoq-com.azurewebsites.net/current/en/Concepts/concepts-double-context-matches.html), [Translation results](https://docs-memoq-com.azurewebsites.net/current/en/Workspace/translation-results-list.html).
+
+**Done when** 1,000 texts searched in a real TM give the same hits and scores as Java, every difference being explained. A 1,000,000-entry TM must hold under 50 MB of its own memory.
+
+### 4. Everyday file formats
+
+- Word, Excel, PowerPoint; HTML; structured JSON and XML; Java properties, YAML, plain text, Android, RESX.
+- Multilingual Excel, CSV and TSV, now built in, with columns per sheet and your column guesser. One file can be exported with every language filled.
+- memoQ and Phrase bilingual files (MQXLIFF, MXLIFF), so work can be exchanged from the start.
+- Import settings per document, context IDs and length limits from any field.
+
+**memoQ:** [Supported formats](https://docs.memoq.com/current/en/Concepts/concepts-supported-source-document-form.html), [import settings](https://docs.memoq.com/current/en/Workspace/document-import-settings.html).
+
+**Done when** each format passes the same round-trip test you have today, and ten of your own real documents open correctly in Word, Excel, PowerPoint, memoQ or Phrase afterwards.
+
+### 5. Terms, tags and QA
+
+- Term bases in your TSV format, CSV and TBX; the entry window; term picking; matching per term; terms by context ID.
+- Regex tags: your sample rules, order, preview, detection, removal, import from regex101.com.
+- All QA checks, profiles, ignoring, the QA window, character and pixel limits.
+- Find and replace, the filter bar, AutoPick, spelling, optional LanguageTool.
+
+**memoQ:** [QA settings](https://docs.memoq.com/current/en/Workspace/edit-qa-settings.html), [Regex tagger](https://docs.memoq.com/current/en/Workspace/regex-tagger.html), [AutoPick](https://docs.memoq.com/current/en/Workspace/autopick.html).
+
+**Done when** QA on a finished project lists the same findings as Java, and every regex rule you use has been checked.
+
+### 6. Complete editor
+
+- Tracked changes, highlights, review files (DOCX, XLSX, XLIFF), views in the editor.
+- Panes, tabs, layouts, the shortcuts window, high-resolution screens.
+- Installers for Windows, macOS and Linux, signed, with updates; a portable version.
+- **Moving over:** existing OmegaQ projects, TMs, term bases and settings are imported, with history and confirmations.
+
+**Gate B, done when** you have done one real, paid job entirely in the Rust Editor, and would rather do the next one in it too. This is release 1.
+
+### 7. Projects and resources
+
+- The new-project wizard, templates, project home, languages added later.
+- The library: TMs, term bases, rules, their history, safe rename and delete; TM and term base editors.
+- Statistics, weighted counts, pre-translation, pseudo-translation, export, the unfinished-work check.
+- Dashboard, timeline and “Needs attention”.
+
+**memoQ:** [Resources](https://docs.memoq.com/current/en/Concepts/concepts-resources.html), [Project home](https://docs.memoq.com/current/en/Workspace/project-home-translations-pm.html), [Pre-translate and statistics](https://docs.memoq.com/current/en/Workspace/pre-translate-and-statistics.html).
+
+**Done when** you have set up a project in several languages from a template, and its analysis equals Java’s word for word.
+
+### 8. Advanced PM work
+
+- Translate+, with its preview, earlier versions and the 102% rule.
+- Slices, views, automated actions, master TM, conflicts.
+- Translation kits, term extraction, alignment, comparison, progress reports.
+- Linked Google Sheets, Drive and the Project Hub, tried against the real Google this time.
+
+**memoQ:** [Views](https://docs.memoq.com/current/en/Concepts/concepts-views.html).
+
+**Done when** a real project has gone through two source updates without losing or misplacing a translation. This is release 2.
+
+### 9. Server and permissions
+
+- Accounts, sign-in, sessions, HTTPS; company sign-in and a second factor planned in from the start.
+- One permission check in front of every request, with your rules for roles, managers, slices and locks.
+- The project store, TMs and library served to many people; limits on size, time and memory.
+
+**Done when** your permission tests and the attack scripts of 28 October and 3 November have been rewritten for the new server, and all are refused.
+
+### 10. Working together
+
+- Assignments, deadlines, steps at the same time, delivery and undo, My assignments.
+- Changes exchanged as they happen, live locks, conflicts kept for the manager.
+- Working offline and sending later; a local project sent to a server.
+- Matches, concordance and terms from the server.
+
+**memoQ:** [Check out an online project](https://docs.memoq.com/current/en/Workspace/check-out-online-project.html), [online project settings](https://docs.memoq.com/current/en/Workspace/edit-template-online-project-settings.html), [assigning](https://docs.memoq.com/current/en/Workspace/assign-selected-documents-online.html).
+
+**Done when** a PM, a translator and a reviewer on three computers finish a project together, including one cut connection and one conflict.
+
+### 11. Running for customers
+
+- Set-up of a customer in one command, version check between apps and server, app updates from the server.
+- Backups with restore tests, logs, “Forget a person”, disk limits, monitoring.
+- Customer versions: name, logo, colours, texts and default settings from one folder.
+- Your sleeping-server gate only if still needed: an idle Rust server may be small enough to leave running.
+
+**Gate C, done when** the 69-person load simulation loses nothing, uses less memory than Java’s run, and an outside penetration test finds nothing serious. This is release 3.
+
+### 12. Remaining file formats
+
+One format at a time, in the order your customers send them. InDesign (IDML) first, then Trados (SDLXLIFF, SDLPPX), subtitles, OpenDocument, FrameMaker, EPUB, and the small ones.
+
+Until a format is ready, the Java version can turn such a file into XLIFF and back. Today’s list has 83 working formats, some of them duplicates of each other. Several may never be asked for again.
+
+**Done when**, for each format, a real file from a real job has made the round trip.
+
+### 13. memoQ features OmegaQ never had
+
+The first five are open ideas in your own notes. The last three come from memoQ’s documentation.
+
+- Preview of the document while translating.
+- Predictive typing (Muses).
+- Fragment assembly from TM and terms ([memoQ](https://docs.memoq.com/current/en/Workspace/fragment-assembly-settings.html)).
+- Non-translatables lists.
+- Learning from reviewers’ changes.
+- LiveDocs: reference documents searched like a TM.
+- AutoCorrect lists.
+- An editor in the browser. If gate A ends with Tauri, this becomes much easier.
+
+## What is carried over, and what is left behind
+
+Most of what you have built is knowledge, not Java, and it carries over.
+
+**Carried over as it is**
+
+- Your decisions, the UI specification, colour tokens, icons and shortcut lists.
+- Test data: the format samples, the load-simulation data, the attack scripts, the 619 regex patterns.
+- The 116 hand-test checks, which become the acceptance list for each release.
+
+**Written again, checked against Java**
+
+- Everything in FEATURES.md, by module. The appendix shows where each entry goes.
+
+**Left behind, unless you object**
+
+| Part | Why | Instead |
+| --- | --- | --- |
+| Scripting (Groovy, JavaScript) | Needs Java, and runs any code on the user’s PC | The `omegaq` command and automated actions |
+| Plugins loaded as code | The main way to run foreign code inside the program | Formats built in; safe add-ons can come later |
+| Team projects over Git and SVN | Replaced by your own server | OmegaQ Server |
+| OmegaT’s project folder as the working format | One language per folder caused much of the complexity | Imported once, in module 6 |
+| Key migration, checkouts of copies, lock files | Not needed with permanent IDs and one database | Nothing |
+| Dictionary pane (StarDict, Lingvo) | Little used in your notes | Web search; can return on request |
+| Machine translation connectors | Off by default, by your decision | One connector later, if a customer asks |
+
+## Risks
+
+The largest risk is not Rust. It is having two unfinished programs instead of one finished one.
+
+| Risk | How likely | Answer |
+| --- | --- | --- |
+| Features pile up faster than you can try them | High: it has already happened, with many entries marked “not seen in the running app” | A module closes only when you have used it; the next one waits |
+| The window toolkit cannot carry the editor | Medium | Gate A, with a second toolkit ready |
+| The toolkit changes under us | Medium: GPUI Kit is new | All its use kept in one layer; versions fixed and updated on purpose |
+| Office and InDesign files come back damaged | Medium | Text is written into the original file; real files tested, not only samples |
+| Match counts differ from Java or memoQ, and so do prices | Medium | The answer key from module 0; differences listed and explained |
+| The Java version needs attention meanwhile | High | It stays frozen: security and serious bugs only |
+| No customer revenue until release 3 | Yours to judge | If a customer comes sooner, the Java server can serve them, and is moved over later |
+
+## Decisions and first steps
+
+OmegaQ will be open source (Guido, 24 December 2026). The other decisions have a default that applies unless you say otherwise.
+
+| Decision | Default | Why it matters |
+| --- | --- | --- |
+| **Which open-source licence?** | GPL-3, as OmegaT | See below |
+| Which comes first, Editor or server? | Editor | Server first saves hosting money sooner, but the editor risk stays hidden longer |
+| What is left behind? | The table above | Anything you miss is cheaper to plan now |
+| What happens to the Java version? | Frozen, in use until each release replaces it | Two living versions would double the work |
+| macOS from the first release? | Built and tested automatically, released once someone has tried it | It has never been tested in Java |
+
+### The licence
+
+Open source under the GPL makes the rewrite easier: OmegaT’s code may be read and translated into the new version, with its copyright notices kept.
+
+- **Customers may share what they receive.** Whoever gets the apps may also have the source and pass it on. What you sell is hosting, set-up, support and customer versions.
+- **GPL or AGPL for the server.** Under the GPL, another company may run a changed OmegaQ server without publishing its changes. The AGPL closes that gap.
+- **Okapi’s filters** are open source too (Apache 2.0) and can serve as a model for the remaining formats.
+- **memoQ is a model for behaviour only.** Its texts, icons and code are not copied.
+- **Questions for a lawyer:** GPL or AGPL, the name “OmegaQ” beside “OmegaT”, and whether the patent on [in-context exact matching](https://patents.google.com/patent/US8874427B2) (the idea behind 101% matches) still matters.
+
+This is not legal advice.
+
+### First steps
+
+- [ ] Guido: choose GPL-3 or AGPL-3 for the server.
+- [ ] Guido: record in `DECISIONS.md` that Rust is taken up again, replacing the note of 10 November.
+- [ ] Guido: pick ten real documents and one real TM that may be used for testing.
+- [ ] Claude: create the Rust project in `Documents\OmegaRust`, with automatic builds on three systems.
+- [ ] Claude: write the answer key from the Java version.
+- [ ] Claude: build the trial grid in GPUI Kit, for you to type in.
+
+### Still needed for later modules
+
+- The Multilingual filter’s source, which is outside the main source folder (module 4).
+- Real Trados files: TTX, SDLXLIFF and SDLPPX (module 12). Your notes list them as missing too.
+
+## Appendix: where each current feature goes
+
+Every feature entry of FEATURES.md has a module, or is replaced by the new design.
+
+| Module | Entries in FEATURES.md |
+| --- | --- |
+| 1 Core and project file | Roles, confirming, drafts, LQA; join and split (the logic); locked segments (the logic); PO fields and comments; XLIFF; segmentation per document; language headers and es-XL |
+| 2 First working editor | Side-by-side editor; tags as blocks, short tags; broken tags; F4 source editing; join and split in the editor; commands on several segments; speed guard; look, themes, icons; menus and ribbon; interface texts |
+| 3 Translation memory | Translation results, match differences, patched insert; match column; concordance; new words in fuzzy matches; analysis and pre-translate (the logic) |
+| 4 Everyday file formats | Multilingual Excel/CSV/TSV; structured XML; structured JSON; memoQ and Phrase files; file filter per document; length limits (reading them); round-trip tests; Office, HTML and the common software formats |
+| 5 Terms, tags and QA | Glossary pane, term picking, entry window; terms by context ID; matching per term; regex filters; tag detector; remove tags; QA; pixel limits; AutoPick; find and replace; filter bar; web search |
+| 6 Complete editor | Highlights, tracked changes, review files; editor home page; closable panes, tabs, layouts; shortcuts window; Export menu (editor); portable Editor; progress window |
+| 7 Projects and resources | Two applications; Workspace window, dashboard, timeline, alerts; wizard, library, import with options; add target languages; Resources window; TM and term base editors; term base import; weighted counts; pseudo-translation; recycle bin and project backups; Export menu (PM) |
+| 8 Advanced PM work | Reading, updating and exporting documents; Translate+; slices; views; automated actions; lock by conditions; conflicts; master TM, term extraction, alignment, comparison, kits; progress report; Google Sheets and Drive; Project Hub |
+| 9 Server and permissions | Server, accounts, sessions; HTTPS; permissions; all hardening and audit fixes; uploads to disk; server TMs; resources on the server |
+| 10 Working together | Assign, auto-assign, deliver; My assignments and sending; live locks and newer texts; translators’ terms to the server |
+| 11 Running for customers | Server administration, jobs, logs; Docker; disk space; idle data; the gate; server backups; forget a person; machine translation policy |
+| 12 Remaining file formats | Okapi formats; Valve KeyValues; the less common OmegaT formats |
+| Replaced by the design | Java 25 and Java memory options; key migration; copies replaced at checkout; table lock files; the Okapi plugin jar; most items of the resources audit |
+
+The user guide, overview and hand tests are written along with each module.
