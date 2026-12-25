@@ -166,6 +166,10 @@ A throwaway trial grid answers the hardest question first: can a Rust window too
 
 If neither toolkit passes, the project stops here, having cost one small module.
 
+**Passed on 24 December 2026, with GPUI Kit.** On Guido’s computer, 50,000 rows took 124 MB, and 95% of key presses
+showed within 10 ms. Japanese, Chinese, Hebrew, Arabic, Narrator and scrolling were tried by hand. One part of GPUI Kit
+had to be corrected for right-to-left text with tags.
+
 ### 1. Core and project file
 
 The segment model that everything else uses, and a project saved safely on disk.
@@ -178,12 +182,17 @@ The segment model that everything else uses, and a project saved safely on disk.
 
 **Done when** PO and XLIFF samples give the same segments as Java, come back byte for byte when nothing was translated, and a project survives the program being killed mid-save.
 
+**Built on 24 December 2026**, and tried on Guido's Windows the same night: the exported files are the same as on Linux, byte for byte.
+
 ### 2. First working editor
 
 The trial grid is replaced by a real editor on the real core.
 
 - Side-by-side grid, tags as blocks, short tags, broken tags shown in place.
 - Ctrl+Enter confirms, every other exit keeps a draft, your own keys and Tab behaviour.
+- A setting for right-to-left languages, for each user: in a Hebrew or Arabic sentence with English words or numbers
+  in it, the arrow keys follow the reading order (the default, as in Windows) or always go where they point (as on a
+  Mac). The settings page has a sample sentence to try both.
 - Join and split, multi-segment commands, locked segments, undo.
 - The look from your UI specification, light and dark, from `tokens.json`; the ribbon.
 
@@ -372,9 +381,9 @@ This is not legal advice.
 - [ ] Guido: choose GPL-3 or AGPL-3 for the server.
 - [ ] Guido: record in `DECISIONS.md` that Rust is taken up again, replacing the note of 10 November.
 - [ ] Guido: pick ten real documents and one real TM that may be used for testing.
-- [ ] Claude: create the Rust project in `Documents\OmegaRust`, with automatic builds on three systems.
-- [ ] Claude: write the answer key from the Java version.
-- [ ] Claude: build the trial grid in GPUI Kit, for you to type in.
+- [x] Claude: create the Rust project in `Documents\OmegaRust`, with automatic builds on three systems.
+- [x] Claude: write the answer key from the Java version.
+- [x] Claude: build the trial grid in GPUI Kit, for you to type in.
 
 ### Still needed for later modules
 

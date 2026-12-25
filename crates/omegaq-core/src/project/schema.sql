@@ -1,0 +1,152 @@
+-- OmegaQ project file, version 1. Texts are UTF-8; places in them are counted in bytes; times are milliseconds since
+-- 1970 (UTC). A text has U+FFFC where a tag is, and its tags are JSON beside it (see text.rs).
+
+CREATE TABLE project (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE languages (
+    id     INTEGER PRIMARY KEY,
+    code   TEXT NOT NULL,
+    source INTEGER NOT NULL,           -- 1: the language translated from
+    UNIQUE (code, source)
+);
+
+CREATE TABLE people (
+    id   INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE
+);
+
+-- Sentence rules, whole, so that the project cuts the same on any computer and with any later version.
+CREATE TABLE rules (
+    id   INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    srx  TEXT NOT NULL
+);
+
+CREATE TABLE documents (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    name     TEXT NOT NULL UNIQUE,
+    format   TEXT NOT NULL,
+    options  TEXT NOT NULL,            -- JSON: how it was read
+    rules    INTEGER REFERENCES rules, -- NULL: not cut, a segment for each paragraph
+    added_at INTEGER NOT NULL,
+    added_by INTEGER REFERENCES people,
+    bytes    BLOB NOT NULL             -- the file itself
+);
+
+CREATE TABLE document_languages (
+    document INTEGER NOT NULL REFERENCES documents ON DELETE CASCADE,
+    language INTEGER NOT NULL REFERENCES languages ON DELETE CASCADE,
+    forms    INTEGER,                  -- how many plural forms, where the format has them
+    PRIMARY KEY (document, language)
+) WITHOUT ROWID;
+
+-- A paragraph, an entry, a cell: what the file gives as one text.
+CREATE TABLE units (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    document   INTEGER NOT NULL REFERENCES documents ON DELETE CASCADE,
+    position   INTEGER NOT NULL,
+    key        TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    context    TEXT NOT NULL,
+    form       INTEGER,
+    source     TEXT NOT NULL,
+    tags       TEXT,
+    previous   TEXT,                   -- the source that the file's translation was made for
+    notes      TEXT,
+    max_length INTEGER,
+    cut        INTEGER NOT NULL,       -- 1: the file itself cut it, so it is not joined or split
+    UNIQUE (document, key)
+);
+CREATE INDEX units_in_order ON units (document, position);
+
+-- The translations that were in the file.
+CREATE TABLE file_translations (
+    unit     INTEGER NOT NULL REFERENCES units ON DELETE CASCADE,
+    language INTEGER NOT NULL REFERENCES languages ON DELETE CASCADE,
+    text     TEXT NOT NULL,
+    tags     TEXT,
+    fuzzy    INTEGER NOT NULL,
+    placed   INTEGER NOT NULL,         -- 1: its segments got it
+    PRIMARY KEY (unit, language)
+) WITHOUT ROWID;
+
+-- A sentence: a part of a unit's source. Rows are never changed or removed, and their ids are never used again.
+CREATE TABLE segments (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    unit        INTEGER NOT NULL REFERENCES units ON DELETE CASCADE,
+    first       INTEGER NOT NULL,
+    last        INTEGER NOT NULL,
+    shared      INTEGER NOT NULL       -- 1: from the import, for every language without a cut of its own
+);
+CREATE INDEX segments_of_unit ON segments (unit, first);
+
+-- A language in which someone joined or split segments of a unit: the segments it has there instead of the shared ones.
+CREATE TABLE own_cuts (
+    language INTEGER NOT NULL REFERENCES languages ON DELETE CASCADE,
+    unit     INTEGER NOT NULL REFERENCES units ON DELETE CASCADE,
+    segment  INTEGER NOT NULL REFERENCES segments ON DELETE CASCADE,
+    PRIMARY KEY (language, unit, segment)
+) WITHOUT ROWID;
+
+-- Which segments a joined or split one was made of.
+CREATE TABLE segment_origins (
+    segment INTEGER NOT NULL REFERENCES segments ON DELETE CASCADE,
+    origin  INTEGER NOT NULL REFERENCES segments ON DELETE CASCADE,
+    PRIMARY KEY (segment, origin)
+) WITHOUT ROWID;
+
+CREATE TABLE translations (
+    segment    INTEGER NOT NULL REFERENCES segments ON DELETE CASCADE,
+    language   INTEGER NOT NULL REFERENCES languages ON DELETE CASCADE,
+    text       TEXT,                   -- registered: what is exported and goes to the memory
+    tags       TEXT,
+    origin     TEXT,
+    draft      TEXT,                   -- typed and not confirmed
+    draft_tags TEXT,
+    locked     INTEGER NOT NULL DEFAULT 0,
+    by1 INTEGER REFERENCES people, at1 INTEGER, -- confirmed by the translator
+    by2 INTEGER REFERENCES people, at2 INTEGER, -- by reviewer 1
+    by3 INTEGER REFERENCES people, at3 INTEGER, -- by reviewer 2
+    changed_by INTEGER REFERENCES people,
+    changed_at INTEGER,
+    version    INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (segment, language)
+) WITHOUT ROWID;
+
+CREATE TABLE history (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    segment  INTEGER NOT NULL REFERENCES segments ON DELETE CASCADE,
+    language INTEGER NOT NULL REFERENCES languages ON DELETE CASCADE,
+    at       INTEGER NOT NULL,
+    person   INTEGER REFERENCES people,
+    what     TEXT NOT NULL,
+    step     INTEGER,
+    text     TEXT,
+    tags     TEXT
+);
+CREATE INDEX history_of_segment ON history (segment, language);
+
+CREATE TABLE comments (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    segment  INTEGER NOT NULL REFERENCES segments ON DELETE CASCADE,
+    language INTEGER NOT NULL REFERENCES languages ON DELETE CASCADE,
+    at       INTEGER NOT NULL,
+    person   INTEGER REFERENCES people,
+    text     TEXT NOT NULL
+);
+CREATE INDEX comments_of_segment ON comments (segment, language);
+
+CREATE TABLE lqa_errors (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    segment  INTEGER NOT NULL REFERENCES segments ON DELETE CASCADE,
+    language INTEGER NOT NULL REFERENCES languages ON DELETE CASCADE,
+    at       INTEGER NOT NULL,
+    person   INTEGER REFERENCES people,
+    category TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    note     TEXT NOT NULL
+);
+CREATE INDEX lqa_errors_of_segment ON lqa_errors (segment, language);

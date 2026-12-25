@@ -1,0 +1,35 @@
+OmegaQ {0}
+
+A project is one file (.omegaq). Documents go in, get translated, and come out.
+
+  omegaq new PROJECT --from en --to es-AR,fr [--name NAME]
+        makes a project
+  omegaq import PROJECT FILE... [--paragraphs | --rules FILE.srx] [--no-header]
+        puts documents in: PO, POT, XLF, XLIFF
+        --paragraphs   do not cut them into sentences
+        --rules        cut them by these sentence rules
+        --no-header    leave the header of PO files out
+  omegaq info PROJECT
+        the documents and how far they are
+  omegaq list PROJECT [DOCUMENT] [--to es-AR] [--all]
+        the segments: number, state, source and translation
+        (T, 1 and 2: confirmed by the translator and the reviewers; d: draft; L: locked)
+  omegaq confirm PROJECT NUMBER [TEXT] [--to es-AR] [--as t]
+        confirms a segment, with this text or with the one it has
+        tags are written as "list" shows them: <g1>, </g1>, <x2/>
+  omegaq join PROJECT NUMBER [--to es-AR]
+        joins a segment with the next one
+  omegaq split PROJECT NUMBER "TEXT BEFORE THE CUT" [--to es-AR]
+  omegaq lock PROJECT NUMBER [--to es-AR]
+  omegaq unlock PROJECT NUMBER [--to es-AR]
+  omegaq history PROJECT NUMBER [--to es-AR]
+  omegaq pseudo PROJECT [--to es-AR]
+        fills in every segment that has no translation, to see how a translated document looks
+  omegaq export PROJECT [DOCUMENT] [--to es-AR] [--out FOLDER] [--replace]
+        writes the translated documents, in a folder for each language beside the project
+  omegaq check PROJECT
+        looks for damage in the project file
+  omegaq try FILE [--to es-AR] [--out FOLDER]
+        takes a file in and out again and compares; a marked copy is written beside it, or in the folder
+
+--as is t (translator), r1, r2 or lqa. --person NAME says who you are; otherwise it is the computer's user.

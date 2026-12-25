@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Several changes as one, and going back.
+//!
+//! What a segment was like before each change is kept while the project is open. Going back is a change like any
+//! other: it is saved, and the history says so.
+
+use rusqlite::{Connection, OptionalExtension as _, params, types::Value};
+
+use super::{Project, SegmentId, edit::Entry, own_cut, text_from};
+use crate::Result;
+
+/// How many changes can be taken back.
+const MOST: usize = 200;
+
+/// What was there before a change.
+#[derive(Debug, Default)]
+pub(super) struct Before {
+    pub language: i64,
+    /// The rows of `translations`, whole; `None` where there was none.
+    pub rows: Vec<(SegmentId, Option<Vec<Value>>)>,
+    /// The own segments of a unit in the language (none: it had the shared ones).
+    pub cut: Option<(i64, Vec<SegmentId>)>,
+    /// Comments and LQA errors that went to another segment: the table, the row, and where it was.
+    pub moved: Vec<(&'static str, i64, SegmentId)>,
+}
+
+impl Before {
+    pub fn of(db: &Connection, language: i64, segments: &[SegmentId]) -> Result<Self> {
+        let mut rows = Vec::with_capacity(segments.len());
+        let mut q =
+            db.prepare_cached("SELECT * FROM translations WHERE segment = ? AND language = ?")?;
+        let count = q.column_count();
+        for &id in segments {
+            let row = q
+                .query_row(params![id, language], |r| {
+                    (0..count).map(|i| r.get(i)).collect()
+                })
+                .optional()?;
+            rows.push((id, row));
+        }
+        Ok(Self {
+            language,
+            rows,
+            ..Self::default()
+        })
+    }
+
+    /// With the own segments that a unit has now.
+    pub fn with_cut(mut self, db: &Connection, unit: i64) -> Result<Self> {
+        let mut q =
+            db.prepare_cached("SELECT segment FROM own_cuts WHERE language = ? AND unit = ?")?;
+        let ids = q
+            .query_map(params![self.language, unit], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        self.cut = Some((unit, ids));
+        Ok(self)
+    }
+
+    fn restore(&self, tx: &Connection, person: i64) -> Result<()> {
+        for (table, row, segment) in &self.moved {
+            tx.execute(
+                &format!("UPDATE {table} SET segment = ? WHERE id = ?"),
+                params![segment, row],
+            )?;
+        }
+        if let Some((unit, ids)) = &self.cut {
+            own_cut(tx, *unit, self.language, ids.iter().copied())?;
+        }
+        for (segment, row) in &self.rows {
+            let now: i64 = tx
+                .prepare_cached(
+                    "SELECT version FROM translations WHERE segment = ? AND language = ?",
+                )?
+                .query_row(params![segment, self.language], |r| r.get(0))
+                .optional()?
+                .unwrap_or_default();
+            tx.prepare_cached("DELETE FROM translations WHERE segment = ? AND language = ?")?
+                .execute(params![segment, self.language])?;
+            if let Some(row) = row {
+                let places = vec!["?"; row.len()].join(", ");
+                tx.prepare_cached(&format!("INSERT INTO translations VALUES ({places})"))?
+                    .execute(rusqlite::params_from_iter(row))?;
+            } else {
+                tx.prepare_cached("INSERT INTO translations (segment, language) VALUES (?, ?)")?
+                    .execute(params![segment, self.language])?;
+            }
+            // the version never goes back: whoever has the newer one must see that it is not there any more
+            tx.prepare_cached(
+                "UPDATE translations SET version = ? WHERE segment = ? AND language = ?",
+            )?
+            .execute(params![now + 1, segment, self.language])?;
+            let text = tx
+                .prepare_cached(
+                    "SELECT text, tags FROM translations WHERE segment = ? AND language = ?",
+                )?
+                .query_row(params![segment, self.language], |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                    ))
+                })?;
+            let text = match text {
+                (Some(chars), tags) => Some(text_from(chars, tags.as_deref())?),
+                (None, _) => None,
+            };
+            Entry {
+                segment: *segment,
+                language: self.language,
+                person,
+                what: "undone",
+                step: None,
+                text: text.as_ref(),
+            }
+            .write(tx)?;
+        }
+        Ok(())
+    }
+}
+
+impl Project {
+    pub(super) fn keep(&mut self, before: Before) {
+        self.undo.push(vec![before]);
+        if self.undo.len() > MOST && !self.together {
+            self.undo.remove(0);
+        }
+    }
+
+    /// Does several changes as one: all of them, or none if one fails. They are also taken back as one.
+    ///
+    /// # Errors
+    /// The one of `changes`, or when the project file cannot be written.
+    pub fn together<T>(&mut self, changes: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if self.together {
+            return changes(self);
+        }
+        self.db.execute_batch("BEGIN IMMEDIATE")?;
+        self.together = true;
+        let from = self.undo.len();
+        let done = changes(self).and_then(|v| {
+            self.db
+                .execute_batch("COMMIT")
+                .map(|()| v)
+                .map_err(Into::into)
+        });
+        self.together = false;
+        match done {
+            Ok(v) => {
+                let all: Vec<Before> = self.undo.drain(from..).flatten().collect();
+                if !all.is_empty() {
+                    self.undo.push(all);
+                }
+                Ok(v)
+            }
+            Err(e) => {
+                self.undo.truncate(from);
+                self.db.execute_batch("ROLLBACK")?;
+                Err(e)
+            }
+        }
+    }
+
+    /// Whether [`Self::undo`] has something to do.
+    #[must_use]
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    /// Takes back the last registering, confirming, locking, joining or splitting since the project was opened. Gives
+    /// one of the segments that are there again, or `None` when there was nothing to take back.
+    ///
+    /// # Errors
+    /// When the project file cannot be written.
+    pub fn undo(&mut self) -> Result<Option<SegmentId>> {
+        let Some(changes) = self.undo.pop() else {
+            return Ok(None);
+        };
+        let (tx, person) = self.change()?;
+        for before in changes.iter().rev() {
+            before.restore(&tx, person)?;
+        }
+        tx.commit()?;
+        let first = changes.first().and_then(|b| b.rows.first());
+        for before in &changes {
+            for (id, _) in &before.rows {
+                self.header_changed(*id, before.language)?;
+            }
+        }
+        Ok(first.map(|(id, _)| *id))
+    }
+}

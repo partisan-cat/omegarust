@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:mq="MQXliff" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="urn:oasis:names:tc:xliff:document:1.2 xliff-core-1.2-transitional.xsd">
+  <file original="strings.json" source-language="en" target-language="es-es" datatype="x-chained" mq:id="11111111-2222-3333-4444-555555555555">
+    <header>
+      <tool tool-id="MQ" tool-name="MemoQ" tool-version="12.0.13" tool-company="Kilgray" />
+      <mq:export-path>C:\Projects\Sample\strings.json</mq:export-path>
+      <mq:docinformation mq:hashistory="true" mq:docname="strings.json" mq:majorversion="1" mq:minorversion="2" mq:nosplitjoin="false" mq:origfile="strings.json" mq:numberofwords="40" mq:changetrackingenabledstates="Off,Off,Off,Off" mq:filterconfigname="Game JSON&#10;with keys">
+        <mq:tagdefinition alignhighlight="false" caseinsensitive="false" rawhtml="false" showitags="false" basicformat="true" supersubscript="true" xmlcommands="true" />
+        <mq:doccomments />
+        <mq:lqamodel />
+        <mq:externalpreviewinfo />
+      </mq:docinformation>
+    </header>
+    <body>
+      <trans-unit id="1" mq:status="NotStarted" mq:segmentguid="aaaaaaaa-0000-0000-0000-000000000001" mq:lastchangedtimestamp="2026-10-01T10:00:00Z" mq:maxlengthchars="20" mq:nosplitjoin="true" mq:firstlabel="1" mq:lastlabel="1" mq:autosplitjoinstate="0" mq:lastmodifrole="0" mq:multipleexactmatch="false" mq:minorversionstart="1" mq:minorversionend="2">
+        <source xml:space="preserve" mq:segpart="1">Start game</source>
+        <target xml:space="preserve"></target>
+        <context-group>
+          <context context-type="x-mmq-context">menu.start</context>
+          <context context-type="x-mmq-structural-context">menu/start</context>
+        </context-group>
+        <note>Button on the main menu</note>
+        <mq:minorversions>
+          <mq:historical-unit mq:minorversionstart="0" mq:minorversionend="1" mq:status="NotStarted" mq:segmentguid="aaaaaaaa-0000-0000-0000-000000000001" mq:lastchangedtimestamp="2026-09-01T10:00:00Z" mq:maxlengthchars="20" mq:nosplitjoin="true" mq:firstlabel="1" mq:lastlabel="1" mq:autosplitjoinstate="0" mq:lastmodifrole="0" mq:multipleexactmatch="false">
+            <source xml:space="preserve">Old text</source>
+            <target xml:space="preserve">Texto viejo</target>
+          </mq:historical-unit>
+        </mq:minorversions>
+        <mq:startingws xml:space="preserve"></mq:startingws>
+        <mq:endingws xml:space="preserve"></mq:endingws>
+      </trans-unit>
+      <trans-unit id="2" mq:status="ManuallyConfirmed" mq:segmentguid="aaaaaaaa-0000-0000-0000-000000000002" mq:lastchangedtimestamp="2026-10-02T10:00:00Z" mq:lastchanginguser="someone" mq:maxlengthchars="-1" mq:nosplitjoin="true" mq:firstlabel="2" mq:lastlabel="2" mq:autosplitjoinstate="0" mq:lastmodifrole="1000" mq:multipleexactmatch="false" mq:translatorcommitmatchrate="0" mq:translatorcommitusername="someone" mq:translatorcommittimestamp="2026-10-02T10:00:00Z">
+        <source xml:space="preserve" mq:segpart="2">Hello <ph id="1">&lt;mq:rxt displaytext="{player}" val="{player}"&gt;</ph>,<ph id="2">&lt;mq:ch val="
+" /&gt;</ph>welcome <bpt id="3" rid="1">&lt;mq:rxt-req displaytext="&amp;lt;b&amp;gt;" val="&amp;lt;b&amp;gt;"&gt;</bpt>back<ept id="4" rid="1">&lt;/mq:rxt-req displaytext="&amp;lt;/b&amp;gt;" val="&amp;lt;/b&amp;gt;"&gt;</ept>!</source>
+        <target xml:space="preserve">Hola <ph id="1">&lt;mq:rxt displaytext="{player}" val="{player}"&gt;</ph>,<ph id="2">&lt;mq:ch val="
+" /&gt;</ph>bienvenido <bpt id="3" rid="1">&lt;mq:rxt-req displaytext="&amp;lt;b&amp;gt;" val="&amp;lt;b&amp;gt;"&gt;</bpt>de nuevo<ept id="4" rid="1">&lt;/mq:rxt-req displaytext="&amp;lt;/b&amp;gt;" val="&amp;lt;/b&amp;gt;"&gt;</ept>!</target>
+        <context-group>
+          <context context-type="x-mmq-context">menu.welcome</context>
+        </context-group>
+        <mq:comments>
+          <mq:comment id="c1" creatoruser="someone" time="2026-10-02T10:00:00Z" deleted="false" category="0" appliesto="Row" origin="User">Keep it short</mq:comment>
+          <mq:comment id="c2" creatoruser="someone" time="2026-10-02T10:00:00Z" deleted="true" category="0" appliesto="Row" origin="User">A deleted comment</mq:comment>
+        </mq:comments>
+      </trans-unit>
+      <trans-unit id="3" mq:status="PartiallyEdited" mq:segmentguid="aaaaaaaa-0000-0000-0000-000000000003" mq:lastchangedtimestamp="2026-10-03T10:00:00Z" mq:maxlengthchars="-1" mq:nosplitjoin="true" mq:firstlabel="3" mq:lastlabel="3" mq:autosplitjoinstate="0" mq:lastmodifrole="0" mq:multipleexactmatch="false">
+        <source xml:space="preserve" mq:segpart="3">Options</source>
+        <target xml:space="preserve"><mrk mtype="x-mq-tc" mq:tctype="del" mq:tcuser="someone" mq:tctime="2026-10-03T10:00:00Z">Opciones viejas</mrk><mrk mtype="x-mq-tc" mq:tctype="ins" mq:tcuser="someone" mq:tctime="2026-10-03T10:00:00Z">Opciones</mrk></target>
+        <context-group>
+          <context context-type="x-mmq-context">menu.options</context>
+        </context-group>
+      </trans-unit>
+      <trans-unit id="4" translate="no" mq:locked="locked" mq:status="ManuallyConfirmed" mq:segmentguid="aaaaaaaa-0000-0000-0000-000000000004" mq:lastchangedtimestamp="2026-10-04T10:00:00Z" mq:maxlengthchars="-1" mq:nosplitjoin="true" mq:firstlabel="4" mq:lastlabel="4" mq:autosplitjoinstate="0" mq:lastmodifrole="0" mq:multipleexactmatch="false">
+        <source xml:space="preserve" mq:segpart="4">Copyright notice</source>
+        <target xml:space="preserve">Aviso de copyright</target>
+        <context-group>
+          <context context-type="x-mmq-context">legal.notice</context>
+        </context-group>
+      </trans-unit>
+      <trans-unit id="5" mq:status="PreTranslated" mq:segmentguid="aaaaaaaa-0000-0000-0000-000000000005" mq:lastchangedtimestamp="2026-10-05T10:00:00Z" mq:lastchanginguser="someone" mq:percent="100" mq:maxlengthchars="-1" mq:nosplitjoin="true" mq:firstlabel="5" mq:lastlabel="5" mq:autosplitjoinstate="0" mq:lastmodifrole="0" mq:multipleexactmatch="false">
+        <source xml:space="preserve" mq:segpart="5">Quit</source>
+        <target xml:space="preserve">Salir</target>
+        <context-group>
+          <context context-type="x-mmq-context">menu.quit</context>
+        </context-group>
+        <mq:insertedmatch matchtype="0" source="Main TM" matchrate="100" originalmatchrate="100" ambiguousexact="false" hitfororiginalsegementversion="false">
+          <source xml:space="preserve">Quit</source>
+          <target xml:space="preserve">Salir</target>
+        </mq:insertedmatch>
+      </trans-unit>
+      <trans-unit id="6" mq:status="NotStarted" mq:segmentguid="aaaaaaaa-0000-0000-0000-000000000006" mq:lastchangedtimestamp="2026-10-06T10:00:00Z" mq:maxlengthchars="-1" mq:nosplitjoin="true" mq:firstlabel="6" mq:lastlabel="6" mq:autosplitjoinstate="0" mq:lastmodifrole="0" mq:multipleexactmatch="false">
+        <source xml:space="preserve" mq:segpart="6">The first sentence. The second sentence.</source>
+        <target xml:space="preserve"></target>
+        <context-group>
+          <context context-type="x-mmq-context">story.intro</context>
+        </context-group>
+      </trans-unit>
+    </body>
+  </file>
+</xliff>

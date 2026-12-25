@@ -6,7 +6,14 @@ commands, explain plainly, and keep "compiled", "ran" and "seen working" apart. 
 
 ## Where things are
 - `docs/ROADMAP.md`: the 14 modules, what goes in each, and when each is done. **Work on one module at a time.**
-- `trials/`: throwaway programs that answer a question; outside the workspace and the checks on GitHub.
+- `tools/answer-key/`: what the Java version reads, finds and writes; check every module against it.
+- `crates/omegaq-core`: the logic (`text.rs` texts with tags; `segmentation/` sentence rules; `formats/` files in and
+  out; `project/` the project file, its tables explained in `schema.sql`; `workflow.rs` who confirms).
+  `crates/omegaq-cli`: the `omegaq` command. People's texts: `data/texts-en.txt` of each.
+- `crates/omegaq-editor`: the editor. `work.rs` the open project, no windows, with tests; `commands.rs` every command
+  with its key and picture (ribbon, menus and settings are made from it); `editor.rs` what each command does; `grid.rs`,
+  `ribbon.rs`, `side.rs`, `start.rs`, `options.rs` the parts of the window; colours only from `data/tokens.json`.
+- `vendor/gpui-base`: a corrected copy of one part of the toolkit (`CHANGED.md` there). Leave its style as it is.
 - `docs/DECISIONS.md`: Guido's decisions. Read the entry before changing what it covers.
 - The Java version, `C:\OmegaQ\Source`: **read only, never change it from here.** Its `FEATURES.md` and
   `docs/DECISIONS.md` say how each feature behaves; its tests and samples are the answer key.
@@ -15,7 +22,8 @@ commands, explain plainly, and keep "compiled", "ran" and "seen working" apart. 
     cargo test --workspace
     cargo clippy --workspace --all-targets -- -D warnings
     cargo fmt --all
-    cargo run -p omegaq-cli
+    cargo run -p omegaq-cli -- help
+    cargo run --profile quick -p omegaq-editor     (tools/editor.cmd builds the release and opens it)
 
 This folder is synced by Synology Drive, which damaged build files of the Java version. So the build output and
 Git's own data are in `C:\OmegaRust` (`tools/first-setup.cmd` set this up). Never build into `target/` here.
@@ -36,10 +44,11 @@ Git's own data are in `C:\OmegaRust` (`tools/first-setup.cmd` set this up). Neve
 ## State
 - 2026-12-24: project set up; the confirmation rules in the core, with tests. **Next: module 0**, the answer key from
   the Java version and the trial grid in GPUI Kit.
-- 2026-12-24: the trial grid (`trials/grid`, run with `tools/run-grid.cmd`). On Guido's Windows: 124 MB with 50,000
-  segments, a key press drawn within 10 ms and scrolling pictures within 8.8 ms (95%); Japanese input, Narrator, clicks
-  and the wheel are fine. **Still to check for gate A:** Chinese input, and the arrow keys in Hebrew and Arabic. These
-  have two customs (`Arrow keys` in the toolbar): in the order of reading, the default, which makes the same steps as
-  Chrome in nine test sentences, or as seen. Native speakers choose the default; the program should offer both, as Word
-  does. It uses a corrected copy of one part of the toolkit (`trials/grid/vendor/gpui-base/CHANGED.md`). Then: the
-  answer key.
+- 2026-12-24: **gate A passed** with GPUI Kit (`trials/grid`, `docs/DECISIONS.md`).
+- 2026-12-24: the answer key of the Java version is made (`tools/answer-key/README.md`; the key itself is in
+  `samples/answer-key/`, not in Git). Module 0 is done. **Next: module 1**, core and project file.
+- 2026-12-24: **module 1 written**: PO and XLIFF 1.2 in and out, sentence rules, project file, `omegaq` command. On Linux
+  its tests pass, the comparison with the answer key too. Guido has not used it yet (`tools/try-file.cmd`).
+- 2026-12-25: module 1 tried by Guido on Windows: the marked files are the same, byte for byte, as on Linux.
+- 2026-12-25: **module 2 written**: the editor. On a virtual Linux screen a small PO was translated and exported with it;
+  not seen on Windows yet. Module 2 is done when Guido has delivered a small file with it (`tools/editor.cmd`).

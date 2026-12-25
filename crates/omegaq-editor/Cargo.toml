@@ -1,0 +1,18 @@
+[package]
+name = "omegaq-editor"
+description = "OmegaQ's translation editor."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+omegaq-core = { version = "0.0.1", path = "../omegaq-core" }
+gpui-kit = "=1.1.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

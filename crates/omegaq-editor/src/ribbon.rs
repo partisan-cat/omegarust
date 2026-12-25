@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The commands above the grid: tabs, over groups of buttons.
+
+use gpui_kit::{
+    component::{Icon, tooltip::Tooltip},
+    prelude::FluentBuilder as _,
+    *,
+};
+
+use crate::{commands::Command, editor::Editor, texts::t};
+
+/// A group: its name among the texts, and its commands. The first `big` ones get a large button each, the others are
+/// in columns of three.
+struct Group {
+    name: &'static str,
+    big: usize,
+    commands: &'static [Command],
+}
+
+const TABS: [(&str, &[Group]); 3] = [
+    (
+        "tab.home",
+        &[
+            Group {
+                name: "group.confirm",
+                big: 1,
+                commands: &[
+                    Command::Confirm,
+                    Command::NextUnconfirmed,
+                    Command::TakeBack,
+                    Command::DiscardDraft,
+                ],
+            },
+            Group {
+                name: "group.navigate",
+                big: 0,
+                commands: &[Command::Previous, Command::Next, Command::GoTo],
+            },
+            Group {
+                name: "group.translation",
+                big: 0,
+                commands: &[
+                    Command::NextTag,
+                    Command::CopySource,
+                    Command::Clear,
+                    Command::Undo,
+                ],
+            },
+            Group {
+                name: "group.segments",
+                big: 0,
+                commands: &[Command::Join, Command::Split, Command::Lock],
+            },
+            Group {
+                name: "group.export",
+                big: 1,
+                commands: &[Command::Export],
+            },
+        ],
+    ),
+    (
+        "tab.view",
+        &[
+            Group {
+                name: "group.grid",
+                big: 0,
+                commands: &[Command::ShortTags, Command::SidePane, Command::FixSource],
+            },
+            Group {
+                name: "group.window",
+                big: 0,
+                commands: &[Command::Look, Command::Ribbon, Command::Settings],
+            },
+        ],
+    ),
+    (
+        "tab.project",
+        &[
+            Group {
+                name: "group.project",
+                big: 0,
+                commands: &[
+                    Command::NewProject,
+                    Command::OpenProject,
+                    Command::CloseProject,
+                ],
+            },
+            Group {
+                name: "group.documents",
+                big: 0,
+                commands: &[Command::AddDocuments, Command::Export, Command::ExportTo],
+            },
+        ],
+    ),
+];
+
+impl Editor {
+    pub fn ribbon(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let look = self.look;
+        let shown = self.settings.ribbon;
+        let tabs = TABS.iter().enumerate().map(|(i, (name, _))| {
+            let on = i == self.tab;
+            div()
+                .id(("tab", i))
+                .role(gpui_kit::Role::Tab)
+                .aria_label(t(name))
+                .aria_selected(on)
+                .px_3()
+                .pt(px(5.))
+                .pb(px(3.))
+                .border_b_2()
+                .border_color(if on && shown { look.accent } else { look.panel })
+                .text_color(if on { look.text } else { look.text2 })
+                .hover(|d| d.text_color(look.text))
+                .cursor_pointer()
+                .child(t(name))
+                // on the press: a hand that moves a little between press and release still chooses
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                        if e.click_count == 2 {
+                            this.settings.ribbon = !this.settings.ribbon;
+                            this.save_settings(cx);
+                        } else {
+                            this.tab = i;
+                            if !this.settings.ribbon {
+                                this.settings.ribbon = true;
+                                this.save_settings(cx);
+                            }
+                        }
+                        cx.notify();
+                    }),
+                )
+        });
+        let tabs: Vec<_> = tabs.collect();
+        let groups = TABS
+            .get(self.tab)
+            .map(|(_, groups)| *groups)
+            .unwrap_or_default();
+        let groups: Vec<_> = groups.iter().map(|g| self.group(g, cx)).collect();
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .bg(look.panel)
+            .child(
+                div()
+                    .flex()
+                    .px_1()
+                    .border_b_1()
+                    .border_color(look.border)
+                    .children(tabs),
+            )
+            .when(shown, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .overflow_hidden()
+                        .h(px(92.))
+                        .py_1()
+                        .border_b_1()
+                        .border_color(look.border)
+                        .children(groups),
+                )
+            })
+    }
+
+    fn group(&self, group: &Group, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let look = self.look;
+        let (big, small) = group.commands.split_at(group.big.min(group.commands.len()));
+        let big: Vec<_> = big.iter().map(|&c| self.big_button(c, cx)).collect();
+        let columns: Vec<_> = small
+            .chunks(3)
+            .map(|column| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(column.iter().map(|&c| self.button(c, cx)))
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .justify_between()
+            .px_1()
+            .border_r_1()
+            .border_color(look.border)
+            .child(div().flex().children(big).children(columns))
+            .child(
+                div()
+                    .text_center()
+                    .text_size(px(11.))
+                    .text_color(look.text3)
+                    .child(t(group.name)),
+            )
+    }
+
+    fn whether_on(&self, command: Command) -> bool {
+        match command {
+            Command::ShortTags => self.settings.short_tags,
+            Command::SidePane => self.settings.side,
+            Command::Ribbon => self.settings.ribbon,
+            Command::FixSource => self.open.as_ref().is_some_and(|o| o.fixing),
+            _ => false,
+        }
+    }
+
+    fn base(&self, command: Command, cx: &mut Context<Self>) -> Stateful<Div> {
+        let look = self.look;
+        let key = command.key_shown(&self.settings);
+        let tip = if key.is_empty() {
+            command.label()
+        } else {
+            format!("{} ({key})", command.label())
+        };
+        let on = self.whether_on(command);
+        div()
+            .id(command.name())
+            .role(gpui_kit::Role::Button)
+            .aria_label(command.label())
+            .flex()
+            .items_center()
+            .rounded(px(4.))
+            .border_1()
+            .border_color(if on { look.accent } else { look.panel })
+            .when(on, |d| d.bg(look.selected))
+            .hover(|d| d.bg(look.raised))
+            .active(|d| d.bg(look.selected))
+            .cursor_pointer()
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            // the text box keeps the cursor
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(cx.listener(move |this, _, window, cx| this.run(command, window, cx)))
+    }
+
+    fn button(&self, command: Command, cx: &mut Context<Self>) -> Stateful<Div> {
+        let look = self.look;
+        self.base(command, cx)
+            .h(px(20.))
+            .px_1()
+            .gap(px(6.))
+            .child(
+                Icon::empty()
+                    .path(command.icon())
+                    .size(px(14.))
+                    .text_color(look.text2),
+            )
+            .child(div().whitespace_nowrap().child(command.short()))
+    }
+
+    fn big_button(&self, command: Command, cx: &mut Context<Self>) -> Stateful<Div> {
+        let look = self.look;
+        self.base(command, cx)
+            .flex_col()
+            .justify_center()
+            .h(px(60.))
+            .min_w(px(64.))
+            .px_2()
+            .gap_1()
+            .child(
+                Icon::empty()
+                    .path(command.icon())
+                    .size(px(22.))
+                    .text_color(look.accent),
+            )
+            .child(command.short())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // not the toolkit's macro of that name
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    /// No command is only in the keyboard: each is somewhere in the ribbon.
+    #[test]
+    fn every_command_has_a_button() {
+        for command in Command::all() {
+            let there = TABS
+                .iter()
+                .flat_map(|(_, groups)| groups.iter())
+                .any(|g| g.commands.contains(&command));
+            assert!(there, "{command:?}");
+        }
+    }
+}

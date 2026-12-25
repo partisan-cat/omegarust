@@ -1,0 +1,559 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! A project from beginning to end: documents in, work on the segments, documents out.
+#![allow(clippy::unwrap_used)]
+
+use std::{
+    io::{BufRead as _, BufReader},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+use omegaq_core::{
+    Language, Text,
+    formats::Options,
+    project::{Cutting, Origin, Project, Severity},
+    workflow::{Order, Role, Step},
+};
+
+const T: Role = Role::Works(Step::Translator);
+const R1: Role = Role::Works(Step::Reviewer1);
+const R2: Role = Role::Works(Step::Reviewer2);
+
+const PO: &str = "msgid \"\"\nmsgstr \"Language: es\\n\"\n\nmsgid \"One. Two. Three.\"\nmsgstr \"Uno. Dos. Tres.\"\n\n\
+                  msgid \"Yes. No.\"\nmsgstr \"Sí, y además no\"\n\n#, fuzzy\nmsgid \"Guess\"\nmsgstr \"Conjetura\"\n\n\
+                  msgid \"  Copy %s now. Or not.\\n\"\nmsgstr \"\"\n";
+
+/// A folder that goes away with the test.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("omegaq-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn project(&self) -> PathBuf {
+        self.0.join("test.omegaq")
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn lang(code: &str) -> Language {
+    code.parse().unwrap()
+}
+
+fn new(path: &Path, targets: &[&str]) -> Project {
+    let targets: Vec<Language> = targets.iter().map(|t| lang(t)).collect();
+    Project::create(path, "Test", &lang("en"), &targets, "Ana").unwrap()
+}
+
+/// Id, source and target of each segment.
+fn list(p: &Project, language: &str) -> Vec<(i64, String, String)> {
+    p.segments(1, &lang(language))
+        .unwrap()
+        .iter()
+        .map(|s| {
+            let target = s.target().map(Text::spelled).unwrap_or_default();
+            (s.id, s.source.spelled(), target)
+        })
+        .collect()
+}
+
+fn id(p: &Project, language: &str, source: &str) -> i64 {
+    list(p, language).iter().find(|s| s.1 == source).unwrap().0
+}
+
+fn exported(p: &Project, language: &str) -> String {
+    String::from_utf8(p.export(1, &lang(language)).unwrap()).unwrap()
+}
+
+fn add(p: &mut Project, name: &str, text: &str) {
+    p.add_document(
+        name,
+        text.as_bytes(),
+        &Options::default(),
+        &Cutting::Sentences,
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_files_translations_go_to_their_sentences() {
+    let f = Folder::new("placed");
+    let mut p = new(&f.project(), &["es-AR"]);
+    add(&mut p, "a.po", PO);
+    let es = lang("es-AR");
+    let s = p.segments(1, &es).unwrap();
+    let get = |i: usize| s[i].translation.as_ref().map(Text::chars);
+    assert_eq!(
+        [get(1), get(2), get(3)],
+        [Some("Uno."), Some("Dos."), Some("Tres.")]
+    );
+    assert_eq!(s[1].origin, Some(Origin::File));
+    // two sentences and one: nobody can tell which is whose, but it is not lost
+    assert_eq!([get(4), get(5)], [None, None]);
+    let whole = p.file_translation(s[4].unit, &es).unwrap().unwrap();
+    assert_eq!(whole.chars(), "Sí, y además no");
+    // a guess is a draft
+    assert_eq!(
+        (get(6), s[6].draft.as_ref().map(Text::chars)),
+        (None, Some("Conjetura"))
+    );
+    assert_eq!(exported(&p, "es-AR"), PO);
+}
+
+#[test]
+fn a_changed_paragraph_is_written_whole() {
+    let f = Folder::new("written");
+    let mut p = new(&f.project(), &["es-AR"]);
+    add(&mut p, "a.po", PO);
+    let es = lang("es-AR");
+    let two = id(&p, "es-AR", "Two.");
+    p.confirm(two, &es, T, Order::SameTime, Some(&"Son dos.".into()))
+        .unwrap();
+    let copy = id(&p, "es-AR", "Copy %s now.");
+    let source = p.segment(copy, &es).unwrap().source;
+    p.confirm(
+        copy,
+        &es,
+        T,
+        Order::SameTime,
+        Some(&Text::from_spelled("Copie %s ya.", &source)),
+    )
+    .unwrap();
+    let guess = id(&p, "es-AR", "Guess");
+    p.confirm(guess, &es, T, Order::SameTime, None).unwrap();
+    let expected = PO
+        .replace("Uno. Dos. Tres.", "Uno. Son dos. Tres.")
+        .replace("#, fuzzy\n", "")
+        // half translated: the program must not use it as it is
+        .replace("msgid \"  Copy", "#, fuzzy\nmsgid \"  Copy")
+        .replace("msgstr \"\"\n", "msgstr \"  Copie %s ya. Or not.\\n\"\n")
+        .replace(
+            "Language: es\\n\"",
+            "\"\n\"Language: es_AR\\n\"\n\"Plural-Forms: nplurals=2; plural=(n != 1);\\n\"",
+        );
+    assert_eq!(exported(&p, "es-AR"), expected);
+
+    // a draft is not exported
+    p.keep_draft(two, &es, T, &"Borrador".into()).unwrap();
+    assert_eq!(
+        p.segment(two, &es).unwrap().target().unwrap().chars(),
+        "Borrador"
+    );
+    assert_eq!(exported(&p, "es-AR"), expected);
+    // the same text again takes the draft away
+    p.keep_draft(two, &es, T, &"Son dos.".into()).unwrap();
+    assert_eq!(p.segment(two, &es).unwrap().draft, None);
+}
+
+#[test]
+fn a_translation_taken_out_is_taken_out_of_the_file() {
+    let f = Folder::new("taken");
+    let mut p = new(&f.project(), &["es"]);
+    add(&mut p, "a.po", "msgid \"a\"\nmsgstr \"b\"\n");
+    let es = lang("es");
+    p.register(1, &es, T, None, Origin::Typed).unwrap();
+    assert_eq!(exported(&p, "es"), "msgid \"a\"\nmsgstr \"\"\n");
+}
+
+#[test]
+fn confirmations_follow_the_roles() {
+    let f = Folder::new("roles");
+    let mut p = new(&f.project(), &["es"]);
+    add(&mut p, "a.po", "msgid \"a\"\nmsgstr \"\"\n");
+    let es = lang("es");
+    let text = |s: &str| Some(Text::from(s));
+    let order = Order::SameTime;
+    assert_eq!(
+        p.confirm(1, &es, T, order, None).unwrap_err().key,
+        "segment.empty"
+    );
+    assert_eq!(
+        p.confirm(1, &es, Role::Lqa, order, text("x").as_ref())
+            .unwrap_err()
+            .key,
+        "workflow.lqa"
+    );
+    let e = p
+        .confirm(1, &es, R1, Order::InTurn, text("x").as_ref())
+        .unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "Waiting for the translator to confirm first."
+    );
+    p.confirm(1, &es, T, order, text("x").as_ref()).unwrap();
+    p.confirm(1, &es, R1, order, None).unwrap();
+    let s = p.segment(1, &es).unwrap();
+    assert_eq!(s.confirmed[0].as_ref().unwrap().by, "Ana");
+    assert!(s.confirmed[1].is_some());
+    assert_eq!(
+        p.keep_draft(1, &es, T, &"y".into()).unwrap_err().key,
+        "workflow.later"
+    );
+    // the reviewer changes the text: the translator's confirmation stays
+    p.confirm(1, &es, R1, order, text("z").as_ref()).unwrap();
+    let has = |p: &Project| p.segment(1, &es).unwrap().confirmed.map(|c| c.is_some());
+    assert_eq!(has(&p), [true, true, false]);
+    p.take_back(1, &es, R1).unwrap();
+    assert_eq!(has(&p), [true, false, false]);
+    p.register(1, &es, T, text("w").as_ref(), Origin::Typed)
+        .unwrap();
+    assert_eq!(has(&p), [false; 3]);
+
+    p.set_locked(1, &es, true).unwrap();
+    assert_eq!(
+        p.keep_draft(1, &es, R2, &"y".into()).unwrap_err().key,
+        "segment.locked"
+    );
+    p.comment(1, &es, "Why?").unwrap();
+    p.add_lqa_error(1, &es, "Accuracy", Severity::Major, "wrong")
+        .unwrap();
+    assert_eq!(p.comments(1, &es).unwrap()[0].text, "Why?");
+    assert_eq!(p.lqa_errors(1, &es).unwrap()[0].severity, Severity::Major);
+    let what: Vec<String> = p
+        .history(1, &es)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.what)
+        .collect();
+    assert_eq!(
+        what,
+        [
+            "confirmed",
+            "confirmed",
+            "confirmed",
+            "reopened",
+            "text",
+            "locked"
+        ]
+    );
+}
+
+#[test]
+fn joined_and_split_in_one_language_only() {
+    let f = Folder::new("cuts");
+    let mut p = new(&f.project(), &["es", "fr"]);
+    add(&mut p, "a.po", PO);
+    let (es, fr) = (lang("es"), lang("fr"));
+    let before = list(&p, "fr");
+    let (one, two, three) = (
+        id(&p, "es", "One."),
+        id(&p, "es", "Two."),
+        id(&p, "es", "Three."),
+    );
+    p.confirm(one, &es, T, Order::SameTime, None).unwrap();
+    p.confirm(two, &es, T, Order::SameTime, None).unwrap();
+    p.comment(two, &es, "Note").unwrap();
+
+    let joined = p.join(one, &es, R1).unwrap();
+    let s = p.segment(joined, &es).unwrap();
+    assert_eq!(
+        (s.source.chars(), s.translation.as_ref().unwrap().chars()),
+        ("One. Two.", "Uno. Dos.")
+    );
+    assert!(s.confirmed[0].is_some() && s.starts);
+    assert_eq!(p.comments(joined, &es).unwrap().len(), 1);
+    // the one beside is the same one, and French is as it was
+    assert_eq!(id(&p, "es", "Three."), three);
+    assert_eq!(list(&p, "fr"), before);
+    assert_eq!(p.segment(one, &es).unwrap_err().key, "segment.missing");
+    assert_eq!(p.join(three, &es, T).unwrap_err().key, "cut.last");
+    assert_eq!(exported(&p, "es"), PO);
+
+    let [a, b] = p.split(joined, &es, T, "One. T".len()).unwrap();
+    let s = list(&p, "es");
+    assert!(s.contains(&(a, "One. T".into(), "Uno. Dos.".into())));
+    assert!(s.contains(&(b, "wo.".into(), String::new())));
+    assert_eq!(p.segment(a, &es).unwrap().confirmed, [None, None, None]);
+    assert_eq!(p.split(b, &es, T, 0).unwrap_err().key, "cut.empty");
+    assert_eq!(p.split(b, &es, T, 999).unwrap_err().key, "cut.empty");
+    // its history goes back to before the join
+    let what: Vec<String> = p
+        .history(a, &es)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.what)
+        .collect();
+    assert_eq!(what, ["confirmed", "confirmed", "joined", "split"]);
+    assert!(p.history(a, &fr).unwrap().is_empty());
+    p.check().unwrap();
+
+    // it is all there when the project is opened again
+    drop(p);
+    let p = Project::open(&f.project(), "Ben").unwrap();
+    assert_eq!(list(&p, "es"), s);
+}
+
+#[test]
+fn each_document_is_cut_its_own_way() {
+    let f = Folder::new("rules");
+    let mut p = new(&f.project(), &["es"]);
+    let po = "msgid \"One. Two; three.\"\nmsgstr \"\"\n";
+    let srx = "<srx><body><languagerules><languagerule languagerulename='x'><rule break='yes'><beforebreak>;</beforebreak>\
+               <afterbreak>\\s</afterbreak></rule></languagerule></languagerules><maprules><languagemap \
+               languagepattern='.*' languagerulename='x'/></maprules></body></srx>";
+    let own = Cutting::Rules {
+        name: "semicolons".into(),
+        srx: srx.into(),
+    };
+    let mut count = |name: &str, cutting: &Cutting| {
+        p.add_document(name, po.as_bytes(), &Options::default(), cutting)
+            .map(|a| (a.units, a.segments))
+    };
+    assert_eq!(count("a.po", &Cutting::Sentences), Ok((1, 2)));
+    assert_eq!(count("b.po", &Cutting::Paragraphs), Ok((1, 1)));
+    assert_eq!(count("c.po", &own), Ok((1, 2)));
+    assert_eq!(count("a.po", &own).unwrap_err().key, "document.twice");
+    let other = Cutting::Rules {
+        name: "semicolons".into(),
+        srx: srx.replace(';', ","),
+    };
+    assert_eq!(count("d.po", &other).unwrap_err().key, "rules.twice");
+    assert_eq!(count("d.docx", &own).unwrap_err().key, "document.format");
+    assert_eq!(count("d.xlf", &own).unwrap_err().key, "xliff.wrong");
+    assert_eq!(p.documents().unwrap().len(), 3);
+}
+
+#[test]
+fn each_language_has_its_plural_forms() {
+    let f = Folder::new("plurals");
+    let mut p = new(&f.project(), &["ar", "es", "ja"]);
+    add(
+        &mut p,
+        "a.po",
+        "msgid \"%d file\"\nmsgid_plural \"%d files\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n",
+    );
+    assert_eq!(["ar", "es", "ja"].map(|l| list(&p, l).len()), [6, 2, 1]);
+}
+
+#[test]
+fn a_file_that_was_cut_stays_cut_as_it_is() {
+    let f = Folder::new("precut");
+    let mut p = new(&f.project(), &["es"]);
+    let xlf = "<xliff version='1.2'><file original='a' target-language='es'><trans-unit id='1'><source>A. B. C.</source>\
+               <seg-source><mrk mtype='seg' mid='1'>A. B.</mrk> <mrk mtype='seg' mid='2'>C.</mrk></seg-source><target>\
+               <mrk mtype='seg' mid='1'>Á. Be.</mrk> <mrk mtype='seg' mid='2'></mrk></target></trans-unit></file></xliff>";
+    add(&mut p, "a.xlf", xlf);
+    let es = lang("es");
+    assert_eq!(list(&p, "es").len(), 2);
+    assert_eq!(p.join(1, &es, T).unwrap_err().key, "cut.by_file");
+    assert_eq!(p.split(1, &es, T, 2).unwrap_err().key, "cut.by_file");
+    assert_eq!(exported(&p, "es"), xlf);
+    p.confirm(2, &es, T, Order::SameTime, Some(&"Ce.".into()))
+        .unwrap();
+    assert!(exported(&p, "es").contains(
+        "<target><mrk mtype=\"seg\" mid=\"1\">Á. Be.</mrk> <mrk mtype=\"seg\" mid=\"2\">Ce.</mrk></target>"
+    ));
+}
+
+#[test]
+fn only_projects_are_opened_and_by_one_program() {
+    let f = Folder::new("open");
+    let path = f.project();
+    let open = |path: &Path| Project::open(path, "Ana").map(|_| ()).unwrap_err().key;
+    assert_eq!(open(&path), "project.missing");
+    std::fs::write(
+        &path,
+        "hello, this is only a text file, and long enough to be looked at as something",
+    )
+    .unwrap();
+    assert_eq!(open(&path), "project.not_one");
+    let e = Project::create(&path, "T", &lang("en"), &[lang("es")], "Ana").unwrap_err();
+    assert_eq!(e.key, "project.exists");
+    let path = f.0.join("b.omegaq");
+    let e = Project::create(&path, "T", &lang("en"), &[lang("en")], "Ana").unwrap_err();
+    assert_eq!(e.key, "project.same_language");
+    assert!(!path.exists());
+    let first = new(&path, &["es"]);
+    assert_eq!(open(&path), "project.open_elsewhere");
+    drop(first);
+    let p = Project::open(&path, "Ana").unwrap();
+    assert_eq!(p.name(), "Test");
+    assert_eq!(p.targets().collect::<Vec<_>>(), [&lang("es")]);
+    p.settle().unwrap();
+    let journal = std::fs::metadata(f.0.join("b.omegaq-wal")).map_or(0, |m| m.len());
+    assert_eq!(journal, 0);
+    // nothing is left beside the project
+    drop(p);
+    let names: Vec<_> = std::fs::read_dir(&f.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+}
+
+#[test]
+fn what_was_done_is_undone() {
+    let f = Folder::new("undo");
+    let mut p = new(&f.project(), &["es", "fr"]);
+    add(&mut p, "a.po", PO);
+    let es = lang("es");
+    let now = |p: &Project| {
+        let s = p.segments(1, &es).unwrap();
+        s.into_iter()
+            .map(|s| (s.id, s.translation, s.draft, s.confirmed, s.locked))
+            .collect::<Vec<_>>()
+    };
+    let start = now(&p);
+    assert!(!p.can_undo());
+    let one = id(&p, "es", "One.");
+    let guess = id(&p, "es", "Guess");
+    p.confirm(guess, &es, T, Order::SameTime, None).unwrap();
+    p.comment(one, &es, "Note").unwrap();
+    let confirmed = now(&p);
+    let joined = p.join(one, &es, T).unwrap();
+    p.split(joined, &es, T, 6).unwrap();
+    assert_eq!(p.undo().unwrap(), Some(joined));
+    assert_eq!(p.comments(joined, &es).unwrap().len(), 1);
+    assert_eq!(p.undo().unwrap(), Some(one));
+    assert_eq!(now(&p), confirmed);
+    assert_eq!(p.comments(one, &es).unwrap().len(), 1);
+    p.undo().unwrap();
+    assert_eq!(now(&p), start);
+    assert_eq!(p.undo().unwrap(), None);
+
+    // many as one: all or nothing
+    let ids: Vec<i64> = start
+        .iter()
+        .filter(|s| s.1.is_some())
+        .map(|s| s.0)
+        .collect();
+    p.together(|p| {
+        for id in &ids {
+            p.confirm(*id, &es, T, Order::SameTime, None)?;
+            p.set_locked(*id, &es, true)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(now(&p).iter().filter(|s| s.4).count() == ids.len());
+    let e = p.together(|p| {
+        p.set_locked(guess, &es, true)?;
+        p.confirm(ids[0], &es, T, Order::SameTime, None)
+    });
+    assert_eq!(e.unwrap_err().key, "segment.locked");
+    assert!(!p.segment(guess, &es).unwrap().locked);
+    p.undo().unwrap();
+    assert_eq!(now(&p), start);
+    assert_eq!(exported(&p, "es"), PO);
+    p.check().unwrap();
+}
+
+#[test]
+fn the_header_says_how_many_plural_forms_there_are() {
+    let f = Folder::new("header");
+    let mut p = new(&f.project(), &["es"]);
+    let po = "msgid \"\"\nmsgstr \"\"\n\"Title. And more. Language: en\\n\"\n\"Language: en\\n\"\n\
+              \"Plural-Forms: nplurals=2; plural=(n != 1);\\n\"\n\nmsgid \"%d a\"\nmsgid_plural \"%d b\"\nmsgstr[0] \"\"\n\
+              msgstr[1] \"\"\n";
+    add(&mut p, "a.po", po);
+    let es = lang("es");
+    // the header is one segment, sentences or not
+    assert_eq!(list(&p, "es").len(), 3);
+    let typed = "Título.\nLanguage: es\nPlural-Forms: nplurals=3; plural=x;";
+    p.confirm(1, &es, T, Order::SameTime, Some(&typed.into()))
+        .unwrap();
+    assert_eq!(list(&p, "es").len(), 4);
+    assert!(exported(&p, "es").contains("nplurals=3; plural=x;\\n\"\n\nmsgid"));
+    assert!(exported(&p, "es").ends_with("msgstr[2] \"\"\n"));
+    p.undo().unwrap();
+    assert_eq!(list(&p, "es").len(), 3);
+    assert_eq!(exported(&p, "es"), po);
+}
+
+/// The other half of the next test: confirms segments until it is killed, and says each one once it is done.
+#[test]
+#[ignore = "run by the next test, in another process"]
+fn writer() {
+    let Some(path) = std::env::var_os("OMEGAQ_TEST_PROJECT") else {
+        return;
+    };
+    let mut p = Project::open(Path::new(&path), "Ana").unwrap();
+    let es = lang("es");
+    let ids: Vec<i64> = p.segments(1, &es).unwrap().iter().map(|s| s.id).collect();
+    for round in 0..=i32::MAX {
+        for id in &ids {
+            let text = Text::from(format!("{round}").as_str());
+            p.confirm(*id, &es, T, Order::SameTime, Some(&text))
+                .unwrap();
+            println!("done {id} {round}");
+        }
+    }
+}
+
+/// Killed at any moment, a project keeps everything that was said to be done, and nothing by halves.
+#[test]
+fn a_killed_program_loses_nothing() {
+    let f = Folder::new("killed");
+    let path = f.project();
+    let mut p = new(&path, &["es"]);
+    let po: String = (0..50)
+        .map(|i| format!("msgid \"t{i}\"\nmsgstr \"\"\n\n"))
+        .collect();
+    add(&mut p, "a.po", &po);
+    drop(p);
+    let es = lang("es");
+    let mut events = 0;
+    for turn in 0..12 {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "writer", "--ignored", "--nocapture"])
+            .env("OMEGAQ_TEST_PROJECT", &path)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut done = Vec::new();
+        let mut read = |done: &mut Vec<(i64, String)>| -> bool {
+            let Some(Ok(line)) = lines.next() else {
+                return false;
+            };
+            // the test program writes on the first line too
+            if let Some((_, said)) = line.split_once("done ") {
+                let (id, text) = said.split_once(' ').unwrap();
+                done.push((id.parse().unwrap(), text.to_owned()));
+            }
+            true
+        };
+        while done.len() < 5 + turn * 7 {
+            assert!(read(&mut done), "the writer stopped by itself");
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        while read(&mut done) {}
+
+        let p = Project::open(&path, "Ana").unwrap();
+        p.check().unwrap();
+        let segments = p.segments(1, &es).unwrap();
+        let last: std::collections::HashMap<i64, String> = done.iter().cloned().collect();
+        let mut ahead = 0;
+        for s in &segments {
+            let text = s.translation.as_ref().map(Text::spelled);
+            // a text and its confirmation came together, or not at all
+            assert_eq!(text.is_some(), s.confirmed[0].is_some());
+            if let Some(said) = last.get(&s.id) {
+                // one more may have been written, and not yet said
+                ahead += usize::from(text.as_ref() != Some(said));
+            }
+        }
+        assert!(ahead <= 1, "{ahead} differ from what was said");
+        let now: usize = segments
+            .iter()
+            .map(|s| p.history(s.id, &es).unwrap().len())
+            .sum();
+        let new = now - events;
+        assert!(
+            new == done.len() || new == done.len() + 1,
+            "{new} written, {} said",
+            done.len()
+        );
+        events = now;
+    }
+}

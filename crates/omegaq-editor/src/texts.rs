@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The words of the editor: all of them are in `data/texts-en.txt`.
+
+use std::{fmt::Display, sync::LazyLock};
+
+use omegaq_core::message::Texts;
+
+static TEXTS: LazyLock<Texts> = LazyLock::new(|| Texts::read(include_str!("../data/texts-en.txt")));
+
+/// A text.
+pub fn t(key: &str) -> String {
+    TEXTS.get(key, &[])
+}
+
+/// A text with something put in it.
+pub fn tw(key: &str, with: &[&dyn Display]) -> String {
+    let with: Vec<String> = with.iter().map(ToString::to_string).collect();
+    let with: Vec<&str> = with.iter().map(String::as_str).collect();
+    TEXTS.get(key, &with)
+}
+
+/// The name of a language in English, with its code: "Spanish (es-AR)"; the code alone when it has no name here.
+pub fn language(code: &str) -> String {
+    let base = code.split('-').next().unwrap_or(code);
+    let key = format!("language.{base}");
+    let name = t(&key);
+    if name == key {
+        code.to_owned()
+    } else {
+        format!("{name} ({code})")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn languages_have_names() {
+        assert_eq!(language("es-AR"), "Spanish (es-AR)");
+        assert_eq!(language("tlh"), "tlh");
+    }
+
+    /// Every text the code asks for is there, and none is left over.
+    #[test]
+    fn texts_and_code_match() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut code = String::new();
+        for file in std::fs::read_dir(folder).unwrap() {
+            code.push_str(&std::fs::read_to_string(file.unwrap().path()).unwrap());
+        }
+        for part in ["t(\"", "tw(\""].iter().flat_map(|p| code.split(p).skip(1)) {
+            let key = part.split('"').next().unwrap();
+            // what comes after a dot in the code is put together there
+            let word =
+                |c: char| c.is_ascii_lowercase() || c == '_' || c == '.' || c.is_ascii_digit();
+            if key.contains('.') && key.chars().all(word) && !key.ends_with('.') {
+                assert!(TEXTS.keys().any(|k| k == key), "no text: {key}");
+            }
+        }
+        for key in TEXTS.keys() {
+            let made = ["command.", "ribbon.", "language."]
+                .iter()
+                .any(|p| key.starts_with(p));
+            assert!(
+                made || code.contains(&format!("\"{key}\"")),
+                "not used: {key}"
+            );
+        }
+        for key in TEXTS.keys().filter_map(|k| k.strip_prefix("ribbon.")) {
+            let used = crate::commands::Command::all().any(|c| c.name() == key);
+            assert!(used, "not used: ribbon.{key}");
+        }
+    }
+}

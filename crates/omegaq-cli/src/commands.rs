@@ -1,0 +1,529 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What each command does.
+
+use std::{
+    ffi::OsString,
+    fmt,
+    io::Write as _,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+use omegaq_core::{
+    Language, Text,
+    formats::{Format, Options, read_file},
+    project::{Cutting, Document, Origin, Project, Segment},
+    workflow::{Order, Role, Step},
+};
+
+use crate::{args::Args, text};
+
+/// Why a command stopped, as it is told.
+#[derive(Debug)]
+pub struct Failure(pub String);
+
+impl<E: std::error::Error> From<E> for Failure {
+    fn from(e: E) -> Self {
+        Self(e.to_string())
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+type Done = Result<ExitCode, Failure>;
+
+fn fail<T>(key: &str, with: &[&dyn fmt::Display]) -> Result<T, Failure> {
+    Err(Failure(text(key, with)))
+}
+
+/// A line for the person. When nobody reads any more (`omegaq list | head`), that is no error.
+fn say(line: &str) {
+    let _ = writeln!(std::io::stdout(), "{line}");
+}
+
+pub fn run(words: impl Iterator<Item = OsString>) -> Done {
+    let mut args = Args::new(words)?;
+    let command = args.command().to_owned();
+    match command.as_str() {
+        "" | "help" | "--help" | "-h" => {
+            let usage = include_str!("../data/usage-en.txt");
+            say(&usage.replace("{0}", env!("CARGO_PKG_VERSION")));
+            return Ok(ExitCode::SUCCESS);
+        }
+        "--version" | "-V" => {
+            say(&format!("omegaq {}", env!("CARGO_PKG_VERSION")));
+            return Ok(ExitCode::SUCCESS);
+        }
+        "new" => return new(&mut args),
+        "try" => return try_file(&mut args),
+        "import" | "info" | "list" | "confirm" | "join" | "split" | "lock" | "unlock"
+        | "history" | "pseudo" | "export" | "check" => {}
+        _ => return fail("unknown", &[&command]),
+    }
+    let person = person(&mut args);
+    let path = args.path("PROJECT")?;
+    let mut project = Project::open(&path, &person)?;
+    match command.as_str() {
+        "import" => import(&mut project, &mut args),
+        "info" => info(&project, &args),
+        "list" => list(&project, &mut args),
+        "pseudo" => pseudo(&mut project, &mut args),
+        "export" => export(&project, &path, &mut args),
+        "check" => {
+            args.end()?;
+            project.check()?;
+            say(&text("check.done", &[]));
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => on_segment(&mut project, &command, &mut args),
+    }
+}
+
+/// Who works: `--person`, or the computer's user.
+fn person(args: &mut Args) -> String {
+    args.value("person")
+        .or_else(|| std::env::var("USERNAME").ok())
+        .or_else(|| std::env::var("USER").ok())
+        .unwrap_or_else(|| "?".to_owned())
+}
+
+fn languages(codes: &str) -> Result<Vec<Language>, Failure> {
+    codes
+        .split(',')
+        .map(|c| c.parse().map_err(Into::into))
+        .collect()
+}
+
+fn joined<'a>(languages: impl Iterator<Item = &'a Language>) -> String {
+    languages.map(Language::code).collect::<Vec<_>>().join(", ")
+}
+
+/// The languages of `--to`, or all.
+fn chosen(project: &Project, args: &mut Args) -> Result<Vec<Language>, Failure> {
+    match args.value("to") {
+        Some(codes) => languages(&codes),
+        None => Ok(project.targets().cloned().collect()),
+    }
+}
+
+/// The language of `--to`, or the only one.
+fn one_language(project: &Project, args: &mut Args) -> Result<Language, Failure> {
+    let mut all = chosen(project, args)?;
+    match (all.len(), all.pop()) {
+        (1, Some(l)) => Ok(l),
+        _ => fail("which.language", &[&joined(project.targets())]),
+    }
+}
+
+/// The document named next, or all.
+fn documents(project: &Project, args: &mut Args) -> Result<Vec<Document>, Failure> {
+    let all = project.documents()?;
+    let Some(name) = args.next() else {
+        return Ok(all);
+    };
+    let name = name.to_string_lossy();
+    match all.into_iter().find(|d| d.name == name) {
+        Some(d) => Ok(vec![d]),
+        None => fail("which.document", &[&name]),
+    }
+}
+
+fn new(args: &mut Args) -> Done {
+    let person = person(args);
+    let path = args.path("PROJECT")?;
+    let Some(from) = args.value("from") else {
+        return fail("missing", &[&"new", &"--from"]);
+    };
+    let Some(to) = args.value("to") else {
+        return fail("missing", &[&"new", &"--to"]);
+    };
+    let name = args.value("name").unwrap_or_else(|| stem(&path));
+    args.end()?;
+    let project = Project::create(&path, &name, &from.parse()?, &languages(&to)?, &person)?;
+    let to = joined(project.targets());
+    say(&text("new.done", &[&path.display(), project.source(), &to]));
+    Ok(ExitCode::SUCCESS)
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn import(project: &mut Project, args: &mut Args) -> Done {
+    let cutting = if args.flag("paragraphs") {
+        Cutting::Paragraphs
+    } else if let Some(rules) = args.value("rules") {
+        let path = PathBuf::from(rules);
+        Cutting::Rules {
+            name: file_name(&path),
+            srx: String::from_utf8(read_file(&path)?)?,
+        }
+    } else {
+        Cutting::Sentences
+    };
+    let options = Options {
+        po_header: !args.flag("no-header"),
+    };
+    args.end()?;
+    let mut code = ExitCode::SUCCESS;
+    let mut file = Some(args.path("FILE")?);
+    while let Some(path) = file {
+        // one that cannot be read does not stop the others
+        if let Err(e) = import_one(project, &path, &options, &cutting) {
+            eprintln!("{}", text("error", &[&e]));
+            code = ExitCode::FAILURE;
+        }
+        file = args.next().map(PathBuf::from);
+    }
+    Ok(code)
+}
+
+fn import_one(
+    project: &mut Project,
+    path: &Path,
+    options: &Options,
+    cutting: &Cutting,
+) -> Result<(), Failure> {
+    let name = file_name(path);
+    let added = project.add_document(&name, &read_file(path)?, options, cutting)?;
+    say(&text(
+        "import.done",
+        &[&name, &added.segments, &added.units],
+    ));
+    for language in project.targets() {
+        let segments = project.segments(added.id, language)?;
+        let translated = segments.iter().filter(|s| s.translation.is_some()).count();
+        let drafts = segments.iter().filter(|s| s.draft.is_some()).count();
+        if translated + drafts > 0 {
+            say(&text(
+                "import.translated",
+                &[language, &translated, &drafts],
+            ));
+        }
+    }
+    if let Some(other) = &added.other_source {
+        say(&text("import.language", &[&name, other, project.source()]));
+    }
+    Ok(())
+}
+
+fn info(project: &Project, args: &Args) -> Done {
+    args.end()?;
+    say(&format!(
+        "{}: {} > {}",
+        project.name(),
+        project.source(),
+        joined(project.targets())
+    ));
+    for document in project.documents()? {
+        say(&document.name);
+        for language in project.targets() {
+            let segments = project.segments(document.id, language)?;
+            let count = |f: &dyn Fn(&Segment) -> bool| segments.iter().filter(|s| f(s)).count();
+            say(&text(
+                "info.language",
+                &[
+                    &format!("  {language}"),
+                    &segments.len(),
+                    &count(&|s| s.translation.is_some()),
+                    &count(&|s| s.draft.is_some()),
+                    &count(&|s| s.confirmed[0].is_some()),
+                    &count(&|s| s.confirmed[1].is_some()),
+                    &count(&|s| s.confirmed[2].is_some()),
+                    &count(&|s| s.locked),
+                ],
+            ));
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// A text on one line.
+fn line(t: &Text) -> String {
+    t.spelled().replace('\n', "⏎").replace('\t', "⇥")
+}
+
+fn list(project: &Project, args: &mut Args) -> Done {
+    let languages = chosen(project, args)?;
+    let most = if args.flag("all") { usize::MAX } else { 20 };
+    args.end()?;
+    for document in documents(project, args)? {
+        for language in &languages {
+            say(&format!("{} [{language}]", document.name));
+            let segments = project.segments(document.id, language)?;
+            for s in segments.iter().take(most) {
+                let mark = |on: bool, c: char| if on { c } else { '.' };
+                let state: String = [
+                    mark(s.confirmed[0].is_some(), 'T'),
+                    mark(s.confirmed[1].is_some(), '1'),
+                    mark(s.confirmed[2].is_some(), '2'),
+                    mark(s.draft.is_some(), 'd'),
+                    mark(s.locked, 'L'),
+                ]
+                .iter()
+                .collect();
+                say(&format!("{:>7} {state} {}", s.id, line(&s.source)));
+                if let Some(t) = s.target() {
+                    say(&format!("{:>13} {}", "=", line(t)));
+                }
+            }
+            if segments.len() > most {
+                say(&text("list.more", &[&(segments.len() - most)]));
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn role(args: &mut Args) -> Result<Role, Failure> {
+    Ok(match args.value("as").as_deref() {
+        None | Some("t") => Role::Works(Step::Translator),
+        Some("r1") => Role::Works(Step::Reviewer1),
+        Some("r2") => Role::Works(Step::Reviewer2),
+        Some("lqa") => Role::Lqa,
+        Some(other) => return fail("role", &[&other]),
+    })
+}
+
+fn on_segment(project: &mut Project, command: &str, args: &mut Args) -> Done {
+    let language = one_language(project, args)?;
+    let role = role(args)?;
+    args.end()?;
+    let number = args.words("NUMBER")?;
+    let Ok(id) = number.parse::<i64>() else {
+        return fail("number", &[&number]);
+    };
+    match command {
+        "confirm" => {
+            let given = args.next().map(|w| w.to_string_lossy().into_owned());
+            let source = project.segment(id, &language)?.source;
+            let given = given.map(|t| Text::from_spelled(&t, &source));
+            project.confirm(id, &language, role, Order::SameTime, given.as_ref())?;
+            say(&text("done", &[]));
+        }
+        "join" => {
+            let new = project.join(id, &language, role)?;
+            say(&text("join.done", &[&new]));
+        }
+        "split" => {
+            let before = args.words("TEXT")?;
+            let source = project.segment(id, &language)?.source;
+            let before = Text::from_spelled(&before, &source);
+            if !source.chars().starts_with(before.chars()) {
+                return fail("split.where", &[&before.spelled()]);
+            }
+            let [a, b] = project.split(id, &language, role, before.chars().len())?;
+            say(&text("split.done", &[&a, &b]));
+        }
+        "lock" | "unlock" => {
+            project.set_locked(id, &language, command == "lock")?;
+            say(&text("done", &[]));
+        }
+        _ => {
+            for e in project.history(id, &language)? {
+                let said = e.text.as_ref().map(line).unwrap_or_default();
+                let step = e
+                    .step
+                    .map_or(String::new(), |s| omegaq_core::message::text(s.key(), &[]));
+                say(&text(
+                    "history.line",
+                    &[&time(e.at), &e.by, &e.what, &step, &said],
+                ));
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Milliseconds since 1970 as "2026-12-24 18:05" (UTC).
+fn time(ms: i64) -> String {
+    let minutes = ms.div_euclid(60_000);
+    let (days, minute) = (minutes.div_euclid(1440), minutes.rem_euclid(1440));
+    // Howard Hinnant's way from days to dates: years start in March, in cycles of 400 years
+    let z = days + 719_468;
+    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}",
+        minute / 60,
+        minute % 60
+    )
+}
+
+/// The source between marks, with letters that show whether an alphabet is missing.
+fn marked(source: &Text) -> Text {
+    let mut out = Text::from("«ñ ");
+    out.push_text(source);
+    out.push_str(" 字»");
+    out
+}
+
+/// Fills in what has no translation. How many.
+fn fill(
+    project: &mut Project,
+    document: &Document,
+    language: &Language,
+    all: bool,
+) -> Result<usize, Failure> {
+    // programs read the header of a PO file: marks would break it
+    let header = |s: &Segment| document.format == Format::Po && !s.name.is_empty();
+    let texts: Vec<_> = project
+        .segments(document.id, language)?
+        .iter()
+        .filter(|s| !s.locked && !header(s) && (all || s.target().is_none()))
+        .map(|s| (s.id, Some(marked(&s.source))))
+        .collect();
+    let count = texts.len();
+    let role = Role::Works(Step::Translator);
+    project.register_all(language, role, Origin::Program, texts)?;
+    Ok(count)
+}
+
+fn pseudo(project: &mut Project, args: &mut Args) -> Done {
+    let languages = chosen(project, args)?;
+    args.end()?;
+    for document in documents(project, args)? {
+        for language in &languages {
+            let count = fill(project, &document, language, false)?;
+            say(&text(
+                "pseudo.done",
+                &[&format!("{} [{language}]", document.name), &count],
+            ));
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Writes a file whole or not at all: under another name first.
+fn write(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
+    let said = |e: std::io::Error| Failure(format!("{}: {e}", path.display()));
+    let mut other = path.as_os_str().to_owned();
+    other.push(".new");
+    let mut file = std::fs::File::create(&other).map_err(said)?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(said)?;
+    drop(file);
+    std::fs::rename(&other, path).map_err(said)
+}
+
+fn export(project: &Project, path: &Path, args: &mut Args) -> Done {
+    let languages = chosen(project, args)?;
+    let beside = path.parent().unwrap_or(Path::new("")).to_owned();
+    let out = args.value("out").map_or(beside, PathBuf::from);
+    let replace = args.flag("replace");
+    args.end()?;
+    for document in documents(project, args)? {
+        for language in &languages {
+            let folder = out.join(language.code());
+            let file = folder.join(&document.name);
+            if file.exists() && !replace {
+                return fail("export.exists", &[&file.display()]);
+            }
+            let bytes = project.export(document.id, language)?;
+            std::fs::create_dir_all(&folder)?;
+            write(&file, &bytes)?;
+            say(&text("export.done", &[&file.display()]));
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// A project that lasts as long as the command.
+struct Passing(PathBuf);
+
+impl Drop for Passing {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn try_file(args: &mut Args) -> Done {
+    let person = person(args);
+    let to = args.value("to").unwrap_or_else(|| "es-AR".to_owned());
+    let out = args.value("out").map(PathBuf::from);
+    args.end()?;
+    let path = args.path("FILE")?;
+    let language: Language = to.parse()?;
+    let from = if language.base() == "en" { "es" } else { "en" };
+    let bytes = read_file(&path)?;
+    let name = file_name(&path);
+
+    let passing =
+        Passing(std::env::temp_dir().join(format!("omegaq-try-{}.omegaq", std::process::id())));
+    let mut project = Project::create(
+        &passing.0,
+        &name,
+        &from.parse()?,
+        std::slice::from_ref(&language),
+        &person,
+    )?;
+    let options = Options::default();
+    import_one(&mut project, &path, &options, &Cutting::Sentences)?;
+    let Some(document) = project.document(&name)? else {
+        return fail("which.document", &[&name]);
+    };
+    let same = project.export(document.id, &language)? == bytes;
+    say(&text(if same { "try.same" } else { "try.different" }, &[]));
+
+    let count = fill(&mut project, &document, &language, true)?;
+    let copy = project.export(document.id, &language)?;
+    let extension = path.extension().unwrap_or_default().to_string_lossy();
+    let copy_name = format!("{} - {language} marked.{extension}", stem(&path));
+    let folder = out.unwrap_or_else(|| path.with_file_name(""));
+    let copy_path = folder.join(copy_name);
+    write(&copy_path, &copy)?;
+    say(&text("try.pseudo", &[&copy_path.display()]));
+
+    let name = format!("again.{extension}");
+    project.add_document(&name, &copy, &options, &Cutting::Paragraphs)?;
+    let again = project
+        .document(&name)?
+        .map(|d| project.segments(d.id, &language))
+        .transpose()?
+        .unwrap_or_default();
+    let marks: usize = again
+        .iter()
+        .filter_map(|s| s.target().or(Some(&s.source)))
+        .map(|t| t.chars().matches(" 字»").count())
+        .sum();
+    let good = marks == count;
+    let verdict = text(if good { "ok" } else { "not_ok" }, &[]);
+    say(&text("try.again", &[&marks, &count, &verdict]));
+    drop(project);
+    Ok(if same && good {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_are_dates() {
+        assert_eq!(time(0), "1970-01-01 00:00");
+        assert_eq!(time(951_782_400_000), "2000-02-29 00:00");
+        assert_eq!(time(1_798_149_900_000), "2026-12-24 22:05");
+        assert_eq!(time(-60_000), "1969-12-31 23:59");
+    }
+}

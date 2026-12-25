@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["trials", "vendor"]
 
 [workspace.package]
 version = "0.0.1"
@@ -19,5 +20,14 @@ expect_used = "deny"
 panic = "deny"
 
 [profile.release]
-lto = true
-codegen-units = 1
+lto = "thin"
+
+# the editor, built quickly while working on it
+[profile.quick]
+inherits = "release"
+lto = false
+incremental = true
+
+# corrections for right-to-left text with tags (vendor/gpui-base/CHANGED.md)
+[patch.crates-io]
+gpui-base = { path = "vendor/gpui-base" }

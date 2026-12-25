@@ -1,0 +1,1294 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The window: which page it shows, the open project, and what each command does.
+
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use gpui_kit::{
+    component::input::{InputEvent, InputState, TextareaState, Undo},
+    prelude::FluentBuilder as _,
+    *,
+};
+use omegaq_core::{
+    Error, Language, Text,
+    project::{Comment, Event as Past, SegmentId},
+    workflow::{Role, Step},
+};
+
+use crate::{
+    commands::{self, Command, Do},
+    look::Look,
+    pace::Pace,
+    settings::{Arrows, Settings, TabKey},
+    start::NewProject,
+    tags,
+    texts::{t, tw},
+    work::{Done, Progress, Work},
+};
+
+actions!(grid, [SwitchSide, SwitchSideBack]);
+
+/// A draft is saved when nobody has typed for this long; leaving the segment saves it at once.
+const IDLE: Duration = Duration::from_millis(1200);
+/// How often what was done goes from the journal into the project file itself.
+const SETTLE: Duration = Duration::from_secs(20);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Side {
+    Source,
+    Target,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Start,
+    Grid,
+    Settings,
+}
+
+/// What the program says at the bottom of the window for some seconds.
+pub struct Note {
+    pub text: SharedString,
+    pub bad: bool,
+    /// A file it is about, with a button to show it.
+    pub file: Option<PathBuf>,
+    until: Instant,
+}
+
+/// The project in the window and the segment being worked on.
+pub struct Open {
+    pub work: Work,
+    pub list: ListState,
+    pub active: usize,
+    /// Rows chosen with Ctrl or Shift, for commands on several.
+    pub chosen: BTreeSet<usize>,
+    pub anchor: usize,
+    pub side: Side,
+    /// The translation as it is in the box, not saved yet.
+    pub typed: Option<Text>,
+    typed_at: Instant,
+    settled_at: Instant,
+    /// The source can be typed in, only to try something: it is never saved.
+    pub fixing: bool,
+    pub progress: Progress,
+    pub last_step: usize,
+    pub comments: Vec<Comment>,
+    pub history: Vec<Past>,
+    pub from_file: Option<Text>,
+    /// The text boxes of the rows in sight that are not open: when they were last drawn, and the box.
+    pub closed: HashMap<(SegmentId, Side), (u64, Entity<TextareaState>)>,
+}
+
+pub struct Editor {
+    pub settings: Settings,
+    pub look: Look,
+    pub page: Page,
+    /// Where the settings page goes back to.
+    pub back: Page,
+    pub open: Option<Open>,
+    pub source: Entity<TextareaState>,
+    pub target: Entity<TextareaState>,
+    pub comment: Entity<InputState>,
+    pub go_to: Option<Entity<InputState>>,
+    pub new_project: Option<NewProject>,
+    pub note: Option<Note>,
+    /// The ribbon's tab.
+    pub tab: usize,
+    /// The command whose key is being chosen.
+    pub choosing_key: Option<Command>,
+    pub name_box: Entity<InputState>,
+    pub sample: Entity<TextareaState>,
+    pub picture: u64,
+    pub pace: Pace,
+    pub focus: FocusHandle,
+    subscriptions: Vec<Subscription>,
+}
+
+impl Editor {
+    pub fn new(
+        settings: Settings,
+        files: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let look = Look::new(settings.dark);
+        look.apply(cx);
+        let text_box = |window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .auto_grow(1, 200)
+                    .context_menu(false)
+                    .submit_on_enter(true)
+            })
+        };
+        let (source, target) = (text_box(window, cx), text_box(window, cx));
+        let sample = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 5)
+                .default_value(t("settings.arrows.sample"))
+        });
+        let comment = cx.new(|cx| InputState::new(window, cx).placeholder(t("side.comment.add")));
+        let name_box = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(Settings::default().person())
+                .default_value(settings.name.clone())
+        });
+        let weak = cx.entity().downgrade();
+        let subscriptions = vec![
+            cx.subscribe_in(&target, window, Self::on_target),
+            cx.subscribe_in(&source, window, Self::on_source),
+            cx.subscribe_in(&comment, window, |this, _, e: &InputEvent, window, cx| {
+                if matches!(e, InputEvent::PressEnter { .. }) {
+                    this.add_comment(window, cx);
+                }
+            }),
+            cx.subscribe_in(&name_box, window, |this, name, e: &InputEvent, _, cx| {
+                if matches!(e, InputEvent::Change) {
+                    this.settings.name = name.read(cx).value().to_string();
+                    this.save_settings(cx);
+                }
+            }),
+            cx.intercept_keystrokes({
+                let this = weak;
+                move |e, _, cx| {
+                    let took = this.update(cx, |this, cx| this.key_chosen(&e.keystroke, cx));
+                    if took.unwrap_or_default() {
+                        cx.stop_propagation();
+                    }
+                }
+            }),
+        ];
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(400))
+                    .await;
+                if this
+                    .update_in(cx, |this, _, cx| this.now_and_then(cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        window.on_window_should_close(cx, {
+            let this = cx.entity().downgrade();
+            move |_, cx| {
+                // the project is closed here, not left to the end of the program
+                this.update(cx, |this, cx| {
+                    this.save_typed(cx);
+                    this.open = None;
+                })
+                .ok();
+                true
+            }
+        });
+        let mut this = Self {
+            settings,
+            look,
+            page: Page::Start,
+            back: Page::Start,
+            open: None,
+            source,
+            target,
+            comment,
+            go_to: None,
+            new_project: None,
+            note: None,
+            tab: 0,
+            choosing_key: None,
+            name_box,
+            sample,
+            picture: 0,
+            pace: Pace::default(),
+            focus: cx.focus_handle(),
+            subscriptions,
+        };
+        this.set_arrows(cx);
+        this.focus.focus(window, cx);
+        if !files.is_empty() {
+            this.take_files(files, window, cx);
+        }
+        this
+    }
+
+    // ------------------------------------------------------------------ messages
+
+    pub fn say(&mut self, text: String, cx: &mut Context<Self>) {
+        self.note = Some(Note {
+            text: text.into(),
+            bad: false,
+            file: None,
+            until: Instant::now() + Duration::from_secs(5),
+        });
+        cx.notify();
+    }
+
+    pub fn say_bad(&mut self, text: String, cx: &mut Context<Self>) {
+        self.note = Some(Note {
+            text: text.into(),
+            bad: true,
+            file: None,
+            until: Instant::now() + Duration::from_secs(12),
+        });
+        cx.notify();
+    }
+
+    /// Tells of an error. Whether there was none.
+    pub fn tell<T>(&mut self, done: Result<T, Error>, cx: &mut Context<Self>) -> Option<T> {
+        match done {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.say_bad(e.to_string(), cx);
+                None
+            }
+        }
+    }
+
+    fn now_and_then(&mut self, cx: &mut Context<Self>) {
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|o| o.typed.is_some() && o.typed_at.elapsed() > IDLE)
+            && !self.target.read(cx).is_composing()
+        {
+            self.save_typed(cx);
+            cx.notify();
+        }
+        if let Some(o) = &mut self.open
+            && o.settled_at.elapsed() > SETTLE
+            && o.typed.is_none()
+        {
+            o.settled_at = Instant::now();
+            // nothing is lost if it cannot be done now
+            let _ = o.work.settle();
+        }
+        if self.note.as_ref().is_some_and(|n| n.until < Instant::now()) {
+            self.note = None;
+            cx.notify();
+        }
+    }
+
+    pub fn save_settings(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.save() {
+            self.say_bad(t("settings.not_saved"), cx);
+        }
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------ projects and files
+
+    pub fn start_work(&mut self, work: Work, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.opened(work.path().to_owned());
+        self.save_settings(cx);
+        window.set_window_title(&tw("app.title.project", &[&work.name()]));
+        let list = ListState::new(work.segments().len(), ListAlignment::Top, px(400.))
+            .with_uniform_item_height(px(30.));
+        self.open = Some(Open {
+            progress: work.progress(),
+            last_step: work.last_step(),
+            work,
+            list,
+            active: 0,
+            chosen: BTreeSet::new(),
+            anchor: 0,
+            side: Side::Target,
+            typed: None,
+            typed_at: Instant::now(),
+            settled_at: Instant::now(),
+            fixing: false,
+            comments: Vec::new(),
+            history: Vec::new(),
+            from_file: None,
+            closed: HashMap::new(),
+        });
+        self.new_project = None;
+        self.page = Page::Grid;
+        let first = self
+            .open
+            .as_ref()
+            .and_then(|o| {
+                // where the work goes on; a new document starts at its first row
+                let n = o.work.segments().len();
+                o.work.next_unconfirmed(n.saturating_sub(1))
+            })
+            .unwrap_or_default();
+        self.jump(first, window, cx);
+    }
+
+    pub fn open_project(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_project(window, cx);
+        let done = Work::open(path, &self.settings.person());
+        if let Some(work) = self.tell(done, cx) {
+            self.start_work(work, window, cx);
+        }
+    }
+
+    pub fn close_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_typed(cx);
+        self.open = None;
+        self.go_to = None;
+        self.page = Page::Start;
+        self.focus.focus(window, cx);
+        window.set_window_title(&t("app.title"));
+        cx.notify();
+    }
+
+    /// Files that were dropped on the window or given when starting.
+    pub fn take_files(&mut self, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let is_project = |p: &&PathBuf| p.extension().is_some_and(|e| e == "omegaq");
+        if let Some(project) = files.iter().find(is_project) {
+            self.open_project(&project.clone(), window, cx);
+        } else if self.open.is_some() && self.page == Page::Grid {
+            self.add_documents(&files, window, cx);
+        } else {
+            self.page = Page::Start;
+            self.begin_new_project(files, window, cx);
+        }
+    }
+
+    fn add_documents(&mut self, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        self.save_typed(cx);
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        let done = o.work.add_documents(files);
+        if self.tell(done, cx).is_some() {
+            self.rows_changed(Some(0), window, cx);
+        }
+    }
+
+    /// Asks for files, and does something with them.
+    pub fn ask_files(
+        &mut self,
+        prompt: String,
+        multiple: bool,
+        then: impl FnOnce(&mut Self, Vec<PathBuf>, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple,
+            prompt: Some(prompt.into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = paths.await {
+                this.update_in(cx, |this, window, cx| then(this, paths, window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Asks where to write a file.
+    pub fn ask_new_file(
+        &mut self,
+        folder: &Path,
+        name: &str,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = cx.prompt_for_new_path(folder, Some(name));
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(path))) = path.await {
+                this.update_in(cx, |this, window, cx| then(this, path, window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn export(&mut self, to: &Path, cx: &mut Context<Self>) {
+        self.save_typed(cx);
+        let Some(o) = &self.open else {
+            return;
+        };
+        let empty = o.progress.segments - o.progress.translated;
+        let wrong = (0..o.work.segments().len())
+            .filter(|&r| !o.work.tags(r).is_fine())
+            .count();
+        let done = o.work.export(to);
+        if self.tell(done, cx).is_none() {
+            return;
+        }
+        let mut text = tw("export.done", &[&to.display()]);
+        if empty > 0 {
+            text.push('\n');
+            text.push_str(&tw("export.empty", &[&empty]));
+        }
+        if wrong > 0 {
+            text.push(' ');
+            text.push_str(&tw("export.tags", &[&wrong]));
+        }
+        self.note = Some(Note {
+            text: text.into(),
+            bad: empty > 0 || wrong > 0,
+            file: Some(to.to_owned()),
+            until: Instant::now() + Duration::from_secs(20),
+        });
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------ the open segment
+
+    /// The rows are other ones than before: draws all again and goes to one.
+    pub fn rows_changed(
+        &mut self,
+        row: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        let n = o.work.segments().len();
+        if o.list.item_count() == n {
+            o.list.remeasure();
+        } else {
+            o.list.reset(n);
+        }
+        o.closed.clear();
+        o.chosen.clear();
+        o.progress = o.work.progress();
+        o.last_step = o.work.last_step();
+        let row = row.unwrap_or(o.active);
+        o.typed = None;
+        if n > 0 {
+            self.go(row, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Texts or states of some rows changed, not how many rows there are.
+    fn texts_changed(&mut self, before: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(o) = &self.open else {
+            return;
+        };
+        let row = (o.work.segments().len() == before).then_some(o.active);
+        let chosen = o.chosen.clone();
+        self.rows_changed(row, window, cx);
+        if let Some(o) = &mut self.open {
+            o.chosen = chosen;
+        }
+    }
+
+    /// Saves what was typed as a draft.
+    pub fn save_typed(&mut self, cx: &mut Context<Self>) {
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        let Some(text) = o.typed.take() else {
+            return;
+        };
+        let done = o.work.keep_draft(o.active, &text);
+        o.progress = o.work.progress();
+        self.tell(done, cx);
+    }
+
+    /// What is in the box of the open segment.
+    pub fn now_typed(&self) -> Text {
+        self.open
+            .as_ref()
+            .and_then(|o| {
+                let saved = || o.work.get(o.active)?.target().cloned();
+                o.typed.clone().or_else(saved)
+            })
+            .unwrap_or_default()
+    }
+
+    /// Opens a segment with the caret at a place of its source or translation (the end when none is given).
+    pub fn open_row(
+        &mut self,
+        row: usize,
+        side: Side,
+        at: Option<(usize, bool)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_typed(cx);
+        let short = self.settings.short_tags;
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        let Some(s) = o.work.get(row) else {
+            return;
+        };
+        let (id, source, target) = (
+            s.id,
+            s.source.clone(),
+            s.target().cloned().unwrap_or_default(),
+        );
+        let before = std::mem::replace(&mut o.active, row);
+        if before != row {
+            o.fixing = false;
+        }
+        o.side = side;
+        o.comments = o.work.comments(row);
+        o.history = o.work.history(row);
+        o.from_file = o.work.file_text(row);
+        let old = o.work.get(before).map(|s| s.id);
+        o.closed
+            .retain(|(seg, _), _| *seg != id && Some(*seg) != old);
+        o.list.remeasure_items(before..before + 1);
+        o.list.remeasure_items(row..row + 1);
+        for (state, text) in [(&self.source, &source), (&self.target, &target)] {
+            let content = tags::content(text, short);
+            state.update(cx, |s, cx| s.set_value(content, window, cx));
+        }
+        // setting a text says that it changed
+        if let Some(o) = &mut self.open {
+            o.typed = None;
+        }
+        let (focused, len) = match side {
+            Side::Source => (&self.source, source.spelled().len()),
+            Side::Target => (&self.target, target.spelled().len()),
+        };
+        let (at, after) = at.unwrap_or((len, true));
+        focused.update(cx, |s, cx| {
+            s.place_caret(at.min(len), after, cx);
+            s.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn go(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(o) = &self.open else {
+            return;
+        };
+        let last = o.work.segments().len().saturating_sub(1);
+        let row = row.min(last);
+        // the row and the one after it, so that the next text is always in sight
+        o.list.scroll_to_reveal_item((row + 1).min(last));
+        o.list.scroll_to_reveal_item(row);
+        self.open_row(row, Side::Target, None, window, cx);
+    }
+
+    /// Goes to a row far away: it is then near the top.
+    pub fn jump(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(o) = &self.open {
+            o.list.scroll_to(ListOffset {
+                item_ix: row.saturating_sub(3),
+                offset_in_item: px(0.),
+            });
+        }
+        self.open_row(row, Side::Target, None, window, cx);
+    }
+
+    fn on_target(
+        &mut self,
+        target: &Entity<TextareaState>,
+        e: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match e {
+            InputEvent::Change => {
+                let value = target.read(cx).value().to_string();
+                let Some(o) = &mut self.open else {
+                    return;
+                };
+                let Some(s) = o.work.get(o.active) else {
+                    return;
+                };
+                let text = tags::read(&value, &s.source, s.target());
+                // a tag typed or pasted as text becomes a block; not while an input method is composing
+                if !target.read(cx).is_composing() {
+                    let content = tags::content(&text, self.settings.short_tags);
+                    target.update(cx, |s, cx| {
+                        s.set_tokens(content, cx).ok();
+                    });
+                }
+                self.pace.typed();
+                o.typed = Some(text);
+                o.typed_at = Instant::now();
+                o.list.remeasure_items(o.active..o.active + 1);
+                cx.notify();
+            }
+            InputEvent::PressEnter { secondary, shift } => {
+                if !*secondary && !*shift {
+                    self.run(Command::Next, window, cx);
+                }
+            }
+            InputEvent::Focus => self.set_side(Side::Target, cx),
+            InputEvent::Blur => {}
+        }
+    }
+
+    fn on_source(
+        &mut self,
+        source: &Entity<TextareaState>,
+        e: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match e {
+            InputEvent::Change => {
+                let value = source.read(cx).value().to_string();
+                if let Some(s) = self.open.as_ref().and_then(|o| o.work.get(o.active)) {
+                    let text = tags::read(&value, &s.source, None);
+                    let content = tags::content(&text, self.settings.short_tags);
+                    source.update(cx, |s, cx| {
+                        s.set_tokens(content, cx).ok();
+                    });
+                }
+            }
+            InputEvent::PressEnter { secondary, shift } => {
+                if !*secondary && !*shift {
+                    self.run(Command::Next, window, cx);
+                }
+            }
+            InputEvent::Focus => self.set_side(Side::Source, cx),
+            InputEvent::Blur => {}
+        }
+    }
+
+    fn set_side(&mut self, side: Side, cx: &mut Context<Self>) {
+        if let Some(o) = &mut self.open
+            && o.side != side
+        {
+            o.side = side;
+            cx.notify();
+        }
+    }
+
+    pub fn switch_side(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.tab == TabKey::Segment {
+            let command = if back {
+                Command::Previous
+            } else {
+                Command::Next
+            };
+            return self.run(command, window, cx);
+        }
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        let (side, to) = match o.side {
+            Side::Source => (Side::Target, &self.target),
+            Side::Target => (Side::Source, &self.source),
+        };
+        o.side = side;
+        to.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    pub fn insert_tag(
+        &mut self,
+        tag: &omegaq_core::Tag,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let token = tags::token(tag, self.settings.short_tags);
+        self.target.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.replace_with_token(token, window, cx).ok();
+        });
+    }
+
+    pub fn use_from_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = self.open.as_ref().and_then(|o| o.from_file.clone()) else {
+            return;
+        };
+        self.target.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.select_all(window, cx);
+            s.replace(text.spelled(), window, cx);
+        });
+    }
+
+    fn add_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.comment.read(cx).value().trim().to_owned();
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        let done = o.work.comment(o.active, &text);
+        o.comments = o.work.comments(o.active);
+        if self.tell(done, cx).is_some() {
+            self.comment.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------ commands
+
+    /// The rows a command is for: the chosen ones, or the open one.
+    pub fn rows(&self) -> Vec<usize> {
+        match &self.open {
+            Some(o) if o.chosen.len() > 1 => o.chosen.iter().copied().collect(),
+            Some(o) => vec![o.active],
+            None => Vec::new(),
+        }
+    }
+
+    fn count(done: Done) -> String {
+        let mut text = tw("rows.changed", &[&done.changed]);
+        if done.already > 0 {
+            text.push_str(&tw("rows.already", &[&done.already]));
+        }
+        if done.left > 0 {
+            text.push_str(&tw("rows.left", &[&done.left]));
+        }
+        text
+    }
+
+    /// Does something to the chosen rows and says how many it changed.
+    fn on_rows(
+        &mut self,
+        what: &str,
+        act: impl FnOnce(&mut Work, &[usize]) -> Result<Done, Error>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_typed(cx);
+        let rows = self.rows();
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        let before = o.work.segments().len();
+        let several = rows.len() > 1;
+        let why = o.work.why_not(o.active);
+        let done = act(&mut o.work, &rows);
+        let Some(done) = self.tell(done, cx) else {
+            return;
+        };
+        self.texts_changed(before, window, cx);
+        if several {
+            self.say(format!("{what}: {}", Self::count(done)), cx);
+        } else if done.changed > 0 {
+            self.say(what.to_owned(), cx);
+        } else if let Some(why) = why {
+            self.say_bad(why.to_string(), cx);
+        }
+    }
+
+    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rows().len() > 1 {
+            return self.on_rows(&t("done.confirmed"), Work::confirm_rows, window, cx);
+        }
+        let text = self.now_typed();
+        let to_unconfirmed = self.settings.to_unconfirmed;
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        let (row, before) = (o.active, o.work.segments().len());
+        let done = o.work.confirm(row, &text);
+        if done.is_ok() {
+            o.typed = None;
+        }
+        if self.tell(done, cx).is_none() {
+            return;
+        }
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        o.progress = o.work.progress();
+        o.last_step = o.last_step.max(o.work.last_step());
+        let check = o.work.tags(row);
+        let next = if to_unconfirmed {
+            o.work.next_unconfirmed(row).unwrap_or(row)
+        } else {
+            (row + 1).min(o.work.segments().len().saturating_sub(1))
+        };
+        if o.work.segments().len() != before {
+            self.rows_changed(Some(next), window, cx);
+        } else if to_unconfirmed && next != row + 1 {
+            self.jump(next, window, cx);
+        } else {
+            self.go(next, window, cx);
+        }
+        if check.is_fine() {
+            self.say(t("done.confirmed"), cx);
+        } else {
+            self.say_bad(tw("done.confirmed_tags", &[&(row + 1)]), cx);
+        }
+    }
+
+    pub fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if command.needs_project() && (self.open.is_none() || self.page != Page::Grid) {
+            return;
+        }
+        match command {
+            Command::Confirm => {
+                if self.comment.read(cx).focus_handle(cx).is_focused(window) {
+                    self.add_comment(window, cx);
+                } else {
+                    self.confirm(window, cx);
+                }
+            }
+            Command::TakeBack => self.on_rows(&t("done.taken_back"), Work::take_back, window, cx),
+            Command::CopySource => self.on_rows(&t("done.copied"), Work::copy_source, window, cx),
+            Command::Clear => self.on_rows(&t("done.cleared"), Work::clear, window, cx),
+            Command::Lock => {
+                let mut locked = false;
+                self.on_rows(
+                    &t("done.lock"),
+                    |w, rows| {
+                        let (lock, done) = w.lock(rows)?;
+                        locked = lock;
+                        Ok(done)
+                    },
+                    window,
+                    cx,
+                );
+                if self.rows().len() == 1 {
+                    self.say(
+                        t(if locked {
+                            "done.locked"
+                        } else {
+                            "done.unlocked"
+                        }),
+                        cx,
+                    );
+                }
+            }
+            Command::DiscardDraft => self.discard_draft(window, cx),
+            Command::Previous => {
+                let row = self.open.as_ref().map_or(0, |o| o.active);
+                self.go(row.saturating_sub(1), window, cx);
+            }
+            Command::Next => {
+                let row = self.open.as_ref().map_or(0, |o| o.active);
+                self.go(row + 1, window, cx);
+            }
+            Command::NextUnconfirmed => {
+                let next = self
+                    .open
+                    .as_ref()
+                    .and_then(|o| o.work.next_unconfirmed(o.active));
+                match next {
+                    Some(row) => self.jump(row, window, cx),
+                    None => self.say(t("done.all_confirmed"), cx),
+                }
+            }
+            Command::GoTo => self.ask_row(window, cx),
+            Command::NextTag => {
+                let typed = self.now_typed();
+                let missing = self.open.as_ref().and_then(|o| {
+                    let s = o.work.get(o.active)?;
+                    typed.check_tags(&s.source).missing.into_iter().next()
+                });
+                match missing {
+                    Some(tag) => self.insert_tag(&tag, window, cx),
+                    None => self.say(t("tags.none_missing"), cx),
+                }
+            }
+            Command::Undo => {
+                // the text box first; what it has not, comes back here (see `undo`)
+                let target = self.target.read(cx).focus_handle(cx);
+                target.focus(window, cx);
+                window.dispatch_action(Box::new(Undo), cx);
+            }
+            Command::Join => {
+                self.save_typed(cx);
+                let Some(o) = &mut self.open else {
+                    return;
+                };
+                let done = o.work.join(o.active);
+                if let Some(row) = self.tell(done, cx) {
+                    self.rows_changed(Some(row), window, cx);
+                    self.say(t("done.joined"), cx);
+                }
+            }
+            Command::Split => self.split(window, cx),
+            Command::FixSource => {
+                if let Some(o) = &mut self.open {
+                    o.fixing = !o.fixing;
+                    let (row, fixing) = (o.active, o.fixing);
+                    self.open_row(row, Side::Source, None, window, cx);
+                    self.say(
+                        t(if fixing {
+                            "done.fixing"
+                        } else {
+                            "done.not_fixing"
+                        }),
+                        cx,
+                    );
+                }
+            }
+            Command::ShortTags => {
+                self.settings.short_tags = !self.settings.short_tags;
+                self.save_settings(cx);
+                self.save_typed(cx);
+                self.rows_changed(None, window, cx);
+            }
+            Command::SidePane => {
+                self.settings.side = !self.settings.side;
+                self.save_settings(cx);
+                if let Some(o) = &self.open {
+                    o.list.remeasure();
+                }
+            }
+            Command::Look => {
+                self.settings.dark = !self.settings.dark;
+                self.look = Look::new(self.settings.dark);
+                self.look.apply(cx);
+                self.save_settings(cx);
+            }
+            Command::Ribbon => {
+                self.settings.ribbon = !self.settings.ribbon;
+                self.save_settings(cx);
+            }
+            Command::NewProject => {
+                self.close_project(window, cx);
+                self.begin_new_project(Vec::new(), window, cx);
+            }
+            Command::OpenProject => self.ask_files(
+                t("start.open"),
+                false,
+                |this, files, window, cx| this.take_files(files, window, cx),
+                window,
+                cx,
+            ),
+            Command::AddDocuments => self.ask_files(
+                t("start.files.add"),
+                true,
+                |this, files, window, cx| this.add_documents(&files, window, cx),
+                window,
+                cx,
+            ),
+            Command::Export => {
+                if let Some(to) = self.open.as_ref().and_then(|o| o.work.export_path()) {
+                    self.export(&to, cx);
+                }
+            }
+            Command::ExportTo => {
+                let to = self.open.as_ref().and_then(|o| o.work.export_path());
+                if let Some(to) = to {
+                    let folder = self
+                        .open
+                        .as_ref()
+                        .and_then(|o| o.work.path().parent())
+                        .unwrap_or(Path::new(""))
+                        .to_owned();
+                    let name = to.file_name().unwrap_or_default().to_string_lossy();
+                    self.ask_new_file(
+                        &folder,
+                        &name,
+                        |this, path, _, cx| this.export(&path, cx),
+                        window,
+                        cx,
+                    );
+                }
+            }
+            Command::CloseProject => self.close_project(window, cx),
+            Command::Settings => self.open_settings(window, cx),
+        }
+    }
+
+    fn discard_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_typed(cx);
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        let done = o.work.discard_draft(o.active);
+        match self.tell(done, cx) {
+            Some(true) => {
+                self.rows_changed(None, window, cx);
+                self.say(t("done.discarded"), cx);
+            }
+            Some(false) => self.say(t("done.no_draft"), cx),
+            None => {}
+        }
+    }
+
+    /// Splits the open segment where the caret is in its source.
+    fn split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_typed(cx);
+        let caret = self.source.read(cx).cursor();
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        if o.side != Side::Source || o.fixing {
+            self.say(t("split.where"), cx);
+            let source = self.source.read(cx).focus_handle(cx);
+            source.focus(window, cx);
+            return;
+        }
+        let Some(s) = o.work.get(o.active) else {
+            return;
+        };
+        // the box has the tags spelled out
+        let at = s.source.spelled_with_places().1.get(caret).copied();
+        let row = o.active;
+        let done = o.work.split(row, at.unwrap_or_default());
+        if self.tell(done, cx).is_some() {
+            self.rows_changed(Some(row), window, cx);
+            self.say(t("done.split"), cx);
+        }
+    }
+
+    /// Takes back the last change of the project: the text box had nothing more to undo.
+    fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::Grid {
+            return;
+        }
+        self.save_typed(cx);
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        let done = o.work.undo();
+        match self.tell(done, cx) {
+            Some(Some(row)) => {
+                self.rows_changed(Some(row), window, cx);
+                self.say(tw("done.undone", &[&(row + 1)]), cx);
+            }
+            Some(None) => self.say(t("done.nothing_to_undo"), cx),
+            None => {}
+        }
+    }
+
+    fn ask_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = cx.new(|cx| InputState::new(window, cx).placeholder(t("go_to.number")));
+        state.update(cx, |s, cx| s.focus(window, cx));
+        let subscription = cx.subscribe_in(&state, window, |this, state, e, window, cx| {
+            let row = state.read(cx).value().trim().parse::<usize>().ok();
+            match e {
+                InputEvent::PressEnter { .. } => {
+                    let n = this.open.as_ref().map_or(0, |o| o.work.segments().len());
+                    this.go_to = None;
+                    match row {
+                        Some(row) if (1..=n).contains(&row) => this.jump(row - 1, window, cx),
+                        _ => {
+                            this.say_bad(tw("go_to.wrong", &[&n]), cx);
+                            let row = this.open.as_ref().map_or(0, |o| o.active);
+                            this.go(row, window, cx);
+                        }
+                    }
+                }
+                InputEvent::Blur => {
+                    this.go_to = None;
+                    cx.notify();
+                }
+                _ => {}
+            }
+        });
+        // one box at a time: the subscription of the one before goes with this one
+        self.subscriptions.truncate(5);
+        self.subscriptions.push(subscription);
+        self.go_to = Some(state);
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------ choices
+
+    pub fn show_document(
+        &mut self,
+        document: usize,
+        language: Language,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_typed(cx);
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        let done = o.work.show(document, language);
+        if self.tell(done, cx).is_some() {
+            self.rows_changed(Some(0), window, cx);
+        }
+    }
+
+    pub fn set_role(&mut self, role: Role, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_typed(cx);
+        if let Some(o) = &mut self.open {
+            o.work.role = role;
+        }
+        self.rows_changed(None, window, cx);
+    }
+
+    pub fn set_arrows(&mut self, cx: &mut Context<Self>) {
+        let seen = self.settings.arrows == Arrows::Seen;
+        for state in [&self.source, &self.target, &self.sample] {
+            state.update(cx, |s, _| s.set_visual_arrows(seen));
+        }
+    }
+
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_typed(cx);
+        if self.page == Page::Settings {
+            return self.leave_settings(window, cx);
+        }
+        self.back = self.page;
+        self.page = Page::Settings;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn leave_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.choosing_key = None;
+        self.page = self.back;
+        if self.page == Page::Grid {
+            self.rows_changed(None, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// While a key is being chosen, the next key pressed is it. Whether the key was taken.
+    fn key_chosen(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+        self.pace.pressed();
+        let Some(command) = self.choosing_key else {
+            return false;
+        };
+        let written = commands::written(key);
+        if key.key == "escape" {
+            self.choosing_key = None;
+        } else if matches!(key.key.as_str(), "backspace" | "delete") && !key.modifiers.modified() {
+            self.give_key(command, String::new(), cx);
+        } else if !commands::allowed(key) {
+            self.say_bad(
+                tw("settings.keys.not_allowed", &[&commands::shown(&written)]),
+                cx,
+            );
+        } else if let Some(other) = commands::who_has(&written, &self.settings, command) {
+            self.say_bad(
+                tw(
+                    "settings.keys.taken",
+                    &[&commands::shown(&written), &other.label()],
+                ),
+                cx,
+            );
+        } else {
+            self.give_key(command, written, cx);
+        }
+        cx.notify();
+        true
+    }
+
+    fn give_key(&mut self, command: Command, key: String, cx: &mut Context<Self>) {
+        self.choosing_key = None;
+        if key == command.usual_key() {
+            self.settings.keys.remove(command.name());
+        } else {
+            self.settings.keys.insert(command.name().to_owned(), key);
+        }
+        self.save_settings(cx);
+        self.bind_keys(cx);
+    }
+
+    pub fn bind_keys(&mut self, cx: &mut Context<Self>) {
+        // not while a key press is on its way through the ones there are
+        let settings = self.settings.clone();
+        cx.defer(move |cx| commands::bind(&settings, cx));
+    }
+
+    pub fn role_name(role: Role) -> String {
+        t(match role {
+            Role::Works(Step::Translator) => "role.translator",
+            Role::Works(Step::Reviewer1) => "role.reviewer1",
+            Role::Works(Step::Reviewer2) => "role.reviewer2",
+            Role::Lqa => "role.lqa",
+        })
+    }
+
+    fn note(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let look = self.look;
+        let note = self.note.as_ref()?;
+        let bar = if note.bad { look.error } else { look.accent };
+        Some(
+            div()
+                .absolute()
+                .bottom(px(36.))
+                .right(px(20.))
+                .max_w(px(560.))
+                .flex()
+                .items_center()
+                .gap_3()
+                .bg(look.raised)
+                .border_1()
+                .border_color(look.border)
+                .border_l(px(3.))
+                .rounded(px(4.))
+                .px_3()
+                .py_2()
+                .text_size(px(12.))
+                .text_color(look.text)
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(-3.))
+                        .top_0()
+                        .bottom_0()
+                        .w(px(3.))
+                        .bg(bar),
+                )
+                .child(
+                    div()
+                        .id("note")
+                        .role(gpui_kit::Role::Status)
+                        .aria_label(note.text.clone())
+                        .min_w_0()
+                        .child(note.text.clone()),
+                )
+                .when_some(note.file.clone(), |d, file| {
+                    d.child(
+                        div()
+                            .id("show-file")
+                            .role(gpui_kit::Role::Button)
+                            .aria_label(t("export.show"))
+                            .flex_none()
+                            .cursor_pointer()
+                            .text_color(look.accent)
+                            .child(t("export.show"))
+                            .on_click(cx.listener(move |_, _, _, cx| cx.reveal_path(&file))),
+                    )
+                }),
+        )
+    }
+}
+
+impl Render for Editor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = self.look;
+        let this = cx.entity().downgrade();
+        let page = match self.page {
+            Page::Start => self.start_page(window, cx).into_any_element(),
+            Page::Grid => self.grid_page(window, cx).into_any_element(),
+            Page::Settings => self.settings_page(cx).into_any_element(),
+        };
+        div()
+            .id("editor")
+            .key_context("Editor")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, action: &Do, window, cx| this.run(action.0, window, cx)))
+            .on_action(cx.listener(|this, _: &Undo, window, cx| this.undo(window, cx)))
+            .on_action(cx.listener(|this, _: &SwitchSide, window, cx| {
+                this.switch_side(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SwitchSideBack, window, cx| {
+                this.switch_side(true, window, cx);
+            }))
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                this.take_files(files.paths().to_vec(), window, cx);
+            }))
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(look.app)
+            .text_color(look.text)
+            .text_size(px(12.))
+            .child(page)
+            .children(self.note(cx))
+            // painted last: here the picture is complete
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, _, cx| {
+                        this.update(cx, |this, _| this.pace.drawn()).ok();
+                    },
+                )
+                .absolute()
+                .size_0(),
+            )
+    }
+}

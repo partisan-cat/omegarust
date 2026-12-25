@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:m="http://www.memsource.com/mxlf/2.0" version="1.2" m:version="2.16" m:level="2">
+  <m:extra>
+    <m:users>
+      <m:user id="1" uid="u1" username="pm" fullname="Project Manager"/>
+    </m:users>
+  </m:extra>
+  <file original="strings.po" source-language="en" target-language="es" datatype="x-undefined" m:task-id="t1" m:file-format="po" m:project-uid="p1" m:job-uid="j1">
+    <body>
+      <group id="1" m:para-id="0">
+        <context-group>
+          <context context-type="x-key">menu.start</context>
+          <context context-type="x-key-note">#. Button on the main menu</context>
+          <context context-type="x-max-len">20</context>
+        </context-group>
+        <trans-unit id="a1:0" m:para-id="0" xml:space="preserve" m:score="0.0" m:gross-score="0.0" m:trans-origin="null" m:confirmed="0" m:locked="false" m:created-at="1700000000000" m:created-by="1" m:modified-at="1700000000000" m:modified-by="1" m:level-edited="false">
+          <source>Start game</source>
+          <target></target>
+          <alt-trans origin="machine-trans">
+            <target>Iniciar juego (MT)</target>
+          </alt-trans>
+        </trans-unit>
+      </group>
+      <group id="2" m:para-id="1">
+        <context-group>
+          <context context-type="x-key">menu.welcome</context>
+        </context-group>
+        <trans-unit id="a1:1" m:para-id="1" xml:space="preserve" m:score="0.0" m:gross-score="0.0" m:trans-origin="null" m:confirmed="1" m:locked="false" m:created-at="1700000000000" m:created-by="1" m:modified-at="1700000000000" m:modified-by="1" m:level-edited="false">
+          <source>Hello {1}, welcome {2&gt;back&lt;2}!</source>
+          <target>Hola {1}, bienvenido {2&gt;de nuevo&lt;2}!</target>
+          <alt-trans origin="memsource-tm" match-quality="85">
+            <target>Hola {1}, te damos la bienvenida</target>
+          </alt-trans>
+          <m:tunit-metadata>
+            <m:mark id="1">
+              <m:type>code</m:type>
+              <m:content>{player}</m:content>
+            </m:mark>
+            <m:mark id="2">
+              <m:type>text</m:type>
+              <m:content>&lt;b&gt;</m:content>
+              <m:open-mark-content>&lt;b&gt;</m:open-mark-content>
+              <m:close-mark-content>&lt;/b&gt;</m:close-mark-content>
+            </m:mark>
+          </m:tunit-metadata>
+        </trans-unit>
+      </group>
+      <group id="3" m:para-id="2">
+        <context-group>
+          <context context-type="x-key">legal.notice</context>
+        </context-group>
+        <trans-unit id="a1:2" m:para-id="2" xml:space="preserve" m:score="1.0" m:gross-score="1.0" m:trans-origin="tm" m:confirmed="0" m:locked="true" m:created-at="1700000000000" m:created-by="1" m:modified-at="1700000000000" m:modified-by="1" m:level-edited="false">
+          <source>Copyright notice</source>
+          <target>Aviso de copyright</target>
+        </trans-unit>
+      </group>
+      <group id="4" m:para-id="3">
+        <context-group>
+          <context context-type="x-key">menu.quit</context>
+        </context-group>
+        <trans-unit id="a1:3" m:para-id="3" xml:space="preserve" m:score="1.0" m:gross-score="1.0" m:trans-origin="tm" m:confirmed="0" m:locked="false" m:created-at="1700000000000" m:created-by="1" m:modified-at="1700000000000" m:modified-by="1" m:level-edited="false">
+          <source>Quit</source>
+          <target>Salir</target>
+        </trans-unit>
+      </group>
+      <group id="5" m:para-id="4">
+        <context-group>
+          <context context-type="x-key">help.values</context>
+        </context-group>
+        <trans-unit id="a1:4" m:para-id="4" xml:space="preserve" m:score="0.0" m:gross-score="0.0" m:trans-origin="null" m:confirmed="0" m:locked="false" m:created-at="1700000000000" m:created-by="1" m:modified-at="1700000000000" m:modified-by="1" m:level-edited="false">
+          <source>Write \{1\} for the first value</source>
+          <target></target>
+        </trans-unit>
+      </group>
+      <group id="6" m:para-id="5">
+        <context-group>
+          <context context-type="x-key">story.intro</context>
+        </context-group>
+        <trans-unit id="a1:5" m:para-id="5" xml:space="preserve" m:score="0.0" m:gross-score="0.0" m:trans-origin="null" m:confirmed="0" m:locked="false" m:created-at="1700000000000" m:created-by="1" m:modified-at="1700000000000" m:modified-by="1" m:level-edited="false">
+          <source>The first sentence. The second sentence.</source>
+          <target></target>
+        </trans-unit>
+      </group>
+    </body>
+  </file>
+</xliff>

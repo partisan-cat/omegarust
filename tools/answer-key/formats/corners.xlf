@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Written for OmegaQ's tests: the awkward corners of XLIFF 1.2. -->
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+  <file original="a.html" source-language="en" target-language="es-ES" datatype="html">
+    <header><note>Not a segment</note></header>
+    <body>
+      <trans-unit id="plain"><source>Plain text &amp; an entity &lt;x&gt; &#8364;</source></trans-unit>
+      <trans-unit id="paired">
+        <source>Press <g id="1" ctype="bold">Start</g> and <x id="2" equiv-text="[img]"/> go</source>
+        <target state="translated">Pulse <g id="1" ctype="bold">Inicio</g> y <x id="2" equiv-text="[img]"/> siga</target>
+        <note from="dev">First note</note>
+        <note>Second note</note>
+      </trans-unit>
+      <trans-unit id="codes">
+        <source>A <bpt id="1">&lt;b&gt;</bpt>bold<ept id="1">&lt;/b&gt;</ept> word, <ph id="2">{0}</ph>, <it id="3" pos="open">&lt;i&gt;</it>open <bx id="4"/>x<ex id="4"/></source>
+        <target state="needs-review-translation">Una palabra <bpt id="1">&lt;b&gt;</bpt>negrita<ept id="1">&lt;/b&gt;</ept></target>
+      </trans-unit>
+      <trans-unit id="protected"><source>See <mrk mtype="protected">OmegaQ</mrk> and <mrk mtype="term">term</mrk>.</source></trans-unit>
+      <trans-unit id="two sentences">
+        <source>First sentence. Second sentence.</source>
+        <target>Primera oración. Segunda oración.</target>
+      </trans-unit>
+      <trans-unit id="tag between"><source>First <g id="1">sentence. Second</g> sentence.</source></trans-unit>
+      <trans-unit id="folded">
+        <source>
+          Text folded
+          over   lines
+        </source>
+      </trans-unit>
+      <trans-unit id="kept" xml:space="preserve"><source>  Two  spaces
+kept  </source><target/></trans-unit>
+      <trans-unit id="no" translate="no"><source>Not translated</source></trans-unit>
+      <group id="g1" translate="no"><trans-unit id="in no group"><source>Not translated either</source></trans-unit>
+        <trans-unit id="but yes" translate="yes"><source>Translated after all</source></trans-unit></group>
+      <group id="g2" resname="menu"><note>A note of the group</note>
+        <trans-unit id="limited" resname="menu.open" maxwidth="10" size-unit="char"><source>Open</source><target state="new">Open</target></trans-unit>
+      </group>
+      <trans-unit id="pre-cut">
+        <source>One. Two? Three!</source>
+        <seg-source><mrk mtype="seg" mid="1">One.</mrk> <mrk mtype="seg" mid="2">Two?</mrk> <mrk mtype="seg" mid="3">Three!</mrk></seg-source>
+        <target><mrk mtype="seg" mid="1">Uno.</mrk> <mrk mtype="seg" mid="2"></mrk> <mrk mtype="seg" mid="3">¡Tres!</mrk></target>
+      </trans-unit>
+      <trans-unit id="suggested">
+        <source>With a suggestion</source>
+        <alt-trans match-quality="90%"><source>With a suggest</source><target>Con una sugerencia vieja</target></alt-trans>
+      </trans-unit>
+      <trans-unit id="cdata"><source><![CDATA[Inside <CDATA> & all]]></source></trans-unit>
+      <trans-unit id="empty"><source></source></trans-unit>
+      <trans-unit id="only tag"><source><x id="1"/></source></trans-unit>
+      <trans-unit id="approved" approved="yes"><source>Approved</source><target state="final">Aprobado</target></trans-unit>
+      <trans-unit id="same">
+        <source>Same as source</source>
+        <target>Same as source</target>
+      </trans-unit>
+    </body>
+  </file>
+  <file original="b.txt" source-language="en" target-language="es-ES" datatype="plaintext"><body>
+    <trans-unit id="plain"><source>Second file, same id</source></trans-unit>
+  </body></file>
+</xliff>

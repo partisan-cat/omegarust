@@ -1,0 +1,81 @@
+# Written for OmegaQ's tests: the awkward corners of PO files.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: corners 1.0\n"
+"Language: es_ES\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#. Shown on the button. Max length: 12
+#: src/a.c:10 src/b.c:22
+#, c-format
+msgctxt "button"
+msgid "Open %s"
+msgstr "Abrir %s"
+
+# A translator's note
+#, fuzzy, c-format
+#| msgid "Old text %d"
+msgid "New text %d"
+msgstr "Texto viejo %d"
+
+#, fuzzy
+msgid "Only a guess"
+msgstr "Solo una suposición"
+
+#. Counted
+msgid "One file. It is ready."
+msgid_plural "%d files. They are ready."
+msgstr[0] "Un archivo. Está listo."
+msgstr[1] "%d archivos. Están listos."
+
+#, fuzzy, c-format
+msgid "%d cat"
+msgid_plural "%d cats"
+msgstr[0] "%d gato"
+msgstr[1] ""
+
+msgid ""
+"First line\n"
+"Second line with a tab\tand \"quotes\" and a \\ backslash\n"
+msgstr ""
+"Primera línea\n"
+"Segunda línea con un tab\ty \"comillas\" y una \\ barra\n"
+
+msgid "First sentence. Second sentence."
+msgstr "Primera oración. Segunda oración."
+
+msgid "One sentence. Two sentences."
+msgstr "Una sola oración que dice las dos cosas"
+
+msgid "  Spaces around  "
+msgstr "  Espacios alrededor  "
+
+#, no-wrap
+msgid "Not wrapped\nat all"
+msgstr ""
+
+msgctxt "menu"
+msgid "Close"
+msgstr ""
+msgctxt "door"
+msgid "Close"
+msgstr "Cerrar"
+#. No empty line before this one
+msgid "Same block"
+msgstr "Mismo bloque"
+
+#~ msgid "Obsolete"
+#~ msgstr "Obsoleto"
+
+msgid "Percent 100% sure, %1$s and %.2f"
+msgstr "100% seguro, %1$s y %.2f"
+
+msgid "<b>Bold</b> and {name} and <br/>"
+msgstr ""
+
+msgid "Last one"
+msgstr "El último"

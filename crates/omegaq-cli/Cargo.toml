@@ -14,3 +14,6 @@ path = "src/main.rs"
 
 [lints]
 workspace = true
+
+[dependencies]
+omegaq-core = { version = "0.0.1", path = "../omegaq-core" }

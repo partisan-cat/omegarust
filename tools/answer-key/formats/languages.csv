@@ -1,0 +1,7 @@
+Key,EN,ES-ES,Notes
+a.1,Hello,Hola,"A note, with comma"
+a.2,"He said ""hi""",,Quotes inside
+a.3,"Two
+lines",,Embedded newline
+a.4,,Sin origen,Empty source
+a.5,Plain,,

@@ -1,18 +1,56 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The `omegaq` command. It only says its version so far; module 1 adds import, list and export.
+//! `omegaq`: OmegaQ's work without a window.
 
-use std::process::ExitCode;
+mod args;
+mod commands;
+
+use std::{process::ExitCode, sync::LazyLock};
+
+use omegaq_core::message::Texts;
+
+static TEXTS: LazyLock<Texts> = LazyLock::new(|| Texts::read(include_str!("../data/texts-en.txt")));
+
+/// A text of the command.
+fn text(key: &str, with: &[&dyn std::fmt::Display]) -> String {
+    let with: Vec<String> = with.iter().map(ToString::to_string).collect();
+    let with: Vec<&str> = with.iter().map(String::as_str).collect();
+    TEXTS.get(key, &with)
+}
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        None | Some("--version" | "-V") => {
-            println!("OmegaQ {} (Rust)", env!("CARGO_PKG_VERSION"));
-            ExitCode::SUCCESS
-        }
-        Some(other) => {
-            eprintln!("Unknown command: {other}");
+    match commands::run(std::env::args_os().skip(1)) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("{}", text("error", &[&e]));
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_text_is_used_and_there() {
+        let code = concat!(
+            include_str!("commands.rs"),
+            include_str!("args.rs"),
+            include_str!("main.rs")
+        );
+        for key in TEXTS.keys() {
+            assert!(code.contains(&format!("\"{key}\"")), "not used: {key}");
+        }
+        for part in code
+            .split("text(\"")
+            .skip(1)
+            .chain(code.split("fail(\"").skip(1))
+        {
+            let key = part.split('"').next().unwrap();
+            assert!(
+                key.is_empty() || TEXTS.keys().any(|k| k == key),
+                "no text: {key}"
+            );
         }
     }
 }

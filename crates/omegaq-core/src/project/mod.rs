@@ -1,0 +1,323 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! A project: one file, an `SQLite` database, with the documents, their segments and all the work on them.
+//!
+//! Every change is one transaction, written to the disk before the call returns. If the program or the computer stops
+//! in the middle, the file has either the whole change or nothing of it.
+
+mod cuts;
+mod documents;
+mod edit;
+mod export;
+mod read;
+mod undo;
+
+use std::{
+    collections::HashMap,
+    path::Path,
+    rc::Rc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension as _, Savepoint, config::DbConfig, params,
+};
+
+use cuts::own_cut;
+pub use documents::{Added, Cutting, Document};
+pub use edit::{Origin, Severity};
+pub use read::{Comment, Confirmed, Event, LqaError, Segment};
+
+use crate::{
+    Error, Language, Result, Tag, Text,
+    segmentation::{Rules, RulesFile, srx},
+};
+
+/// "OmQ1": says that an `SQLite` file is one of ours.
+const APPLICATION: i32 = 0x4F6D_5131;
+/// The version of `schema.sql`. A file with a higher one was made by a newer program.
+const SCHEMA: i32 = 1;
+
+/// The ids of the database. They are never used again for something else.
+pub type DocumentId = i64;
+pub type SegmentId = i64;
+
+/// An open project.
+pub struct Project {
+    db: Connection,
+    name: String,
+    source: Language,
+    /// The target languages and their ids.
+    targets: Vec<(i64, Language)>,
+    /// Who works in it.
+    person: String,
+    /// Compiled sentence rules, by their id and the language.
+    rules: HashMap<(i64, Language), Rc<Rules>>,
+    /// What the last changes changed, to go back.
+    undo: Vec<Vec<undo::Before>>,
+    /// Inside [`Self::together`].
+    together: bool,
+}
+
+impl std::fmt::Debug for Project {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Project({})", self.name)
+    }
+}
+
+fn prepare(db: &Connection) -> Result<()> {
+    // a project file may come from anywhere: it cannot run functions, nor break its own structure
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+    db.busy_timeout(Duration::from_millis(500))?;
+    // one program at a time has it open, which also works in a shared folder
+    db.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+    db.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
+    // on the disk before a change is said to be done
+    db.pragma_update(None, "synchronous", "FULL")?;
+    db.pragma_update(None, "foreign_keys", true)?;
+    db.set_prepared_statement_cache_capacity(64);
+    Ok(())
+}
+
+/// A database error, told as what it means when opening.
+fn on_open(path: &Path) -> impl Fn(rusqlite::Error) -> Error + '_ {
+    |e| match e.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+            Error::new("project.open_elsewhere", &[&path.display()])
+        }
+        Some(rusqlite::ErrorCode::NotADatabase) => {
+            Error::new("project.not_one", &[&path.display()])
+        }
+        _ => e.into(),
+    }
+}
+
+impl Project {
+    /// Makes a new, empty project.
+    ///
+    /// # Errors
+    /// When the file exists already or cannot be written, or a target language is the source, or there is none.
+    pub fn create(
+        path: &Path,
+        name: &str,
+        source: &Language,
+        targets: &[Language],
+        person: &str,
+    ) -> Result<Self> {
+        if targets.is_empty() {
+            return Err(Error::new("project.no_target", &[]));
+        }
+        if targets.contains(source) {
+            return Err(Error::new("project.same_language", &[source]));
+        }
+        // makes sure that nothing is written over, even if two do it at once
+        std::fs::File::create_new(path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                Error::new("project.exists", &[&path.display()])
+            } else {
+                Error::new("file.not_written", &[&path.display(), &e])
+            }
+        })?;
+        let mut db = Connection::open(path).map_err(on_open(path))?;
+        prepare(&db)?;
+        let tx = db.transaction()?;
+        tx.execute_batch(include_str!("schema.sql"))?;
+        for (key, value) in [("name", name), ("created", &now().to_string())] {
+            tx.execute("INSERT INTO project VALUES (?, ?)", params![key, value])?;
+        }
+        tx.execute(
+            "INSERT INTO languages (code, source) VALUES (?, 1)",
+            [source.code()],
+        )?;
+        for target in targets {
+            tx.execute(
+                "INSERT OR IGNORE INTO languages (code, source) VALUES (?, 0)",
+                [target.code()],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO rules (name, srx) VALUES ('default', ?)",
+            [srx::DEFAULT],
+        )?;
+        tx.pragma_update(None, "application_id", APPLICATION)?;
+        tx.pragma_update(None, "user_version", SCHEMA)?;
+        tx.commit()?;
+        Self::with(db, person)
+    }
+
+    /// Opens a project.
+    ///
+    /// # Errors
+    /// When there is no such file, it is not a project, it is from a newer version, or it is open elsewhere.
+    pub fn open(path: &Path, person: &str) -> Result<Self> {
+        if !path.is_file() {
+            return Err(Error::new("project.missing", &[&path.display()]));
+        }
+        let db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(on_open(path))?;
+        // looked at before anything is changed in it
+        let get = |pragma: &str| db.pragma_query_value(None, pragma, |r| r.get::<_, i32>(0));
+        if get("application_id").map_err(on_open(path))? != APPLICATION {
+            return Err(Error::new("project.not_one", &[&path.display()]));
+        }
+        if get("user_version")? > SCHEMA {
+            return Err(Error::new("project.newer", &[&path.display()]));
+        }
+        prepare(&db).map_err(|e| {
+            if e.key == "project.database" {
+                Error::new("project.open_elsewhere", &[&path.display()])
+            } else {
+                e
+            }
+        })?;
+        Self::with(db, person)
+    }
+
+    fn with(db: Connection, person: &str) -> Result<Self> {
+        let name = db.query_row("SELECT value FROM project WHERE key = 'name'", [], |r| {
+            r.get(0)
+        })?;
+        let mut source = None;
+        let mut targets = Vec::new();
+        {
+            let mut q = db.prepare("SELECT id, code, source FROM languages ORDER BY id")?;
+            let mut rows = q.query([])?;
+            while let Some(r) = rows.next()? {
+                let language: Language = r.get::<_, String>(1)?.parse()?;
+                if r.get(2)? {
+                    source = Some(language);
+                } else {
+                    targets.push((r.get(0)?, language));
+                }
+            }
+        }
+        Ok(Self {
+            name,
+            source: source.ok_or_else(|| Error::new("project.not_one", &[&"languages"]))?,
+            targets,
+            person: person.to_owned(),
+            rules: HashMap::new(),
+            undo: Vec::new(),
+            together: false,
+            db,
+        })
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    #[must_use]
+    pub fn source(&self) -> &Language {
+        &self.source
+    }
+
+    pub fn targets(&self) -> impl Iterator<Item = &Language> {
+        self.targets.iter().map(|(_, l)| l)
+    }
+
+    /// Brings the last changes from the journal (`-wal`) into the project file itself. They are safe without it; but
+    /// until then somebody who copies only the project file gets it without them.
+    ///
+    /// # Errors
+    /// When the file cannot be written.
+    pub fn settle(&self) -> Result<()> {
+        self.db
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(())
+    }
+
+    /// Looks through the whole file for damage.
+    ///
+    /// # Errors
+    /// When there is any; the message says what.
+    pub fn check(&self) -> Result<()> {
+        let said: String = self
+            .db
+            .pragma_query_value(None, "integrity_check", |r| r.get(0))?;
+        let broken: Option<String> = self
+            .db
+            .query_row("SELECT \"table\" FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        match (said.as_str(), broken) {
+            ("ok", None) => Ok(()),
+            ("ok", Some(table)) => Err(Error::new("project.damaged", &[&table])),
+            _ => Err(Error::new("project.damaged", &[&said])),
+        }
+    }
+
+    fn target(&self, language: &Language) -> Result<i64> {
+        self.targets
+            .iter()
+            .find(|(_, l)| l == language)
+            .map(|(id, _)| *id)
+            .ok_or_else(|| Error::new("project.not_a_target", &[language]))
+    }
+
+    /// The sentence rules with an id, for a language.
+    fn rules(&mut self, id: i64, language: &Language) -> Result<Rc<Rules>> {
+        let key = (id, language.clone());
+        if let Some(rules) = self.rules.get(&key) {
+            return Ok(Rc::clone(rules));
+        }
+        let srx: String = self
+            .db
+            .query_row("SELECT srx FROM rules WHERE id = ?", [id], |r| r.get(0))?;
+        let rules = Rc::new(RulesFile::read(&srx)?.for_language(language)?);
+        self.rules.insert(key, Rc::clone(&rules));
+        Ok(rules)
+    }
+
+    /// Starts a change made by the person who works in the project.
+    fn change(&mut self) -> Result<(Savepoint<'_>, i64)> {
+        let tx = self.db.savepoint()?;
+        tx.prepare_cached("INSERT OR IGNORE INTO people (name) VALUES (?)")?
+            .execute([&self.person])?;
+        let person = tx
+            .prepare_cached("SELECT id FROM people WHERE name = ?")?
+            .query_row([&self.person], |r| r.get(0))?;
+        Ok((tx, person))
+    }
+}
+
+/// Milliseconds since 1970.
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or_default()
+}
+
+/// The tags of a text as the database has them: JSON, or nothing.
+fn tags_of(text: &Text) -> Option<String> {
+    if text.tags().is_empty() {
+        return None;
+    }
+    serde_json::to_string(text.tags()).ok()
+}
+
+/// A text of the database.
+fn text_from(chars: String, tags: Option<&str>) -> Result<Text> {
+    let damaged = || Error::new("project.damaged", &[&"tags"]);
+    let tags: Vec<Tag> = match tags {
+        Some(json) => serde_json::from_str(json).map_err(|_| damaged())?,
+        None => Vec::new(),
+    };
+    Text::from_parts(chars, tags).ok_or_else(damaged)
+}
+
+/// A place in a text, as the database counts.
+fn place(at: usize) -> i64 {
+    i64::try_from(at).unwrap_or(i64::MAX)
+}
+
+fn from_place(at: i64) -> usize {
+    usize::try_from(at).unwrap_or_default()
+}

@@ -3,7 +3,8 @@
 A translation (CAT) tool with an editor, a project manager app and a server, written from scratch in Rust.
 It will replace the Java version of OmegaQ, which stays in use meanwhile.
 
-**State:** module 0 has begun. There is nothing to translate with yet.
+**State:** module 2. The editor opens PO and XLIFF 1.2 files, and they go out again translated. There is no translation
+memory yet, and no other formats.
 
 - [Roadmap](docs/ROADMAP.md): 14 modules, three releases, three gates
 - [Decisions](docs/DECISIONS.md)
@@ -11,7 +12,8 @@ It will replace the Java version of OmegaQ, which stays in use meanwhile.
 ## Build and test
 
     cargo test --workspace
-    cargo run -p omegaq-cli
+    cargo run -p omegaq-cli -- help
+    cargo run --release -p omegaq-editor
 
 ## Licence
 

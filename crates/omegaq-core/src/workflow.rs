@@ -16,6 +16,16 @@ pub enum Step {
 impl Step {
     pub const ALL: [Self; 3] = [Self::Translator, Self::Reviewer1, Self::Reviewer2];
 
+    /// Its name among the texts of the program.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Translator => "step.translator",
+            Self::Reviewer1 => "step.reviewer1",
+            Self::Reviewer2 => "step.reviewer2",
+        }
+    }
+
     /// The step before this one, if any.
     #[must_use]
     pub fn before(self) -> Option<Self> {
@@ -113,7 +123,26 @@ impl Confirmations {
         Ok(())
     }
 
-    fn may_change(&self, role: Role) -> Result<Step, Refused> {
+    /// Takes back the role's own confirmation. Whether there was one.
+    ///
+    /// # Errors
+    /// When the role confirms nothing, or a later step has confirmed.
+    pub fn take_back(&mut self, role: Role) -> Result<bool, Refused> {
+        let step = self.may_change(role)?;
+        Ok(std::mem::take(&mut self.0[step as usize]))
+    }
+
+    /// Which steps have confirmed.
+    #[must_use]
+    pub fn from_steps(steps: [bool; 3]) -> Self {
+        Self(steps)
+    }
+
+    /// The step the role works at, if it may change the text now.
+    ///
+    /// # Errors
+    /// When the role changes nothing, or a later step has confirmed.
+    pub fn may_change(&self, role: Role) -> Result<Step, Refused> {
         let Role::Works(step) = role else {
             return Err(Refused::LqaOnlyRecords);
         };
