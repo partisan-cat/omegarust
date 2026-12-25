@@ -8,11 +8,14 @@ commands, explain plainly, and keep "compiled", "ran" and "seen working" apart. 
 - `docs/ROADMAP.md`: the 14 modules, what goes in each, and when each is done. **Work on one module at a time.**
 - `tools/answer-key/`: what the Java version reads, finds and writes; check every module against it.
 - `crates/omegaq-core`: the logic (`text.rs` texts with tags; `segmentation/` sentence rules; `formats/` files in and
-  out; `project/` the project file, its tables explained in `schema.sql`; `workflow.rs` who confirms).
+  out, `marks.rs` tags by rule; `project/` the project file, its tables explained in `schema.sql`; `tm/`: `memory.rs` one
+  TM, `words.rs` what texts are compared by, `delta.rs` differences and tags of a match, `shelf.rs` all TMs of a project,
+  `analysis.rs`, `concordance.rs`, `tmx.rs`; `workflow.rs` who confirms).
   `crates/omegaq-cli`: the `omegaq` command. People's texts: `data/texts-en.txt` of each.
 - `crates/omegaq-editor`: the editor. `work.rs` the open project, no windows, with tests; `commands.rs` every command
   with its key and picture (ribbon, menus and settings are made from it); `editor.rs` what each command does; `grid.rs`,
-  `ribbon.rs`, `side.rs`, `start.rs`, `options.rs` the parts of the window; colours only from `data/tokens.json`.
+  `ribbon.rs`, `side.rs`, `start.rs`, `options.rs`, `pages.rs`, `concordance.rs` the parts of the window; `matches.rs`
+  the work with TMs, beside the window (never search a TM on the window's own thread); colours only from `data/tokens.json`.
 - `vendor/gpui-base`: a corrected copy of one part of the toolkit (`CHANGED.md` there). Leave its style as it is.
 - `docs/DECISIONS.md`: Guido's decisions. Read the entry before changing what it covers.
 - The Java version, `C:\OmegaQ\Source`: **read only, never change it from here.** Its `FEATURES.md` and
@@ -24,6 +27,8 @@ commands, explain plainly, and keep "compiled", "ran" and "seen working" apart. 
     cargo fmt --all
     cargo run -p omegaq-cli -- help
     cargo run --profile quick -p omegaq-editor     (tools/editor.cmd builds the release and opens it)
+    cargo test --release -p omegaq-core            (the whole comparison with Java; without --release a part of it)
+    cargo test --release -p omegaq-core --test big_tm -- --ignored --nocapture   (a TM of a million entries)
 
 This folder is synced by Synology Drive, which damaged build files of the Java version. So the build output and
 Git's own data are in `C:\OmegaRust` (`tools/first-setup.cmd` set this up). Never build into `target/` here.
@@ -52,3 +57,6 @@ Git's own data are in `C:\OmegaRust` (`tools/first-setup.cmd` set this up). Neve
 - 2026-12-25: module 1 tried by Guido on Windows: the marked files are the same, byte for byte, as on Linux.
 - 2026-12-25: **module 2 written**: the editor. On a virtual Linux screen a small PO was translated and exported with it;
   not seen on Windows yet. Module 2 is done when Guido has delivered a small file with it (`tools/editor.cmd`).
+- 2026-12-25: Guido tried module 2 on Windows: it works; tags he could not check, since plain texts had none.
+- 2026-12-25: **module 3 written**: TMs, with PO files whose ids are names and tags by rule. Compared with the answer key
+  and seen on a virtual Linux screen; not seen on Windows yet. **Next: module 4**, once Guido has used it.

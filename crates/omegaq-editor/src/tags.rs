@@ -15,7 +15,7 @@ pub const TAB: &str = "tab";
 pub fn label(tag: &Tag, short: bool) -> String {
     let n = tag.number;
     match tag.kind {
-        TagKind::Literal => tag.code.clone(),
+        TagKind::Literal | TagKind::Marked => tag.code.clone(),
         _ if !short => tag.code.clone(),
         TagKind::Open | TagKind::Begin => format!("{n}▸"),
         TagKind::Close | TagKind::End => format!("◂{n}"),

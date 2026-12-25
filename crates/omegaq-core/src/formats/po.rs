@@ -413,8 +413,20 @@ fn units(entry: &Entry, options: &Options) -> Vec<Unit> {
             });
         }
     }
-    let singular = unescape(&id.raw);
-    let plural = entry.plural.as_ref().map(|p| unescape(&p.raw));
+    let mut singular = unescape(&id.raw);
+    let mut plural = entry.plural.as_ref().map(|p| unescape(&p.raw));
+    // where there is no text yet, the name is shown: then somebody sees that it is missing
+    let text = |form| entry.str(form).filter(|s| !s.raw.is_empty());
+    let mut name = String::new();
+    if options.po_names {
+        if let Some(s) = text(None) {
+            name = singular.spelled();
+            singular = unescape(&s.raw);
+        }
+        if let (Some(p), Some(s)) = (&mut plural, text(Some(1)).or(text(None))) {
+            *p = unescape(&s.raw);
+        }
+    }
     let forms: Vec<Option<u8>> = match plural {
         Some(_) => (0..MOST_PLURALS).map(Some).collect(),
         None => vec![None],
@@ -443,15 +455,16 @@ fn units(entry: &Entry, options: &Options) -> Vec<Unit> {
             };
             Unit {
                 key,
+                id: name.clone(),
                 context: context.clone(),
                 form,
                 source: source.clone(),
-                target: entry
-                    .str(form)
-                    .filter(|s| !s.raw.is_empty())
+                target: text(form)
+                    .filter(|_| !options.po_names)
                     .map(|s| unescape(&s.raw).numbered_like(source)),
-                fuzzy: entry.fuzzy(),
-                previous: (!entry.old_id.is_empty()).then(|| unescape(&entry.old_id).spelled()),
+                fuzzy: entry.fuzzy() && !options.po_names,
+                previous: (!options.po_names && !entry.old_id.is_empty())
+                    .then(|| unescape(&entry.old_id).spelled()),
                 notes,
                 ..Unit::default()
             }
@@ -600,12 +613,53 @@ fn add_line(header: &mut String, line: &str) {
 
 pub(super) fn read(bytes: &[u8], options: &Options) -> Result<Contents> {
     let scan = scan(bytes, options)?;
-    let target_language = scan.language();
+    let language = scan.language();
+    let (source_language, target_language) = if options.po_names {
+        (language, None)
+    } else {
+        (None, language)
+    };
     Ok(Contents {
         units: scan.entries.into_iter().flat_map(|(_, u)| u).collect(),
-        source_language: None,
+        source_language,
         target_language,
     })
+}
+
+/// Whether the ids look like names and the translations like the texts themselves.
+pub(super) fn has_names(bytes: &[u8]) -> bool {
+    let Ok(scan) = scan(bytes, &Options::default()) else {
+        return false;
+    };
+    let (mut names, mut all) = (0, 0);
+    for (entry, _) in scan.entries.iter().filter(|(e, _)| !e.is_header()) {
+        let (Some(id), Some(s)) = (&entry.id, entry.str(None)) else {
+            continue;
+        };
+        if s.raw.is_empty() {
+            continue;
+        }
+        all += 1;
+        names += usize::from(id.raw != s.raw && is_name(&id.raw));
+    }
+    all > 0 && names * 10 >= all * 9
+}
+
+/// "menu.open", "MENU_OPEN", "menuOpen", "4711": not something to read.
+fn is_name(id: &str) -> bool {
+    let inside = |s: &str| {
+        let mut before = None;
+        s.chars().any(|c| {
+            let camel = before.is_some_and(char::is_lowercase) && c.is_uppercase();
+            let joins = before.is_some_and(char::is_alphanumeric) && "._-/:#[".contains(c);
+            before = Some(c);
+            camel || joins || c.is_ascii_digit()
+        })
+    };
+    !id.is_empty()
+        && !id.contains(char::is_whitespace)
+        && !id.ends_with(['.', '!', '?', ':', '…'])
+        && (inside(id) || (id.len() > 1 && !id.contains(char::is_lowercase)))
 }
 
 pub(super) fn plural_forms(bytes: &[u8], header: Option<&str>, target: &Language) -> Result<u8> {
@@ -632,7 +686,8 @@ pub(super) fn write(
     // the entries need as many forms as the header will say
     let recount = count_in(&header) != Some(count);
     // translations into another language do not stay among the new ones
-    let foreign = scan.language().is_some_and(|l| !l.same_base(target));
+    // (but where they are the source, a text that nobody translated is better than its name)
+    let foreign = !options.po_names && scan.language().is_some_and(|l| !l.same_base(target));
     let mut edits = Vec::new();
     for (entry, units) in scan.entries.iter().filter(|(e, _)| !e.is_header()) {
         write_entry(
@@ -675,6 +730,8 @@ fn write_entry(
         return;
     }
     let mut added = String::new();
+    // with names, a form without a translation has the source
+    let names = units().any(|u| !u.id.is_empty());
     for (unit, change) in &new {
         // a translation taken out is an empty one
         let raw = change.map(|c| {
@@ -695,7 +752,14 @@ fn write_entry(
             (None, None) if !changed && !recount => {}
             (None, raw) => {
                 added.push_str(eol);
-                added.push_str(&msgstr(unit.form, &raw.unwrap_or_default(), eol));
+                let raw = raw.filter(|r| !r.is_empty() || !names).unwrap_or_else(|| {
+                    if names {
+                        escape(&unit.source)
+                    } else {
+                        String::new()
+                    }
+                });
+                added.push_str(&msgstr(unit.form, &raw, eol));
             }
         }
     }
@@ -749,6 +813,7 @@ fn write_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::formats::Format;
 
     const FILE: &str = concat!(
         "msgid \"\"\nmsgstr \"\"\n\"Language: es_ES\\n\"\n",
@@ -822,7 +887,10 @@ mod tests {
         let last = c.units.last().unwrap();
         assert_eq!(last.source.spelled(), "Last \\r\\x1b \\ \"q\"");
         assert_eq!(escape(&last.source), "Last \\r\\x1b \\\\ \\\"q\\\"");
-        let no_header = Options { po_header: false };
+        let no_header = Options {
+            po_header: false,
+            ..Options::default()
+        };
         assert_eq!(
             read(FILE.as_bytes(), &no_header).unwrap().units.len(),
             c.units.len() - 1
@@ -949,6 +1017,50 @@ mod tests {
         assert!(out.starts_with("msgid \"\"\nmsgstr \"\"\n\"Language: fr\\n\"\n\"Plural-Forms: nplurals=2; plural=(n > 1);\\n\"\n\n"));
         assert!(read(b"not a PO file\n", &Options::default()).is_err());
         assert!(read(b"", &Options::default()).unwrap().units.is_empty());
+    }
+
+    /// The other kind of PO: the ids are names, and the English text is where a translation would be.
+    #[test]
+    fn names_as_ids() {
+        let file = "msgid \"\"\nmsgstr \"\"\n\"Language: en\\n\"\n\"Plural-Forms: nplurals=2; plural=(n != 1);\\n\"\n\n\
+                    msgctxt \"m\"\nmsgid \"menu.open\"\nmsgstr \"Open %s\"\n\n#, fuzzy\nmsgid \"MENU_CLOSE\"\nmsgstr \"Close\"\n\n\
+                    msgid \"files\"\nmsgid_plural \"files.n\"\nmsgstr[0] \"%d file\"\nmsgstr[1] \"%d files\"\n\n\
+                    msgid \"menu.missing\"\nmsgstr \"\"\n";
+        let options = Format::Po.suggested(file.as_bytes());
+        assert!(!options.po_names, "one in four is only a word");
+        let many = file.replace("\"files\"", "\"files.1\"");
+        let options = Format::Po.suggested(many.as_bytes());
+        assert!(options.po_names && !has_names(FILE.as_bytes()));
+        let c = Format::Po.read(file.as_bytes(), &options).unwrap();
+        assert_eq!(c.source_language, "en".parse().ok());
+        assert_eq!(c.target_language, None);
+        let open = &c.units[1];
+        assert_eq!(
+            (open.id.as_str(), open.source.spelled().as_str()),
+            ("menu.open", "Open %s")
+        );
+        assert_eq!(
+            (open.target.is_none(), open.fuzzy, open.context.as_str()),
+            (true, false, "m")
+        );
+        assert!(!c.units[2].fuzzy);
+        let forms: Vec<_> = c.units[3..6].iter().map(|u| u.source.spelled()).collect();
+        assert_eq!(forms, ["%d file", "%d files", "%d files"]);
+        assert_eq!(c.units.last().unwrap().source.chars(), "menu.missing");
+
+        let changes = Changes::from([(open.key.clone(), change("Abrir %s", true))]);
+        let to = |code: &str| {
+            let out = write(file.as_bytes(), &options, &code.parse().unwrap(), &changes);
+            String::from_utf8(out.unwrap()).unwrap()
+        };
+        let expected = file
+            .replace("Open %s", "Abrir %s")
+            .replace("Language: en", "Language: es_AR");
+        assert_eq!(to("es-AR"), expected);
+        // what is not translated stays in English, also where Arabic needs more forms
+        assert!(to("ar").contains("msgstr[1] \"%d files\"\nmsgstr[2] \"%d files\"\n"));
+        assert!(to("ar").contains("#, fuzzy\nmsgid \"MENU_CLOSE\"\nmsgstr \"Close\""));
+        assert!(!to("ja").contains("msgstr[1]"));
     }
 
     #[test]

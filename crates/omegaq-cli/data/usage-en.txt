@@ -5,10 +5,18 @@ A project is one file (.omegaq). Documents go in, get translated, and come out.
   omegaq new PROJECT --from en --to es-AR,fr [--name NAME]
         makes a project
   omegaq import PROJECT FILE... [--paragraphs | --rules FILE.srx] [--no-header]
+                [--names | --no-names] [--tags braces,html] [--tag "REGEX"]
         puts documents in: PO, POT, XLF, XLIFF
         --paragraphs   do not cut them into sentences
         --rules        cut them by these sentence rules
         --no-header    leave the header of PO files out
+        --names        the ids of a PO are names (menu.open), and the text to translate is in msgstr
+        --no-names     they are not; without either of the two, the file is looked at to tell
+        --tags         what stays as it is in the texts: any of icu, double-braces, named-percent, percent-names,
+                       printf, dollar, braces, html, brackets, entities, escapes; or all
+        --tag          the same, by a regular expression of your own
+  omegaq tags PROJECT [DOCUMENT] [--tags braces,html] [--tag "REGEX"]
+        shows what could be a tag in the documents, and with --tags or --tag marks it; --tags none takes it back
   omegaq info PROJECT
         the documents and how far they are
   omegaq list PROJECT [DOCUMENT] [--to es-AR] [--all]
@@ -27,6 +35,25 @@ A project is one file (.omegaq). Documents go in, get translated, and come out.
         fills in every segment that has no translation, to see how a translated document looks
   omegaq export PROJECT [DOCUMENT] [--to es-AR] [--out FOLDER] [--replace]
         writes the translated documents, in a folder for each language beside the project
+
+  omegaq tm-import TM FILE.tmx... [--from en --to es-AR]
+        puts TMX files in a TM (.omegatm); makes the TM if there is none, and then needs --from and --to
+  omegaq tm-export TM FILE.tmx [--replace]
+  omegaq tm-use PROJECT TM [--to es-AR] [--read-only | --off]
+        uses a TM in a project; confirmed translations go into it, unless it is --read-only
+  omegaq matches PROJECT NUMBER [--to es-AR] [--lowest 60]
+        the matches of a segment, from the TMs and the project itself
+  omegaq concordance PROJECT "WORDS" [--to es-AR] [--endings] [--parts] [--case]
+        looks for words in the TMs, on both sides
+        --endings      other endings too: "button" finds "buttons"
+        --parts        inside longer words too
+  omegaq analyse PROJECT [DOCUMENT] [--to es-AR] [--csv FILE.csv]
+        how much is new, in bands of matches
+  omegaq pretranslate PROJECT [DOCUMENT] [--to es-AR] [--lowest 100] [--overwrite nothing] [--confirm 101] [--lock]
+        fills segments with their best match, from --lowest on (50 to 102)
+        --overwrite    nothing: only empty segments; filled: also what was pre-translated before; unconfirmed: all others
+        --confirm      confirms those from this rate on, if no other match is as good; --lock locks them too
+
   omegaq check PROJECT
         looks for damage in the project file
   omegaq try FILE [--to es-AR] [--out FOLDER]

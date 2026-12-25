@@ -29,6 +29,13 @@ command.export_to = Export the translated document to...
 command.close_project = Close the project
 command.settings = Settings
 
+command.concordance = Concordance: look for words in the TMs
+command.memories = TMs of the project
+command.pretranslate = Pre-translate
+command.analyse = Analysis
+command.mark_tags = Tags in the texts
+command.match_column = Match rate of each row
+
 # Shorter words for the ribbon, where the whole name is too long.
 ribbon.confirm = Confirm
 ribbon.take_back = Take back
@@ -52,6 +59,12 @@ ribbon.add_documents = Add documents...
 ribbon.export = Export
 ribbon.export_to = Export to...
 ribbon.settings = Settings...
+ribbon.concordance = Concordance
+ribbon.memories = TMs...
+ribbon.pretranslate = Pre-translate...
+ribbon.analyse = Analysis...
+ribbon.mark_tags = Tags in the texts...
+ribbon.match_column = Match rates
 
 edit.cut = Cut
 edit.copy = Copy
@@ -69,6 +82,7 @@ group.grid = Grid
 group.window = Window
 group.project = Project
 group.documents = Documents
+group.matches = TMs
 
 start.open = Open
 start.files.add = Add documents...
@@ -109,6 +123,7 @@ status.drafts = {0} drafts
 status.typing = Not saved yet
 
 grid.name = Segments
+grid.match = Match
 grid.row = Segment {0} of {1}, {2}
 grid.source = Source of segment {0}
 grid.target = Translation of segment {0}, {1}
@@ -158,6 +173,7 @@ export.empty = {0} segments have no translation.
 export.tags = {0} have wrong tags.
 export.show = Show in folder
 
+side.matches = Matches
 side.segment = Segment
 side.nothing = The document says nothing more about it.
 side.header = Header of the file
@@ -191,6 +207,103 @@ time.now = just now
 time.minutes = {0} min ago
 time.hours = {0} h ago
 time.days = {0} days ago
+
+match.opening = Opening the TMs...
+match.none = No match.
+match.project = This project
+match.insert = Ctrl+{0} or a click puts it in the segment.
+match.name = Match {0}, {1}%: {2}
+match.no_number = There is no match {0}.
+
+concordance.query = Words to look for
+concordance.search = Search
+concordance.close = Close
+concordance.endings = Other endings too
+concordance.parts = Inside words too
+concordance.case = Same capitals
+concordance.searching = Searching...
+concordance.none = Nothing found.
+concordance.count = {0} found
+concordance.more = The first {0} of more. Add a word to find less.
+concordance.probably = Probably:
+concordance.insert = Insert {0}
+
+page.back = Back to the segments
+busy.working = Working...
+busy.of = {0} of {1} segments
+busy.stop = Stop
+
+add.help = Look at how each document is read before it goes in.
+add.now = Add to the project
+add.po_names = The ids are names (like menu.open): translate the text that is in msgstr
+
+marks.title = Tags in the texts
+marks.help = What these rules find stays as it is: it becomes a tag that must be in the translation too. The number says how often it is there.
+marks.own = A rule of your own, as a regular expression
+marks.own.example = for example \[\[.+?\]\]
+marks.document = Mark in this document
+marks.all = Mark in all documents
+marks.undo = You can change the rules at any time. Translations and confirmations stay; what was done before cannot be undone with Ctrl+Z any more.
+marks.icu = Numbers and dates (ICU)
+marks.double-braces = Double braces
+marks.named-percent = Names after a percent sign
+marks.percent-names = Names between percent signs
+marks.printf = printf placeholders
+marks.dollar = Names after a dollar sign
+marks.braces = Braces
+marks.html = HTML and the like
+marks.brackets = Square brackets
+marks.entities = HTML entities
+marks.escapes = Escapes
+done.marked = Tags marked
+
+tms.title = TMs for {0}
+tms.help = Matches come from all of them, and from the project itself.
+tms.none = No TM yet. Matches come only from the project itself.
+tms.writes = Confirmed segments go into it
+tms.import = Import TMX...
+tms.export = Export TMX...
+tms.new = New TM...
+tms.add = Add a TM or a TMX file...
+tms.add.help = A TMX file becomes a new TM beside the project.
+tms.imported = {0} entries imported, {1} left out (no text in one of the two languages).
+tms.exported = Written: {0}, {1} entries
+
+fill.help = Puts the best match in each segment. Locked and confirmed segments stay as they are.
+fill.where = Where
+fill.where.document = In this document
+fill.where.all = In all documents of the project
+fill.lowest = Use
+fill.rate.102 = Only the same text with the same name and the same segments around it (102%)
+fill.rate.101 = The same text in the same place (101% and better)
+fill.rate.100 = The same text (100% and better)
+fill.rate.fuzzy = Matches from {0}%
+fill.overwrite = Fill
+fill.overwrite.nothing = Only empty segments
+fill.overwrite.filled = Also those pre-translated before and not touched since
+fill.overwrite.unconfirmed = Every segment that is not confirmed, drafts too
+fill.confirm = Confirm at once
+fill.confirm.none = Nothing
+fill.confirm.help = Not when another translation is as good, nor when a tag is missing.
+fill.lock = Lock these too
+fill.now = Pre-translate
+fill.done = {0} segments filled, {1} without a match, {2} confirmed.
+fill.unclear = {0} not confirmed because another translation is as good.
+
+analysis.help = All documents of the project in this language. A text that comes again is a repetition.
+analysis.document = Document
+analysis.total = Total
+analysis.segments = Segments
+analysis.words = Words
+analysis.characters = Characters
+analysis.tags = Tags
+analysis.added = Added words
+analysis.edited = Edited words
+analysis.deleted = Deleted words
+analysis.repetitions = Repetitions
+analysis.no_match = No match
+analysis.save = Save as CSV...
+analysis.file = {0} {1} analysis.csv
 
 settings.done = Done
 settings.not_saved = The settings could not be saved.

@@ -555,7 +555,9 @@ fn code_of(text: &Text, file: &Decoded) -> String {
     let mut out = String::new();
     for piece in text.pieces() {
         match piece {
-            Piece::Tag(t) if t.kind != TagKind::Literal || is_entity(&t.code) => {
+            Piece::Tag(t)
+                if !t.kind.is_text() || (t.kind == TagKind::Literal && is_entity(&t.code)) =>
+            {
                 out.push_str(&t.code);
             }
             Piece::Tag(t) => escape(&t.code, |c| file.has(c), &mut out),

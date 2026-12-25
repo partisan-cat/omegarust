@@ -10,8 +10,9 @@ use std::{
 
 use omegaq_core::{
     Language, Text,
-    formats::Options,
-    project::{Cutting, Origin, Project, Severity},
+    formats::{Mark, Options},
+    project::{Cutting, Origin, Overwrite, Project, Severity},
+    tm::Fill,
     workflow::{Order, Role, Step},
 };
 
@@ -556,4 +557,146 @@ fn a_killed_program_loses_nothing() {
         );
         events = now;
     }
+}
+
+#[test]
+fn tags_are_marked_in_a_document_that_is_there() {
+    let f = Folder::new("marks");
+    let mut p = new(&f.project(), &["es-AR"]);
+    let po = "msgid \"\"\nmsgstr \"Language: es\\n\"\n\nmsgid \"Hi {name}. <b>You</b> have {n} %s.\"\n\
+              msgstr \"Hola {name}. <b>Tienes</b> {n} %s.\"\n\nmsgid \"{n} left\"\nmsgstr \"\"\n";
+    add(&mut p, "a.po", po);
+    let es = lang("es-AR");
+    let left = id(&p, "es-AR", "{n} left");
+    p.keep_draft(left, &es, T, &"Quedan {n}".into()).unwrap();
+    let hi = id(&p, "es-AR", "Hi {name}.");
+    p.confirm(hi, &es, T, Order::SameTime, None).unwrap();
+    let before = list(&p, "es-AR");
+    let rules = ["braces", "html"].map(|n| Mark::ready(n).unwrap());
+    p.set_marks(1, &rules).unwrap();
+    assert_eq!(list(&p, "es-AR"), before);
+    let s = p.segments(1, &es).unwrap();
+    let tags = |t: &Text| t.tags().iter().map(|t| t.code.clone()).collect::<Vec<_>>();
+    assert_eq!(tags(&s[2].source), ["<b>", "</b>", "{n}", "%s"]);
+    assert_eq!(tags(s[2].target().unwrap()), ["<b>", "</b>", "{n}", "%s"]);
+    assert_eq!(tags(s[3].draft.as_ref().unwrap()), ["{n}"]);
+    assert!(
+        s.iter()
+            .all(|s| s.target().is_none_or(|t| t.check_tags(&s.source).is_fine()))
+    );
+    assert!(s[1].confirmed[0].is_some() && !p.can_undo());
+    let wrong = Text::from_spelled("Hola", &s[1].source);
+    assert_eq!(wrong.check_tags(&s[1].source).missing[0].code, "{name}");
+    assert_eq!(exported(&p, "es-AR"), po);
+    p.confirm(left, &es, T, Order::SameTime, None).unwrap();
+    assert!(exported(&p, "es-AR").ends_with("msgstr \"Quedan {n}\"\n"));
+    // as if the rules had been there from the beginning
+    let options = Options {
+        marks: rules.to_vec(),
+        ..Options::default()
+    };
+    p.add_document("b.po", po.as_bytes(), &options, &Cutting::Sentences)
+        .unwrap();
+    let other = p.segments(2, &es).unwrap();
+    assert_eq!(other[2].source, s[2].source);
+    assert_eq!(other[2].translation, s[2].translation);
+    // and without them again
+    p.set_marks(1, &[]).unwrap();
+    assert_eq!(p.segments(1, &es).unwrap()[2].source.tags().len(), 1);
+    assert!(p.set_marks(1, &[Mark::own("[0-9]").unwrap()]).is_ok());
+}
+
+#[test]
+fn pre_translation_is_one_change() {
+    let f = Folder::new("fill");
+    let mut p = new(&f.project(), &["es-AR"]);
+    add(&mut p, "a.po", PO);
+    let es = lang("es-AR");
+    let before = p.segments(1, &es).unwrap();
+    let free: Vec<_> = before
+        .iter()
+        .filter(|s| Overwrite::Nothing.takes(s))
+        .collect();
+    // not the header, not what the file has, not its guess
+    assert_eq!(free.len(), 4);
+    let fills: Vec<Fill> = free
+        .iter()
+        .map(|s| Fill {
+            segment: s.id,
+            text: "x".into(),
+            rate: 101,
+            sure: true,
+            unclear: false,
+        })
+        .collect();
+    p.fill(&es, T, &fills, true, true).unwrap();
+    let s = p.segment(free[0].id, &es).unwrap();
+    assert_eq!(s.origin, Some(Origin::Memory));
+    assert!(s.locked && s.confirmed[0].is_some() && !Overwrite::Unconfirmed.takes(&s));
+    p.undo().unwrap();
+    let after = p.segments(1, &es).unwrap();
+    let state =
+        |s: &omegaq_core::project::Segment| (s.translation.clone(), s.locked, s.confirmed.clone());
+    assert_eq!(
+        after.iter().map(state).collect::<Vec<_>>(),
+        before.iter().map(state).collect::<Vec<_>>()
+    );
+    // text, confirmed, locked, and undone once
+    assert_eq!(p.history(free[0].id, &es).unwrap().len(), 4);
+}
+
+#[test]
+fn a_project_and_its_tms() {
+    let f = Folder::new("tms");
+    let mut p = new(&f.project(), &["es-AR", "fr"]);
+    add(&mut p, "a.po", PO);
+    let es = lang("es-AR");
+    p.attach(&es, Path::new("Main.omegatm"), true).unwrap();
+    p.attach(&es, Path::new("Old.omegatm"), true).unwrap();
+    p.attach(&es, Path::new("Old.omegatm"), false).unwrap();
+    let two = id(&p, "es-AR", "Two.");
+    p.confirm(two, &es, T, Order::SameTime, Some(&"Son dos.".into()))
+        .unwrap();
+    let own = p.own_work(&es).unwrap();
+    // not the header, not the guess, not what has no translation
+    let texts: Vec<_> = own.iter().map(|o| o.entry.target.chars()).collect();
+    assert_eq!(texts, ["Uno.", "Son dos.", "Tres."]);
+    let second = &own[1].entry;
+    assert_eq!(second.context.before.as_deref(), Some("One."));
+    assert_eq!(second.context.after.as_deref(), Some("Three."));
+    assert_eq!(
+        (second.changed_by.as_str(), second.document.as_str()),
+        ("Ana", "a.po")
+    );
+    assert!(p.own_work(&lang("fr")).unwrap().is_empty());
+    let all = p.memories(&es).unwrap();
+    let writes: Vec<_> = all
+        .iter()
+        .map(|a| (a.path.to_str().unwrap(), a.writes))
+        .collect();
+    assert_eq!(writes, [("Main.omegatm", true), ("Old.omegatm", false)]);
+    let older = "msgid \"\"\nmsgstr \"Language: es\\n\"\n\n#, fuzzy\n#| msgid \"Open %s\"\nmsgid \"Open the %s\"\nmsgstr \"Abrir %s\"\n";
+    add(&mut p, "b.po", older);
+    let own = p.own_work(&es).unwrap();
+    let older = own.iter().find(|o| o.segment < 0).unwrap();
+    assert_eq!(older.entry.source.spelled(), "Open %s");
+    assert_eq!(older.entry.target.tags().len(), 1);
+    p.detach(all[0].id).unwrap();
+    assert_eq!(p.memories(&es).unwrap().len(), 1);
+    let before = list(&p, "es-AR");
+    drop(p);
+
+    // a project of version 1 had no TMs; it gets the place for them when it is opened
+    let db = rusqlite::Connection::open(f.project()).unwrap();
+    db.execute_batch("DROP TABLE memories; PRAGMA user_version = 1;")
+        .unwrap();
+    drop(db);
+    let mut p = Project::open(&f.project(), "Ana").unwrap();
+    assert_eq!(list(&p, "es-AR"), before);
+    assert!(p.memories(&es).unwrap().is_empty());
+    p.attach(&es, Path::new("Main.omegatm"), true).unwrap();
+    drop(p);
+    let p = Project::open(&f.project(), "Ana").unwrap();
+    assert_eq!(p.memories(&es).unwrap().len(), 1);
+    p.check().unwrap();
 }

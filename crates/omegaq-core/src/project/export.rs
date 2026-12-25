@@ -7,8 +7,8 @@ use rusqlite::params;
 
 use super::{DocumentId, Origin, Project, Segment, from_place, text_from};
 use crate::{
-    Error, Language, Result, Text,
-    formats::{Change, Changes, Format, Options},
+    Language, Result, Text,
+    formats::{Change, Changes, Format},
     segmentation::between,
     workflow::Step,
 };
@@ -30,20 +30,13 @@ impl Project {
     /// When there is no such document or language, or the document's encoding has no room for a character.
     pub fn export(&self, document: DocumentId, language: &Language) -> Result<Vec<u8>> {
         let target = self.target(language)?;
-        let (format, options, bytes) = self.db.query_row(
-            "SELECT format, options, bytes FROM documents WHERE id = ?",
+        let options = self.options(document)?;
+        let (format, bytes) = self.db.query_row(
+            "SELECT format, bytes FROM documents WHERE id = ?",
             [document],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Vec<u8>>(2)?,
-                ))
-            },
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
         )?;
         let format = Format::from_name(&format)?;
-        let options: Options = serde_json::from_str(&options)
-            .map_err(|_| Error::new("project.damaged", &[&"options"]))?;
 
         let units = self.units(document, target)?;
         let places = self.places(document)?;

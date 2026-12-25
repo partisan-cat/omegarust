@@ -2,14 +2,62 @@
 //! The open project as the editor sees it: one document in one language, and what is done to its segments. No windows
 //! here, so that it can be tested.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use omegaq_core::{
     Error, Language, Result, TagCheck, Text,
-    formats::{Options, read_file},
-    project::{Cutting, Document, Origin, Project, Segment, SegmentId},
+    formats::{
+        Format, Mark, Options,
+        marks::{READY, found},
+        read_file,
+    },
+    project::{
+        Attached, Cutting, Document, Origin, Overwrite, Own, Project, Segment, SegmentId, context,
+        entry,
+    },
+    tm::{Entry, Fill, Wanted, shelf::memories_of},
     workflow::{Order, Role, Step},
 };
+
+/// A document to put in a project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Incoming {
+    pub path: PathBuf,
+    pub options: Options,
+}
+
+/// What a file says about itself before it is in a project.
+#[derive(Clone, Debug)]
+pub struct Facts {
+    pub format: Format,
+    /// As it seems to want to be read.
+    pub options: Options,
+    pub source: Option<Language>,
+    pub target: Option<Language>,
+    /// How often each ready-made rule finds something in its texts.
+    pub found: [usize; READY.len()],
+}
+
+/// Segments whose translation is another one than the matches know.
+#[derive(Debug, Default)]
+struct Pending {
+    /// Any of the document, and there may be other segments than before.
+    whole: bool,
+    segments: BTreeSet<SegmentId>,
+    confirmed: BTreeSet<SegmentId>,
+}
+
+/// What the matches must be told: see [`omegaq_core::tm::Shelf::changed`].
+#[derive(Debug)]
+pub struct Changes {
+    pub whole: Option<String>,
+    pub segments: Vec<(SegmentId, Option<Entry>)>,
+    /// These go into the TMs.
+    pub confirmed: Vec<Entry>,
+}
 
 pub struct Work {
     project: Project,
@@ -19,6 +67,7 @@ pub struct Work {
     language: Language,
     pub role: Role,
     segments: Vec<Segment>,
+    pending: Pending,
 }
 
 /// How far the document is.
@@ -53,7 +102,7 @@ impl Work {
         source: &Language,
         targets: &[Language],
         person: &str,
-        files: &[PathBuf],
+        files: &[Incoming],
     ) -> Result<Self> {
         let mut project = Project::create(path, name, source, targets, person)?;
         if let Err(e) = add(&mut project, files) {
@@ -78,12 +127,14 @@ impl Work {
             language,
             role: Role::Works(Step::Translator),
             segments: Vec::new(),
+            pending: Pending::default(),
         };
         out.reload()?;
+        out.pending = Pending::default();
         Ok(out)
     }
 
-    pub fn add_documents(&mut self, files: &[PathBuf]) -> Result<()> {
+    pub fn add_documents(&mut self, files: &[Incoming]) -> Result<()> {
         add(&mut self.project, files)?;
         self.documents = self.project.documents()?;
         self.document = self.documents.len().saturating_sub(files.len());
@@ -128,7 +179,9 @@ impl Work {
             self.document = document;
         }
         self.language = language;
-        self.reload()
+        self.reload()?;
+        self.pending = Pending::default();
+        Ok(())
     }
 
     pub fn document_index(&self) -> usize {
@@ -136,6 +189,7 @@ impl Work {
     }
 
     fn reload(&mut self) -> Result<()> {
+        self.pending.whole = true;
         self.segments = match self.documents.get(self.document) {
             Some(d) => self.project.segments(d.id, &self.language)?,
             None => Vec::new(),
@@ -163,6 +217,7 @@ impl Work {
         }
         for &row in rows {
             if let Some(s) = self.segments.get_mut(row) {
+                self.pending.segments.insert(s.id);
                 *s = self.project.segment(s.id, &self.language)?;
             }
         }
@@ -170,7 +225,7 @@ impl Work {
     }
 
     fn is_header(&self, row: usize) -> bool {
-        self.get(row).is_some_and(|s| s.name == "header")
+        self.get(row).is_some_and(|s| s.header)
     }
 
     /// Why the text of a row cannot be changed now, if so.
@@ -212,6 +267,7 @@ impl Work {
         };
         self.project
             .confirm(id, &self.language, self.role, Order::SameTime, Some(text))?;
+        self.pending.confirmed.insert(id);
         self.refresh(&[row])
     }
 
@@ -263,12 +319,19 @@ impl Work {
             return Err(omegaq_core::workflow::Refused::LqaOnlyRecords.into());
         };
         let open = Self::open_to(self.role);
-        self.on_rows(
+        let ids: Vec<SegmentId> = rows
+            .iter()
+            .filter_map(|&r| self.get(r))
+            .map(|s| s.id)
+            .collect();
+        let done = self.on_rows(
             rows,
             |s| s.confirmations().has(step) && s.draft.is_none(),
             |s| open(s) && s.target().is_some_and(|t| !t.is_blank()),
             |p, s, l, role| p.confirm(s.id, l, role, Order::SameTime, None),
-        )
+        )?;
+        self.pending.confirmed.extend(ids);
+        Ok(done)
     }
 
     pub fn take_back(&mut self, rows: &[usize]) -> Result<Done> {
@@ -452,30 +515,169 @@ impl Work {
     }
 }
 
+impl Work {
+    // ------------------------------------------------------------------ matches
+
+    /// What changed since this was last asked, for the matches.
+    pub fn take_changes(&mut self) -> Option<Changes> {
+        let pending = std::mem::take(&mut self.pending);
+        if !pending.whole && pending.segments.is_empty() && pending.confirmed.is_empty() {
+            return None;
+        }
+        let document = self.document()?.name.clone();
+        let mut out = Changes {
+            whole: pending.whole.then(|| document.clone()),
+            segments: Vec::new(),
+            confirmed: Vec::new(),
+        };
+        for (i, s) in self.segments.iter().enumerate() {
+            let confirmed = pending.confirmed.contains(&s.id);
+            if !pending.whole && !confirmed && !pending.segments.contains(&s.id) {
+                continue;
+            }
+            let now = entry(s, &context(&self.segments, i), &document);
+            if confirmed && s.confirmed.iter().any(Option::is_some) {
+                out.confirmed.extend(now.clone());
+            }
+            out.segments.push((s.id, now));
+        }
+        Some(out)
+    }
+
+    /// Whether [`Self::take_changes`] has something to tell.
+    pub fn has_changes(&self) -> bool {
+        let p = &self.pending;
+        p.whole || !p.segments.is_empty() || !p.confirmed.is_empty()
+    }
+
+    /// The language's translations in the whole project.
+    pub fn own_work(&self) -> Result<Vec<Own>> {
+        self.project.own_work(&self.language)
+    }
+
+    /// The files of the language's TMs, and whether they are written.
+    pub fn memory_files(&self) -> Result<Vec<(PathBuf, bool)>> {
+        memories_of(&self.project, &self.path, &self.language)
+    }
+
+    pub fn memories(&self) -> Result<Vec<Attached>> {
+        self.project.memories(&self.language)
+    }
+
+    /// Whether no TM of the language is written: then the next one is, and the others are only read.
+    pub fn needs_memory(&self) -> Result<bool> {
+        Ok(!self.memories()?.iter().any(|a| a.writes))
+    }
+
+    pub fn attach(&mut self, memory: &Path, writes: bool) -> Result<()> {
+        self.project.attach(&self.language, memory, writes)
+    }
+
+    pub fn detach(&mut self, id: i64) -> Result<()> {
+        self.project.detach(id)
+    }
+
+    /// A row as something to find matches for.
+    pub fn wanted(&self, row: usize) -> Option<Wanted> {
+        let s = self.get(row).filter(|s| !s.header)?;
+        Some(Wanted {
+            segment: s.id,
+            source: s.source.clone(),
+            context: context(&self.segments, row),
+        })
+    }
+
+    /// The segments of a document, those that `takes` chooses, as things to find matches for.
+    pub fn wanted_in(
+        &self,
+        document: &Document,
+        takes: impl Fn(&Segment) -> bool,
+    ) -> Result<Vec<Wanted>> {
+        let segments = self.project.segments(document.id, &self.language)?;
+        let all = segments.iter().enumerate();
+        Ok(all
+            .filter(|(_, s)| !s.header && takes(s))
+            .map(|(i, s)| Wanted {
+                segment: s.id,
+                source: s.source.clone(),
+                context: context(&segments, i),
+            })
+            .collect())
+    }
+
+    /// Those that pre-translation may fill.
+    pub fn to_fill(&self, document: &Document, overwrite: Overwrite) -> Result<Vec<Wanted>> {
+        let open = Self::open_to(self.role);
+        self.wanted_in(document, |s| overwrite.takes(s) && open(s))
+    }
+
+    pub fn fill(&mut self, fills: &[Fill], confirm: bool, lock: bool) -> Result<()> {
+        self.project
+            .fill(&self.language, self.role, fills, confirm, lock)?;
+        self.reload()
+    }
+
+    // ------------------------------------------------------------------ marked tags
+
+    /// The rules by which tags are marked in a document.
+    pub fn marks(&self, document: &Document) -> Result<Vec<Mark>> {
+        Ok(self.project.options(document.id)?.marks)
+    }
+
+    pub fn set_marks(&mut self, documents: &[Document], marks: &[Mark]) -> Result<()> {
+        self.project
+            .together(|p| documents.iter().try_for_each(|d| p.set_marks(d.id, marks)))?;
+        self.reload()
+    }
+
+    /// How often each ready-made rule finds something in the document in sight.
+    pub fn found(&self) -> [usize; READY.len()] {
+        found(
+            self.segments
+                .iter()
+                .filter(|s| !s.header)
+                .map(|s| &s.source),
+        )
+    }
+}
+
 /// All of the files, or none.
-fn add(project: &mut Project, files: &[PathBuf]) -> Result<()> {
+fn add(project: &mut Project, files: &[Incoming]) -> Result<()> {
     let mut read = Vec::new();
     for file in files {
-        let bytes = read_file(file)?;
-        let name = file.file_name().unwrap_or_default().to_string_lossy();
-        read.push((name.into_owned(), bytes));
+        let bytes = read_file(&file.path)?;
+        let name = file.path.file_name().unwrap_or_default().to_string_lossy();
+        read.push((name.into_owned(), bytes, &file.options));
     }
     project.together(|p| {
-        for (name, bytes) in &read {
-            p.add_document(name, bytes, &Options::default(), &Cutting::Sentences)?;
+        for (name, bytes, options) in &read {
+            p.add_document(name, bytes, options, &Cutting::Sentences)?;
         }
         Ok(())
     })
 }
 
-/// What a file says about itself, for the window of a new project: its languages.
-pub fn languages_of(file: &Path) -> (Option<Language>, Option<Language>) {
-    let read = || {
-        let bytes = std::fs::read(file).ok()?;
-        let format = omegaq_core::formats::Format::of(file, &bytes)?;
-        format.read(&bytes, &Options::default()).ok()
-    };
-    read().map_or((None, None), |c| (c.source_language, c.target_language))
+/// Looks at a file, for the window where it is put in a project. `None` when it cannot be read: that is said when it
+/// goes in.
+pub fn facts(file: &Path) -> Option<Facts> {
+    let bytes = std::fs::read(file).ok()?;
+    let format = Format::of(file, &bytes)?;
+    let options = format.suggested(&bytes);
+    let contents = format.read(&bytes, &options).ok()?;
+    let units = contents.units.iter();
+    Some(Facts {
+        format,
+        found: found(
+            units
+                // the reader gives as many plural forms as any language has
+                .filter(|u| u.form.is_none_or(|f| f < 2))
+                .filter(|u| !omegaq_core::formats::is_header(&u.key))
+                .map(|u| &u.source),
+        ),
+        options,
+        source: contents.source_language,
+        target: contents.target_language,
+    })
 }
 
 #[cfg(test)]
@@ -503,11 +705,26 @@ mod tests {
     const PO: &str = "msgid \"\"\nmsgstr \"Language: es\\n\"\n\nmsgid \"One. Two.\"\nmsgstr \"\"\n\nmsgid \"Copy %s\"\n\
                       msgstr \"Copiar %s\"\n\nmsgid \"%d a\"\nmsgid_plural \"%d b\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n";
 
+    fn plain(path: PathBuf) -> Incoming {
+        Incoming {
+            path,
+            options: Options::default(),
+        }
+    }
+
     fn work(folder: &Folder) -> Work {
         let file = folder.0.join("a.po");
         std::fs::write(&file, PO).unwrap();
         let (en, es) = ("en".parse().unwrap(), "es".parse().unwrap());
-        Work::create(&folder.0.join("p.omegaq"), "P", &en, &[es], "Ana", &[file]).unwrap()
+        Work::create(
+            &folder.0.join("p.omegaq"),
+            "P",
+            &en,
+            &[es],
+            "Ana",
+            &[plain(file)],
+        )
+        .unwrap()
     }
 
     #[test]
@@ -609,7 +826,76 @@ mod tests {
         std::fs::write(&file, "<b/>").unwrap();
         let path = folder.0.join("p.omegaq");
         let (en, es) = ("en".parse().unwrap(), "es".parse().unwrap());
-        assert!(Work::create(&path, "P", &en, &[es], "Ana", &[file]).is_err());
+        assert!(Work::create(&path, "P", &en, &[es], "Ana", &[plain(file)]).is_err());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn what_the_matches_are_told() {
+        let folder = Folder::new("told");
+        let mut w = work(&folder);
+        // all of it was given when the project was opened
+        assert!(w.take_changes().is_none());
+        assert_eq!(w.own_work().unwrap().len(), 1);
+        w.confirm(1, &"Uno.".into()).unwrap();
+        let told = w.take_changes().unwrap();
+        assert!(told.whole.is_none() && told.segments.len() == 1);
+        assert_eq!(told.confirmed[0].target.chars(), "Uno.");
+        assert_eq!(told.confirmed[0].context.after.as_deref(), Some("Two."));
+        w.keep_draft(2, &"D".into()).unwrap();
+        let told = w.take_changes().unwrap();
+        assert!(told.confirmed.is_empty() && told.segments[0].1.is_none());
+        w.undo().unwrap();
+        assert_eq!(w.take_changes().unwrap().whole.as_deref(), Some("a.po"));
+        assert!(w.wanted(0).is_none(), "the header has no matches");
+
+        let document = w.document().unwrap().clone();
+        let free = w.to_fill(&document, Overwrite::Nothing).unwrap();
+        // the draft stays, and so does what the file had
+        assert_eq!(free.len(), 3);
+        let fills: Vec<Fill> = free
+            .iter()
+            .map(|f| Fill {
+                segment: f.segment,
+                text: "x".into(),
+                rate: 100,
+                sure: f.segment == free[0].segment,
+                unclear: false,
+            })
+            .collect();
+        w.fill(&fills, true, true).unwrap();
+        assert_eq!((w.progress().confirmed, w.progress().translated), (1, 4));
+        assert!(w.get(1).unwrap().locked);
+        w.undo().unwrap();
+        assert_eq!(w.progress().translated, 1);
+    }
+
+    #[test]
+    fn tags_are_marked_by_the_persons_rules() {
+        let folder = Folder::new("marks");
+        let file = folder.0.join("n.po");
+        std::fs::write(
+            &file,
+            "msgid \"menu.a\"\nmsgstr \"Open {0}\"\n\nmsgid \"menu.b\"\nmsgstr \"<b>Close</b>\"\n",
+        )
+        .unwrap();
+        let facts = facts(&file).unwrap();
+        assert!(facts.options.po_names);
+        assert_eq!(facts.found.iter().sum::<usize>(), 3);
+        let path = folder.0.join("p.omegaq");
+        let (en, es) = ("en".parse().unwrap(), "es".parse().unwrap());
+        let files = [Incoming {
+            path: file,
+            options: facts.options,
+        }];
+        let mut w = Work::create(&path, "P", &en, &[es], "Ana", &files).unwrap();
+        let documents = w.documents().to_vec();
+        assert!(w.marks(&documents[0]).unwrap().is_empty());
+        w.keep_draft(1, &"Cerrar".into()).unwrap();
+        assert!(w.tags(1).is_fine());
+        let rules = ["braces", "html"].map(|n| Mark::ready(n).unwrap());
+        w.set_marks(&documents, &rules).unwrap();
+        assert_eq!(w.tags(1).missing.len(), 2);
+        assert_eq!(w.found().iter().sum::<usize>(), 3);
     }
 }

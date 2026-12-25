@@ -60,8 +60,12 @@ says otherwise. They are copied here one by one, when the module that needs them
   in its segment. It is always one segment; Java cut it at the "?" of its plural rule. What is typed there stays: a
   `Language` of the target language, and `Plural-Forms` if they were changed, also when they have another number of
   forms (the segments of the plurals follow at once). What was left as in the original is set for the target.
+- **PO files whose ids are names** (Guido, 2026-12-25: both kinds come in): the English in `msgstr` is the source, the
+  `msgid` the segment's name, and the translation takes the place of the English. The file is looked at to tell which
+  kind it is, and one can say otherwise when adding it. What is not translated stays in English. An entry without
+  English shows its name, so that somebody sees it.
 - **Not yet:** choosing what each PO comment is for (context, length limit), as Java's PO fields; it comes with the
-  import options. Java's option for PO files whose `msgid` is a name, not a text.
+  import options.
 
 ## The first working editor (module 2, 2026-12-25)
 
@@ -84,3 +88,36 @@ says otherwise. They are copied here one by one, when the module that needs them
   they fit GPL-3.
 - **Not yet:** recording LQA errors (the role only reads and comments); editing the tags themselves as text (Java's F7);
   the filter bar, find and replace, and closable panes come with their modules.
+
+## Tags by rule (asked for after module 2, 2026-12-25)
+
+- Eleven ready-made rules, most from the Java version, and one regular expression of one's own. When a document is added,
+  the rules that surely find tags are chosen already; square brackets, entities and escapes are only offered.
+- They can be changed at any time for documents that are in the project: characters, translations and confirmations stay.
+  Undo does not go back over it.
+- Such a tag is one piece: `<b>` and `</b>` are not known as a pair yet. Pairs, several rules of one's own, their order and
+  the preview come in module 5.
+
+## TM (module 3, 2026-12-25)
+
+- **A TM is one file** (`.omegatm`, an SQLite database) for one pair of languages, wherever one likes. Several projects can
+  use it at once on one computer. Not over a network folder: that is what the server is for (module 9). This replaces the
+  "own file format" of the roadmap: SQLite needs no repair after a crash, and is as small in memory.
+- **The score is Java's**, which is OmegaT's: words without capitals, endings, small words ("the") and numbers; 100% only
+  for the very same text. So "Open {0} files" and "Open file" are 99%: look at the tags. Endings and small words are known
+  for English and Spanish sources; in other languages every word counts as it is written, and scores differ from Java's.
+- **101%**: the same text with the same name or the same neighbours; **102%**: both.
+- **Matches come from all TMs of the project and from the project itself**, its segment itself left out. Under 60% they
+  are not shown. A click or Ctrl+1 to Ctrl+9 puts one in: always with the segment's own tags, and with its numbers when
+  only numbers differ (so there is no separate "patched" command).
+- **Confirming writes to the TMs** that are set to take it: the first one of a project is, others are only read unless one
+  says so. The same text in the same place gets the new translation; elsewhere it is a new entry. Taking back a
+  confirmation does not take the entry out.
+- **Concordance** (Ctrl+K) looks on both sides, with what is selected in the segment, and guesses the translation.
+- **Pre-translation** is one change: one Ctrl+Z takes all of it back. It confirms only what is asked, and never when another
+  translation is as good or a tag is missing.
+- **Analysis**: memoQ's bands, all documents together, so a text of one document is a repetition in the next. Words inside
+  tags do not count (Java counted them), nor do no-break spaces as characters.
+- **TMX** in and out, any encoding; names and neighbours as memoQ writes them. A damaged file leaves the TM as it was.
+- **Not yet:** a TM editor and settings per TM (module 7); the tag weight and weighted words of the analysis (module 7);
+  automatic insertion of the best match when a segment is opened.

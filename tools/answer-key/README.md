@@ -20,6 +20,7 @@ or the Java version change.
 | `tm/*.entries.jsonl`, `tm/*.matches.jsonl` | two TMs as read; 1,000 texts searched in each, with every match from 50% and its score |
 | `tm/analysis-*.json` | the analysis of the nine English documents against each TM |
 | `tm/words.jsonl`, `tm/concordance.jsonl` | how texts are cut into words; 148 concordance searches |
+| `tm/stems-en.txt`, `tm/stems-es.txt` | every text of both TMs with the words that Lucene compares it by (`stems/StemKey.java`, added for module 3) |
 | `qa/<document>.jsonl` | QA findings on the translations in the documents, with the terms of `terms.tsv` |
 | `qa/cases*.jsonl` | 1,200 pairs, each with a known fault or none, and the findings |
 

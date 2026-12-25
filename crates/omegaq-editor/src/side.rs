@@ -35,6 +35,7 @@ impl Editor {
                 .child(div().text_size(px(11.)).text_color(look.text2).child(name))
                 .child(div().text_color(look.text).child(value))
         };
+        let offers = self.offers(cx);
         let mut about: Vec<AnyElement> = Vec::new();
         let mut comments: Vec<AnyElement> = Vec::new();
         let mut history: Vec<AnyElement> = Vec::new();
@@ -44,7 +45,7 @@ impl Editor {
             let mut add = |name: &str, value: String| {
                 about.push(pair(t(name), value).into_any_element());
             };
-            if s.name == "header" {
+            if s.header {
                 add("side.header", t("side.header.help"));
             } else if !s.name.is_empty() {
                 add("side.name", s.name.clone());
@@ -117,7 +118,7 @@ impl Editor {
             }));
         }
         div()
-            .w(px(290.))
+            .w(px(330.))
             .flex_none()
             .border_l_1()
             .border_color(look.border)
@@ -129,6 +130,8 @@ impl Editor {
                     .overflow_y_scroll()
                     .px_3()
                     .pb_4()
+                    .child(title(t("side.matches")))
+                    .children(offers)
                     .child(title(t("side.segment")))
                     .when(about.is_empty(), |d| {
                         d.child(div().text_color(look.text3).child(t("side.nothing")))
@@ -153,7 +156,7 @@ impl Editor {
 }
 
 /// How long ago, in words short enough for a line.
-fn time(ms: i64) -> String {
+pub fn time(ms: i64) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()

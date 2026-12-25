@@ -264,7 +264,10 @@ fn marked(source: &Text) -> Text {
 
 /// What a translated file says: each unit's key and translation.
 fn said(format: Format, bytes: &[u8]) -> Vec<(String, String, Vec<String>)> {
-    let options = Options { po_header: false };
+    let options = Options {
+        po_header: false,
+        ..Options::default()
+    };
     format
         .read(bytes, &options)
         .unwrap()

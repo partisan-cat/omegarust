@@ -3,6 +3,7 @@
 
 mod args;
 mod commands;
+mod memories;
 
 use std::{process::ExitCode, sync::LazyLock};
 
@@ -35,11 +36,16 @@ mod tests {
     fn every_text_is_used_and_there() {
         let code = concat!(
             include_str!("commands.rs"),
+            include_str!("memories.rs"),
             include_str!("args.rs"),
             include_str!("main.rs")
         );
         for key in TEXTS.keys() {
-            assert!(code.contains(&format!("\"{key}\"")), "not used: {key}");
+            // the heads of the analysis are asked for by the core
+            let head = key.strip_prefix("analyse.").unwrap_or(key);
+            let analysis = include_str!("../../omegaq-core/src/tm/analysis.rs");
+            let used = |text: &str, key: &str| text.contains(&format!("\"{key}\""));
+            assert!(used(code, key) || used(analysis, head), "not used: {key}");
         }
         for part in code
             .split("text(\"")

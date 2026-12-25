@@ -40,6 +40,8 @@ pub struct Settings {
     pub to_unconfirmed: bool,
     pub ribbon: bool,
     pub side: bool,
+    /// Each row shows the rate of its best match.
+    pub match_column: bool,
     /// Keys that are not the usual ones: the command, and its key (empty: none).
     pub keys: BTreeMap<String, String>,
     /// The languages of the last new project: the next one often has the same.
@@ -61,6 +63,7 @@ impl Default for Settings {
             to_unconfirmed: false,
             ribbon: true,
             side: true,
+            match_column: true,
             keys: BTreeMap::new(),
             source: "en".to_owned(),
             targets: String::new(),

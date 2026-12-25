@@ -5,6 +5,7 @@
 //! translated stays as it was, to the last byte.
 
 pub mod encoding;
+pub mod marks;
 pub mod po;
 pub mod xliff;
 pub(crate) mod xml;
@@ -14,7 +15,9 @@ use std::{collections::HashMap, ops::Range, path::Path};
 use serde::{Deserialize, Serialize};
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
-use crate::{Error, Language, Result, Text};
+pub use marks::Mark;
+
+use crate::{Error, Language, Result, Text, segmentation::Pattern};
 
 /// The formats this version reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -32,11 +35,19 @@ pub enum Format {
 pub struct Options {
     /// PO: the header (project, dates, plural forms) is a segment, as in the Java version.
     pub po_header: bool,
+    /// PO: the ids are names ("menu.open") and the translations are the texts to translate.
+    pub po_names: bool,
+    /// What stays as it is in the texts, whatever the format says.
+    pub marks: Vec<Mark>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { po_header: true }
+        Self {
+            po_header: true,
+            po_names: false,
+            marks: Vec::new(),
+        }
     }
 }
 
@@ -92,6 +103,25 @@ pub struct Unit {
     pub whole: bool,
     /// Segments the file already cut; they are not cut again.
     pub parts: Vec<Part>,
+}
+
+impl Unit {
+    fn mark(&mut self, rules: &[Pattern]) {
+        let ends = self
+            .parts
+            .iter()
+            .flat_map(|p| [p.source.start, p.source.end]);
+        let (source, places) = self.source.marked(rules, &ends.collect::<Vec<_>>());
+        self.source = source;
+        for (part, &[from, to]) in self.parts.iter_mut().zip(places.as_chunks().0) {
+            part.source = from..to;
+        }
+        let source = &self.source;
+        let targets = self.parts.iter_mut().filter_map(|p| p.target.as_mut());
+        for target in targets.chain(&mut self.target) {
+            *target = target.marked(rules, &[]).0.marks_like(source);
+        }
+    }
 }
 
 /// What a file holds.
@@ -167,9 +197,26 @@ impl Format {
     /// # Errors
     /// When the file is not what its name says.
     pub fn read(self, bytes: &[u8], options: &Options) -> Result<Contents> {
-        match self {
+        let rules = marks::compile(&options.marks)?;
+        let mut contents = match self {
             Self::Po => po::read(bytes, options),
             Self::Xliff => xliff::read(bytes),
+        }?;
+        if !rules.is_empty() {
+            let units = contents.units.iter_mut();
+            units
+                .filter(|u| !is_header(&u.key))
+                .for_each(|u| u.mark(&rules));
+        }
+        Ok(contents)
+    }
+
+    /// The options that a file seems to want.
+    #[must_use]
+    pub fn suggested(self, bytes: &[u8]) -> Options {
+        Options {
+            po_names: self == Self::Po && po::has_names(bytes),
+            ..Options::default()
         }
     }
 
@@ -226,7 +273,7 @@ fn unique_keys<'a>(keys: impl Iterator<Item = &'a mut String>) {
 }
 
 /// Characters as the program keeps them: one line end, and one way to write "é".
-fn normal(s: &str) -> String {
+pub(crate) fn normal(s: &str) -> String {
     let s = if s.contains('\r') {
         s.replace("\r\n", "\n").replace('\r', "\n")
     } else {

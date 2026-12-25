@@ -11,12 +11,17 @@ use std::{
 
 use omegaq_core::{
     Language, Text,
-    formats::{Format, Options, read_file},
+    formats::{
+        Format, Mark, Options,
+        marks::{READY, found},
+        read_file,
+    },
     project::{Cutting, Document, Origin, Project, Segment},
+    tm::tmx::date,
     workflow::{Order, Role, Step},
 };
 
-use crate::{args::Args, text};
+use crate::{args::Args, memories, text};
 
 /// Why a command stopped, as it is told.
 #[derive(Debug)]
@@ -34,14 +39,14 @@ impl fmt::Display for Failure {
     }
 }
 
-type Done = Result<ExitCode, Failure>;
+pub type Done = Result<ExitCode, Failure>;
 
-fn fail<T>(key: &str, with: &[&dyn fmt::Display]) -> Result<T, Failure> {
+pub fn fail<T>(key: &str, with: &[&dyn fmt::Display]) -> Result<T, Failure> {
     Err(Failure(text(key, with)))
 }
 
 /// A line for the person. When nobody reads any more (`omegaq list | head`), that is no error.
-fn say(line: &str) {
+pub fn say(line: &str) {
     let _ = writeln!(std::io::stdout(), "{line}");
 }
 
@@ -60,8 +65,11 @@ pub fn run(words: impl Iterator<Item = OsString>) -> Done {
         }
         "new" => return new(&mut args),
         "try" => return try_file(&mut args),
-        "import" | "info" | "list" | "confirm" | "join" | "split" | "lock" | "unlock"
-        | "history" | "pseudo" | "export" | "check" => {}
+        "tm-import" => return memories::import(&mut args),
+        "tm-export" => return memories::export(&mut args),
+        "tags" | "tm-use" | "matches" | "concordance" | "analyse" | "pretranslate" | "import"
+        | "info" | "list" | "confirm" | "join" | "split" | "lock" | "unlock" | "history"
+        | "pseudo" | "export" | "check" => {}
         _ => return fail("unknown", &[&command]),
     }
     let person = person(&mut args);
@@ -69,6 +77,12 @@ pub fn run(words: impl Iterator<Item = OsString>) -> Done {
     let mut project = Project::open(&path, &person)?;
     match command.as_str() {
         "import" => import(&mut project, &mut args),
+        "tags" => tags(&mut project, &mut args),
+        "tm-use" => memories::attach(&mut project, &path, &mut args),
+        "matches" => memories::matches(&project, &path, &mut args),
+        "concordance" => memories::concordance(&project, &path, &mut args),
+        "analyse" => memories::analyse(&project, &path, &mut args),
+        "pretranslate" => memories::pretranslate(&mut project, &path, &mut args),
         "info" => info(&project, &args),
         "list" => list(&project, &mut args),
         "pseudo" => pseudo(&mut project, &mut args),
@@ -79,7 +93,7 @@ pub fn run(words: impl Iterator<Item = OsString>) -> Done {
             say(&text("check.done", &[]));
             Ok(ExitCode::SUCCESS)
         }
-        _ => on_segment(&mut project, &command, &mut args),
+        _ => on_segment(&mut project, &path, &command, &mut args),
     }
 }
 
@@ -103,7 +117,7 @@ fn joined<'a>(languages: impl Iterator<Item = &'a Language>) -> String {
 }
 
 /// The languages of `--to`, or all.
-fn chosen(project: &Project, args: &mut Args) -> Result<Vec<Language>, Failure> {
+pub fn chosen(project: &Project, args: &mut Args) -> Result<Vec<Language>, Failure> {
     match args.value("to") {
         Some(codes) => languages(&codes),
         None => Ok(project.targets().cloned().collect()),
@@ -111,7 +125,7 @@ fn chosen(project: &Project, args: &mut Args) -> Result<Vec<Language>, Failure> 
 }
 
 /// The language of `--to`, or the only one.
-fn one_language(project: &Project, args: &mut Args) -> Result<Language, Failure> {
+pub fn one_language(project: &Project, args: &mut Args) -> Result<Language, Failure> {
     let mut all = chosen(project, args)?;
     match (all.len(), all.pop()) {
         (1, Some(l)) => Ok(l),
@@ -120,7 +134,7 @@ fn one_language(project: &Project, args: &mut Args) -> Result<Language, Failure>
 }
 
 /// The document named next, or all.
-fn documents(project: &Project, args: &mut Args) -> Result<Vec<Document>, Failure> {
+pub fn documents(project: &Project, args: &mut Args) -> Result<Vec<Document>, Failure> {
     let all = project.documents()?;
     let Some(name) = args.next() else {
         return Ok(all);
@@ -149,7 +163,7 @@ fn new(args: &mut Args) -> Done {
     Ok(ExitCode::SUCCESS)
 }
 
-fn stem(path: &Path) -> String {
+pub fn stem(path: &Path) -> String {
     path.file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default()
@@ -173,21 +187,87 @@ fn import(project: &mut Project, args: &mut Args) -> Done {
     } else {
         Cutting::Sentences
     };
-    let options = Options {
-        po_header: !args.flag("no-header"),
-    };
+    let marks = marks(args)?.unwrap_or_default();
+    let header = !args.flag("no-header");
+    let names = (args.flag("names"), args.flag("no-names"));
     args.end()?;
     let mut code = ExitCode::SUCCESS;
     let mut file = Some(args.path("FILE")?);
     while let Some(path) = file {
         // one that cannot be read does not stop the others
-        if let Err(e) = import_one(project, &path, &options, &cutting) {
+        let done = read_file(&path).map_err(Failure::from).and_then(|bytes| {
+            let format = Format::of(&path, &bytes);
+            let seems = format.is_some_and(|f| f.suggested(&bytes).po_names);
+            let options = Options {
+                po_header: header,
+                po_names: match names {
+                    (true, _) => true,
+                    (_, true) => false,
+                    _ => seems,
+                },
+                marks: marks.clone(),
+            };
+            import_one(project, &path, &options, &cutting)
+        });
+        if let Err(e) = done {
             eprintln!("{}", text("error", &[&e]));
             code = ExitCode::FAILURE;
         }
         file = args.next().map(PathBuf::from);
     }
     Ok(code)
+}
+
+/// The rules of `--tags` and `--tag`; `None` if neither is there.
+fn marks(args: &mut Args) -> Result<Option<Vec<Mark>>, Failure> {
+    let (ready, own) = (args.value("tags"), args.value("tag"));
+    if ready.is_none() && own.is_none() {
+        return Ok(None);
+    }
+    let mut out = Vec::new();
+    // in the order that suits them, however they are written
+    let wanted: Vec<&str> = ready.as_deref().unwrap_or("none").split(',').collect();
+    for name in wanted.iter().filter(|n| !matches!(**n, "all" | "none")) {
+        Mark::ready(name)?;
+    }
+    for r in READY {
+        if wanted.contains(&r.name) || wanted.contains(&"all") {
+            out.push(Mark::ready(r.name)?);
+        }
+    }
+    if let Some(own) = own {
+        out.push(Mark::own(&own)?);
+    }
+    Ok(Some(out))
+}
+
+fn tags(project: &mut Project, args: &mut Args) -> Done {
+    let marks = marks(args)?;
+    args.end()?;
+    for document in documents(project, args)? {
+        if let Some(marks) = &marks {
+            project.set_marks(document.id, marks)?;
+        }
+        let Some(language) = project.targets().next().cloned() else {
+            continue;
+        };
+        let segments = project.segments(document.id, &language)?;
+        let texts = || segments.iter().filter(|s| !s.header).map(|s| &s.source);
+        let count = texts().map(|t| t.tags().len()).sum::<usize>();
+        say(&text("tags.done", &[&document.name, &count]));
+        let used = project.options(document.id)?.marks;
+        for (rule, found) in READY.iter().zip(found(texts())) {
+            if found > 0 {
+                let on = used.iter().any(|m| m.name == rule.name);
+                let on = if on { "*" } else { " " };
+                say(&format!(
+                    "  {on} {:<15} {found:>6}   {}",
+                    rule.name, rule.example
+                ));
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn import_one(
@@ -212,6 +292,9 @@ fn import_one(
                 &[language, &translated, &drafts],
             ));
         }
+    }
+    if options.po_names {
+        say(&text("import.names", &[]));
     }
     if let Some(other) = &added.other_source {
         say(&text("import.language", &[&name, other, project.source()]));
@@ -251,7 +334,7 @@ fn info(project: &Project, args: &Args) -> Done {
 }
 
 /// A text on one line.
-fn line(t: &Text) -> String {
+pub fn line(t: &Text) -> String {
     t.spelled().replace('\n', "⏎").replace('\t', "⇥")
 }
 
@@ -287,7 +370,7 @@ fn list(project: &Project, args: &mut Args) -> Done {
     Ok(ExitCode::SUCCESS)
 }
 
-fn role(args: &mut Args) -> Result<Role, Failure> {
+pub fn role(args: &mut Args) -> Result<Role, Failure> {
     Ok(match args.value("as").as_deref() {
         None | Some("t") => Role::Works(Step::Translator),
         Some("r1") => Role::Works(Step::Reviewer1),
@@ -297,7 +380,7 @@ fn role(args: &mut Args) -> Result<Role, Failure> {
     })
 }
 
-fn on_segment(project: &mut Project, command: &str, args: &mut Args) -> Done {
+fn on_segment(project: &mut Project, path: &Path, command: &str, args: &mut Args) -> Done {
     let language = one_language(project, args)?;
     let role = role(args)?;
     args.end()?;
@@ -311,6 +394,7 @@ fn on_segment(project: &mut Project, command: &str, args: &mut Args) -> Done {
             let source = project.segment(id, &language)?.source;
             let given = given.map(|t| Text::from_spelled(&t, &source));
             project.confirm(id, &language, role, Order::SameTime, given.as_ref())?;
+            memories::confirmed(project, path, &language, id)?;
             say(&text("done", &[]));
         }
         "join" => {
@@ -348,22 +432,13 @@ fn on_segment(project: &mut Project, command: &str, args: &mut Args) -> Done {
 }
 
 /// Milliseconds since 1970 as "2026-12-24 18:05" (UTC).
-fn time(ms: i64) -> String {
-    let minutes = ms.div_euclid(60_000);
-    let (days, minute) = (minutes.div_euclid(1440), minutes.rem_euclid(1440));
-    // Howard Hinnant's way from days to dates: years start in March, in cycles of 400 years
-    let z = days + 719_468;
-    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
+#[must_use]
+pub fn time(ms: i64) -> String {
+    let (year, month, day, seconds) = date(ms);
     format!(
         "{year:04}-{month:02}-{day:02} {:02}:{:02}",
-        minute / 60,
-        minute % 60
+        seconds / 3600,
+        seconds / 60 % 60
     )
 }
 
@@ -412,7 +487,7 @@ fn pseudo(project: &mut Project, args: &mut Args) -> Done {
 }
 
 /// Writes a file whole or not at all: under another name first.
-fn write(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
+pub fn write(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
     let said = |e: std::io::Error| Failure(format!("{}: {e}", path.display()));
     let mut other = path.as_os_str().to_owned();
     other.push(".new");

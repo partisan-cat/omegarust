@@ -8,7 +8,7 @@ use rusqlite::{OptionalExtension as _, Row, params};
 use super::{DocumentId, Origin, Project, SegmentId, Severity, from_place, text_from};
 use crate::{
     Error, Language, Result, Text,
-    formats::Note,
+    formats::{Note, is_header},
     workflow::{Confirmations, Step},
 };
 
@@ -42,6 +42,8 @@ pub struct Segment {
     pub name: String,
     pub context: String,
     pub form: Option<u8>,
+    /// It is the file's header, which is no text like the others.
+    pub header: bool,
     pub notes: Rc<[Note]>,
     pub max_length: Option<u32>,
     /// The source that the file's translation was made for, if it has changed.
@@ -125,7 +127,7 @@ impl Project {
             "SELECT s.id, u.id, s.first, s.last, t.text, t.tags, t.draft, t.draft_tags, t.origin, \
              p1.name, t.at1, p2.name, t.at2, p3.name, t.at3, coalesce(t.locked, 0), coalesce(t.version, 0), \
              u.name, u.context, u.form, u.max_length, u.previous, u.source, u.tags, u.notes, \
-             NOT EXISTS (SELECT 1 FROM segments s2 WHERE s2.unit = u.id AND s2.first < s.first) \
+             NOT EXISTS (SELECT 1 FROM segments s2 WHERE s2.unit = u.id AND s2.first < s.first), u.key \
              FROM units u JOIN segments s ON s.unit = u.id \
              JOIN document_languages d ON d.document = u.document AND d.language = ?1 \
              LEFT JOIN translations t ON t.segment = s.id AND t.language = ?1 \
@@ -273,6 +275,7 @@ fn segment(r: &Row<'_>, units: &mut Units) -> Result<Segment> {
         name: r.get(17)?,
         context: r.get(18)?,
         form: r.get(19)?,
+        header: is_header(r.get_ref(26)?.as_str().unwrap_or_default()),
         notes: Rc::clone(notes),
         max_length: r.get(20)?,
         previous: r.get(21)?,

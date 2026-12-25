@@ -38,12 +38,23 @@ pub enum Command {
     ExportTo,
     CloseProject,
     Settings,
+    Concordance,
+    Memories,
+    Pretranslate,
+    Analyse,
+    MarkTags,
+    MatchColumn,
 }
 
 /// The action that every key and menu item sends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Action)]
 #[action(namespace = omegaq, no_json)]
 pub struct Do(pub Command);
+
+/// Puts the match with this number (from 0) in the open segment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Action)]
+#[action(namespace = omegaq, no_json)]
+pub struct InsertMatch(pub usize);
 
 struct About {
     command: Command,
@@ -67,7 +78,7 @@ const fn about(
     }
 }
 
-const ALL: [About; 26] = [
+const ALL: [About; 32] = [
     about(Command::Confirm, "confirm", "ctrl-enter", "circle-check"),
     about(
         Command::TakeBack,
@@ -119,6 +130,17 @@ const ALL: [About; 26] = [
     about(Command::ExportTo, "export_to", "ctrl-shift-s", "save"),
     about(Command::CloseProject, "close_project", "", "folder-x"),
     about(Command::Settings, "settings", "ctrl-,", "settings"),
+    about(Command::Concordance, "concordance", "ctrl-k", "text-search"),
+    about(Command::Memories, "memories", "", "database"),
+    about(
+        Command::Pretranslate,
+        "pretranslate",
+        "ctrl-r",
+        "wand-sparkles",
+    ),
+    about(Command::Analyse, "analyse", "", "chart-column"),
+    about(Command::MarkTags, "mark_tags", "", "tags"),
+    about(Command::MatchColumn, "match_column", "", "percent"),
 ];
 
 impl Command {
@@ -210,7 +232,9 @@ pub fn allowed(key: &Keystroke) -> bool {
     let taken = key.modifiers.control
         && !key.modifiers.shift
         && !key.modifiers.alt
-        && matches!(key.key.as_str(), "c" | "v" | "x" | "z" | "y" | "a");
+        // the last ones insert the matches
+        && (matches!(key.key.as_str(), "c" | "v" | "x" | "z" | "y" | "a")
+            || (key.key.len() == 1 && key.key.contains(|c: char| c.is_ascii_digit() && c != '0')));
     (function || with) && !taken
 }
 
@@ -257,6 +281,12 @@ pub fn bind(settings: &Settings, cx: &mut App) {
             for context in ["Editor", "Grid > Input"] {
                 keys.push(KeyBinding::new(key, Do(command), Some(context)));
             }
+        }
+    }
+    for n in 1..=9 {
+        let key: &'static str = format!("ctrl-{n}").leak();
+        for context in ["Editor", "Grid > Input"] {
+            keys.push(KeyBinding::new(key, InsertMatch(n - 1), Some(context)));
         }
     }
     // Tab belongs to the grid: in other places it goes from one control to the next
@@ -309,5 +339,6 @@ mod tests {
         let key = |k: &'static str| Keystroke::parse(k).unwrap();
         assert!(allowed(&key("ctrl-k")) && allowed(&key("f2")) && allowed(&key("alt-x")));
         assert!(!allowed(&key("k")) && !allowed(&key("shift-k")) && !allowed(&key("ctrl-c")));
+        assert!(!allowed(&key("ctrl-1")) && allowed(&key("ctrl-0")));
     }
 }

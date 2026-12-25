@@ -7,6 +7,8 @@ use std::{fmt::Write as _, ops::Range};
 use serde::{Deserialize, Serialize};
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
+use crate::segmentation::Pattern;
+
 /// Where a tag is in a [`Text`].
 pub const PLACE: char = '\u{FFFC}';
 const PLACE_LEN: usize = PLACE.len_utf8();
@@ -24,8 +26,18 @@ pub enum TagKind {
     Begin,
     /// Ends something that started in another segment, or nowhere.
     End,
-    /// Characters of the text that must stay as they are: `%s`, `{0}`.
+    /// Characters of the text that must stay as they are: `%s`, an escape.
     Literal,
+    /// The same, because a rule of the person says so and not the file's format: `{0}`, `[b]`.
+    Marked,
+}
+
+impl TagKind {
+    /// Whether the tag is a piece of the text, which its characters tell from others and not its number.
+    #[must_use]
+    pub fn is_text(self) -> bool {
+        matches!(self, Self::Literal | Self::Marked)
+    }
 }
 
 /// A tag.
@@ -201,7 +213,7 @@ impl Text {
                 let mut same = names.iter().filter(|(n, _)| n == name).map(|(_, t)| *t);
                 let first = same.clone().next();
                 let free = same.find(|t| !out.tags.iter().any(|o| o.number == t.number));
-                let Some(tag) = free.filter(|t| t.kind == TagKind::Literal).or(first) else {
+                let Some(tag) = free.filter(|t| t.kind.is_text()).or(first) else {
                     break;
                 };
                 out.push_str(&std::mem::take(&mut plain));
@@ -219,6 +231,10 @@ impl Text {
     /// Marks the parts of the text that `find` gives as [`TagKind::Literal`] tags.
     #[must_use]
     pub fn with_literals(&self, find: impl Fn(&str) -> Vec<Range<usize>>) -> Self {
+        self.with_tags(TagKind::Literal, find)
+    }
+
+    fn with_tags(&self, kind: TagKind, find: impl Fn(&str) -> Vec<Range<usize>>) -> Self {
         let mut out = Self::default();
         for piece in self.pieces() {
             match piece {
@@ -230,7 +246,7 @@ impl Text {
                             continue;
                         }
                         out.push_str(&s[at..r.start]);
-                        out.push_tag(TagKind::Literal, &s[r.clone()]);
+                        out.push_tag(kind, &s[r.clone()]);
                         at = r.end;
                     }
                     out.push_str(&s[at..]);
@@ -242,6 +258,68 @@ impl Text {
 }
 
 impl Text {
+    /// Marks what each of `rules` finds as [`TagKind::Marked`] tags, instead of what was marked before. An earlier rule
+    /// goes before a later one. Nothing is marked across one of the `cuts` (places in [`Self::chars`], in order);
+    /// where they are in the new text is given back.
+    #[must_use]
+    pub fn marked(&self, rules: &[Pattern], cuts: &[usize]) -> (Self, Vec<usize>) {
+        let mut out = Self::default();
+        let mut places = Vec::with_capacity(cuts.len());
+        let mut at = 0;
+        for &cut in cuts.iter().chain([&self.chars.len()]) {
+            let mut piece = self.slice(at..cut.max(at)).unmarked();
+            for rule in rules {
+                piece = piece.with_tags(TagKind::Marked, |s| {
+                    let all = rule.find_all(s).into_iter();
+                    all.map(|(from, to)| from..to).collect()
+                });
+            }
+            out.push_text(&piece);
+            places.push(out.chars.len());
+            at = cut.max(at);
+        }
+        places.pop();
+        let source = out.clone();
+        (out.marks_like(&source), places)
+    }
+
+    /// The text without the marks of rules: their characters are characters again.
+    #[must_use]
+    pub fn unmarked(&self) -> Self {
+        let mut out = Self::default();
+        for piece in self.pieces() {
+            match piece {
+                Piece::Tag(t) if t.kind == TagKind::Marked => out.push_str(&t.code),
+                Piece::Tag(t) => out.push_numbered(t.kind, &t.code, t.number),
+                Piece::Chars(s) => out.push_str(s),
+            }
+        }
+        out
+    }
+
+    /// Gives the marks the numbers that the same ones have in `source`; if that is this text, new ones after those of
+    /// the other tags.
+    #[must_use]
+    pub fn marks_like(mut self, source: &Self) -> Self {
+        let new = self == *source;
+        let others = |t: &&Tag| t.kind != TagKind::Marked;
+        let mine = self.tags.iter().filter(others).map(|t| t.number);
+        let theirs = source.tags.iter().filter(|t| others(t) || !new);
+        let mut next = mine.chain(theirs.map(|t| t.number)).max().unwrap_or(0);
+        let mut taken: Vec<u32> = Vec::new();
+        for tag in self.tags.iter_mut().filter(|t| t.kind == TagKind::Marked) {
+            let found = source.tags.iter().find(|t| {
+                !new && t.kind == tag.kind && t.code == tag.code && !taken.contains(&t.number)
+            });
+            tag.number = found.map(|t| t.number).unwrap_or_else(|| {
+                next += 1;
+                next
+            });
+            taken.push(tag.number);
+        }
+        self
+    }
+
     /// The same text with "e" and an accent as one "é" (Unicode's NFC).
     #[must_use]
     pub fn composed(mut self) -> Self {
@@ -336,9 +414,7 @@ impl Text {
     pub fn check_tags(&self, source: &Self) -> TagCheck {
         let same = |a: &Tag, b: &Tag| {
             // "%s" is any "%s"
-            a.kind == b.kind
-                && a.code == b.code
-                && (a.kind == TagKind::Literal || a.number == b.number)
+            a.kind == b.kind && a.code == b.code && (a.kind.is_text() || a.number == b.number)
         };
         let mut missing: Vec<Tag> = source.tags.clone();
         let mut out = TagCheck::default();
@@ -422,7 +498,7 @@ impl Tag {
             TagKind::Alone => write!(out, "<x{n}/>"),
             TagKind::Begin => write!(out, "<b{n}/>"),
             TagKind::End => write!(out, "<e{n}/>"),
-            TagKind::Literal => write!(out, "{}", self.code),
+            TagKind::Literal | TagKind::Marked => write!(out, "{}", self.code),
         };
     }
 }
@@ -528,6 +604,33 @@ mod tests {
         // a source with half a pair (it was cut there) wants the same half
         let half = source.slice(0..source.chars().find("Start").unwrap());
         assert!(half.check_tags(&half).is_fine());
+    }
+
+    #[test]
+    fn marks_come_and_go() {
+        let rules = [r"\{\{\w+\}\}", r"\{\w+\}"].map(|p| Pattern::new(p).unwrap());
+        let mut t = Text::from("{a} ");
+        t.push_tag(TagKind::Alone, "<br/>");
+        t.push_str("{{b}}. {a. {c}");
+        let cut = t.chars().find(". ").unwrap() + 2;
+        let (m, places) = t.marked(&rules, &[cut]);
+        let codes: Vec<_> = m
+            .tags()
+            .iter()
+            .map(|t| (t.code.as_str(), t.number))
+            .collect();
+        assert_eq!(codes, [("{a}", 2), ("<br/>", 1), ("{{b}}", 3), ("{c}", 4)]);
+        assert!(m.chars()[places[0]..].starts_with("{a. "));
+        assert_eq!(m.spelled(), t.spelled());
+        assert_eq!(m.unmarked(), t);
+        assert_eq!(m.marked(&rules, &places), (m.clone(), places));
+        let (es, _) = Text::from("{c} {a} {a}").marked(&rules, &[]);
+        let es = es.marks_like(&m);
+        let numbers: Vec<_> = es.tags().iter().map(|t| t.number).collect();
+        assert_eq!(numbers, [4, 2, 5]);
+        assert_eq!(es.check_tags(&m).wrong, [(2, TagProblem::TooMany)]);
+        // a mark across a cut would tie two segments together
+        assert_eq!(Text::from("{ab}").marked(&rules, &[2]).0.tags().len(), 0);
     }
 
     #[test]

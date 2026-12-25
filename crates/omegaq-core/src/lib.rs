@@ -7,6 +7,7 @@ pub mod message;
 pub mod project;
 pub mod segmentation;
 pub mod text;
+pub mod tm;
 pub mod workflow;
 
 pub use language::Language;

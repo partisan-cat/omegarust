@@ -8,20 +8,24 @@ use std::{
 };
 
 use gpui_kit::{
-    component::input::{InputEvent, InputState, TextareaState, Undo},
+    component::input::{Escape, InputEvent, InputState, TextareaState, Undo},
     prelude::FluentBuilder as _,
     *,
 };
 use omegaq_core::{
     Error, Language, Text,
     project::{Comment, Event as Past, SegmentId},
+    tm::analysis::Bands,
     workflow::{Role, Step},
 };
 
 use crate::{
-    commands::{self, Command, Do},
+    commands::{self, Command, Do, InsertMatch},
+    concordance::Finder,
     look::Look,
+    matches::Matches,
     pace::Pace,
+    pages::{Busy, Coming, Filler, Marking},
     settings::{Arrows, Settings, TabKey},
     start::NewProject,
     tags,
@@ -47,6 +51,14 @@ pub enum Page {
     Start,
     Grid,
     Settings,
+    /// Documents to add.
+    Add,
+    /// Tags to mark.
+    Marks,
+    Memories,
+    /// Pre-translation.
+    Fill,
+    Analysis,
 }
 
 /// What the program says at the bottom of the window for some seconds.
@@ -78,6 +90,7 @@ pub struct Open {
     pub comments: Vec<Comment>,
     pub history: Vec<Past>,
     pub from_file: Option<Text>,
+    pub matches: Matches,
     /// The text boxes of the rows in sight that are not open: when they were last drawn, and the box.
     pub closed: HashMap<(SegmentId, Side), (u64, Entity<TextareaState>)>,
 }
@@ -94,6 +107,14 @@ pub struct Editor {
     pub comment: Entity<InputState>,
     pub go_to: Option<Entity<InputState>>,
     pub new_project: Option<NewProject>,
+    /// Documents on their way into a project.
+    pub coming: Option<Coming>,
+    /// The tags of documents that are there already.
+    pub marking: Option<Marking>,
+    pub filler: Filler,
+    pub busy: Option<Busy>,
+    pub analysis: Option<Vec<(String, Bands)>>,
+    pub finder: Option<Finder>,
     pub note: Option<Note>,
     /// The ribbon's tab.
     pub tab: usize,
@@ -181,6 +202,7 @@ impl Editor {
                 // the project is closed here, not left to the end of the program
                 this.update(cx, |this, cx| {
                     this.save_typed(cx);
+                    this.finish_matches(cx);
                     this.open = None;
                 })
                 .ok();
@@ -198,6 +220,12 @@ impl Editor {
             comment,
             go_to: None,
             new_project: None,
+            coming: None,
+            marking: None,
+            filler: Filler::default(),
+            busy: None,
+            analysis: None,
+            finder: None,
             note: None,
             tab: 0,
             choosing_key: None,
@@ -224,6 +252,17 @@ impl Editor {
             bad: false,
             file: None,
             until: Instant::now() + Duration::from_secs(5),
+        });
+        cx.notify();
+    }
+
+    /// Says that a file was written, with a button to show it.
+    pub fn say_with_file(&mut self, text: String, file: &Path, cx: &mut Context<Self>) {
+        self.note = Some(Note {
+            text: text.into(),
+            bad: false,
+            file: Some(file.to_owned()),
+            until: Instant::now() + Duration::from_secs(20),
         });
         cx.notify();
     }
@@ -258,6 +297,10 @@ impl Editor {
         {
             self.save_typed(cx);
             cx.notify();
+        }
+        // what was done to the open segment reaches the matches of the others, also when nobody leaves it
+        if self.page == Page::Grid && self.open.as_ref().is_some_and(|o| o.work.has_changes()) {
+            self.look_up(cx);
         }
         if let Some(o) = &mut self.open
             && o.settled_at.elapsed() > SETTLE
@@ -304,9 +347,11 @@ impl Editor {
             comments: Vec::new(),
             history: Vec::new(),
             from_file: None,
+            matches: Matches::default(),
             closed: HashMap::new(),
         });
         self.new_project = None;
+        self.coming = None;
         self.page = Page::Grid;
         let first = self
             .open
@@ -318,6 +363,7 @@ impl Editor {
             })
             .unwrap_or_default();
         self.jump(first, window, cx);
+        self.load_matches(cx);
     }
 
     pub fn open_project(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
@@ -330,7 +376,11 @@ impl Editor {
 
     pub fn close_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save_typed(cx);
+        self.finish_matches(cx);
         self.open = None;
+        self.finder = None;
+        self.busy = None;
+        self.analysis = None;
         self.go_to = None;
         self.page = Page::Start;
         self.focus.focus(window, cx);
@@ -343,22 +393,15 @@ impl Editor {
         let is_project = |p: &&PathBuf| p.extension().is_some_and(|e| e == "omegaq");
         if let Some(project) = files.iter().find(is_project) {
             self.open_project(&project.clone(), window, cx);
-        } else if self.open.is_some() && self.page == Page::Grid {
-            self.add_documents(&files, window, cx);
+        } else if self.open.is_some() && self.page == Page::Memories {
+            self.take_tms(files, window, cx);
+        } else if self.open.is_some() && matches!(self.page, Page::Grid | Page::Add) {
+            self.begin_adding(files, window, cx);
+        } else if self.new_project.is_some() {
+            self.new_files(files, window, cx);
         } else {
             self.page = Page::Start;
             self.begin_new_project(files, window, cx);
-        }
-    }
-
-    fn add_documents(&mut self, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
-        self.save_typed(cx);
-        let Some(o) = &mut self.open else {
-            return;
-        };
-        let done = o.work.add_documents(files);
-        if self.tell(done, cx).is_some() {
-            self.rows_changed(Some(0), window, cx);
         }
     }
 
@@ -555,6 +598,7 @@ impl Editor {
             s.place_caret(at.min(len), after, cx);
             s.focus(window, cx);
         });
+        self.look_up(cx);
         cx.notify();
     }
 
@@ -952,10 +996,23 @@ impl Editor {
             Command::AddDocuments => self.ask_files(
                 t("start.files.add"),
                 true,
-                |this, files, window, cx| this.add_documents(&files, window, cx),
+                |this, files, window, cx| this.begin_adding(files, window, cx),
                 window,
                 cx,
             ),
+            Command::Concordance => self.open_finder(window, cx),
+            Command::Memories => self.enter_page(Page::Memories, window, cx),
+            Command::Pretranslate => self.enter_page(Page::Fill, window, cx),
+            Command::Analyse => self.enter_page(Page::Analysis, window, cx),
+            Command::MarkTags => self.enter_page(Page::Marks, window, cx),
+            Command::MatchColumn => {
+                self.settings.match_column = !self.settings.match_column;
+                self.save_settings(cx);
+                if let Some(o) = &self.open {
+                    o.list.remeasure();
+                }
+                self.rate_rows(cx);
+            }
             Command::Export => {
                 if let Some(to) = self.open.as_ref().and_then(|o| o.work.export_path()) {
                     self.export(&to, cx);
@@ -1092,9 +1149,26 @@ impl Editor {
         let Some(o) = &mut self.open else {
             return;
         };
+        let other = *o.work.language() != language;
+        if other {
+            self.finish_matches(cx);
+        } else {
+            self.look_up(cx);
+        }
+        let Some(o) = &mut self.open else {
+            return;
+        };
         let done = o.work.show(document, language);
         if self.tell(done, cx).is_some() {
+            if let Some(o) = &mut self.open {
+                o.matches.other_rows();
+            }
             self.rows_changed(Some(0), window, cx);
+            if other {
+                self.load_matches(cx);
+            } else {
+                self.rate_rows(cx);
+            }
         }
     }
 
@@ -1254,6 +1328,11 @@ impl Render for Editor {
             Page::Start => self.start_page(window, cx).into_any_element(),
             Page::Grid => self.grid_page(window, cx).into_any_element(),
             Page::Settings => self.settings_page(cx).into_any_element(),
+            Page::Add => self.add_page(cx),
+            Page::Marks => self.marks_page(cx),
+            Page::Memories => self.memories_page(cx),
+            Page::Fill => self.fill_page(cx),
+            Page::Analysis => self.analysis_page(cx),
         };
         div()
             .id("editor")
@@ -1261,6 +1340,16 @@ impl Render for Editor {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, action: &Do, window, cx| this.run(action.0, window, cx)))
             .on_action(cx.listener(|this, _: &Undo, window, cx| this.undo(window, cx)))
+            .on_action(cx.listener(|this, action: &InsertMatch, window, cx| {
+                this.insert_match(action.0, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                if this.finder.is_some() {
+                    this.close_finder(window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &SwitchSide, window, cx| {
                 this.switch_side(false, window, cx);
             }))
@@ -1278,6 +1367,7 @@ impl Render for Editor {
             .text_color(look.text)
             .text_size(px(12.))
             .child(page)
+            .children(self.finder_box(cx))
             .children(self.note(cx))
             // painted last: here the picture is complete
             .child(

@@ -1,0 +1,1298 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Pages over the whole window that belong to a project: documents to add, tags to mark, TMs, pre-translation and
+//! analysis.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use gpui_kit::{
+    component::{
+        Disableable as _, Sizable as _,
+        button::{Button, ButtonVariants as _},
+        checkbox::Checkbox,
+        input::{Input, InputState},
+        radio::{Radio, RadioGroup},
+        switch::Switch,
+    },
+    prelude::FluentBuilder as _,
+    *,
+};
+use omegaq_core::{
+    Error,
+    formats::{Mark, marks::READY},
+    project::{Document, Overwrite},
+    tm::{
+        Fill, Filling, Memory, Wanted,
+        analysis::{Analysis, Band, Bands, csv},
+        tmx,
+    },
+};
+
+use crate::{
+    editor::{Editor, Page},
+    matches::{Stop, apply, lock},
+    texts::{language, t, tw},
+    work::{Facts, Incoming, facts},
+};
+
+/// The rules by which tags are marked, being chosen.
+pub struct Marking {
+    on: [bool; READY.len()],
+    /// How often each finds something.
+    found: [usize; READY.len()],
+    own: Entity<InputState>,
+}
+
+impl Marking {
+    pub fn new(window: &mut Window, cx: &mut Context<Editor>) -> Self {
+        Self {
+            on: [false; READY.len()],
+            found: [0; READY.len()],
+            own: cx.new(|cx| InputState::new(window, cx).placeholder(t("marks.own.example"))),
+        }
+    }
+
+    fn rules(&self, cx: &App) -> Result<Vec<Mark>, Error> {
+        let ready = READY.iter().zip(self.on).filter(|(_, on)| *on);
+        let mut out: Vec<Mark> = ready
+            .map(|(r, _)| Mark::ready(r.name))
+            .collect::<Result<_, _>>()?;
+        let own = self.own.read(cx).value();
+        if !own.trim().is_empty() {
+            out.push(Mark::own(own.trim())?);
+        }
+        Ok(out)
+    }
+
+    /// Rules that a document has already.
+    fn set(&mut self, rules: &[Mark], window: &mut Window, cx: &mut Context<Editor>) {
+        for (on, r) in self.on.iter_mut().zip(&READY) {
+            *on = rules.iter().any(|m| m.name == r.name);
+        }
+        let own = rules.iter().find(|m| m.name.is_empty());
+        let own = own.map(|m| m.pattern.clone()).unwrap_or_default();
+        self.own.update(cx, |s, cx| s.set_value(own, window, cx));
+    }
+}
+
+/// Files on their way into a project, and the tags to mark in them.
+pub struct Coming {
+    pub files: Vec<(PathBuf, Option<Facts>)>,
+    pub marking: Marking,
+}
+
+impl Coming {
+    pub fn new(window: &mut Window, cx: &mut Context<Editor>) -> Self {
+        Self {
+            files: Vec::new(),
+            marking: Marking::new(window, cx),
+        }
+    }
+
+    /// Adds a file, and the rules that surely find tags in it. What it says about itself; `None` if it is there.
+    pub fn add(&mut self, file: PathBuf) -> Option<&Facts> {
+        if self.files.iter().any(|(f, _)| *f == file) {
+            return None;
+        }
+        let known = facts(&file);
+        if let Some(f) = &known {
+            let m = &mut self.marking;
+            for (i, r) in READY.iter().enumerate() {
+                m.found[i] += f.found[i];
+                m.on[i] |= r.sure && f.found[i] > 0;
+            }
+        }
+        self.files.push((file, known));
+        self.files.last()?.1.as_ref()
+    }
+
+    pub fn ready(&self, cx: &App) -> Result<Vec<Incoming>, Error> {
+        let marks = self.marking.rules(cx)?;
+        let files = self.files.iter().map(|(path, facts)| {
+            let mut options = facts
+                .as_ref()
+                .map(|f| f.options.clone())
+                .unwrap_or_default();
+            options.marks.clone_from(&marks);
+            Incoming {
+                path: path.clone(),
+                options,
+            }
+        });
+        Ok(files.collect())
+    }
+}
+
+/// How pre-translation is to be done.
+pub struct Filler {
+    lowest: u8,
+    overwrite: Overwrite,
+    /// 0: none.
+    confirm_from: u8,
+    lock: bool,
+    all: bool,
+}
+
+impl Default for Filler {
+    fn default() -> Self {
+        Self {
+            lowest: 100,
+            overwrite: Overwrite::Nothing,
+            confirm_from: 0,
+            lock: false,
+            all: false,
+        }
+    }
+}
+
+/// Something that takes long: how far it is.
+pub struct Busy {
+    done: Arc<AtomicUsize>,
+    all: usize,
+    stop: Stop,
+}
+
+/// The lowest rates to choose from.
+const RATES: [u8; 7] = [102, 101, 100, 95, 85, 75, 60];
+
+impl Editor {
+    /// A page with a title, and "Done" to go back to the segments.
+    fn framed_page(
+        &self,
+        title: String,
+        help: String,
+        children: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let look = self.look;
+        div()
+            .size_full()
+            .flex()
+            .justify_center()
+            .bg(look.editor)
+            .child(
+                div()
+                    .id("page")
+                    .overflow_y_scroll()
+                    .w(px(820.))
+                    .px_2()
+                    .pt_4()
+                    .pb(px(60.))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_size(px(20.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
+                            )
+                            .child(Button::new("back").small().label(t("page.back")).on_click(
+                                cx.listener(|this, _, window, cx| this.leave_page(window, cx)),
+                            )),
+                    )
+                    .child(div().pb_2().text_color(look.text2).child(help))
+                    .children(children),
+            )
+    }
+
+    pub fn leave_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.busy = None;
+        self.coming = None;
+        self.marking = None;
+        self.page = if self.open.is_some() {
+            Page::Grid
+        } else {
+            Page::Start
+        };
+        if self.page == Page::Grid {
+            self.rows_changed(None, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Goes to one of these pages.
+    pub fn enter_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_typed(cx);
+        self.finder = None;
+        self.go_to = None;
+        self.page = page;
+        self.focus.focus(window, cx);
+        match page {
+            Page::Marks => {
+                let mut marking = Marking::new(window, cx);
+                let known = self.open.as_ref().and_then(|o| {
+                    let rules = o.work.marks(o.work.document()?);
+                    Some((rules, o.work.found()))
+                });
+                if let Some((rules, found)) = known {
+                    marking.found = found;
+                    if let Some(rules) = self.tell(rules, cx) {
+                        marking.set(&rules, window, cx);
+                    }
+                }
+                self.marking = Some(marking);
+            }
+            Page::Analysis => self.analyse(cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn heading(&self, text: String) -> Div {
+        div()
+            .pt(px(18.))
+            .pb_1()
+            .text_size(px(14.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(self.look.text)
+            .child(text)
+    }
+
+    fn hint(&self, text: String) -> Div {
+        div()
+            .text_size(px(11.))
+            .text_color(self.look.text3)
+            .child(text)
+    }
+
+    // ------------------------------------------------------------------ documents to add
+
+    pub fn begin_adding(
+        &mut self,
+        files: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page != Page::Add {
+            self.enter_page(Page::Add, window, cx);
+            self.coming = Some(Coming::new(window, cx));
+        }
+        if let Some(coming) = &mut self.coming {
+            for file in files {
+                coming.add(file);
+            }
+        }
+        cx.notify();
+    }
+
+    fn add_coming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(coming) = &self.coming else {
+            return;
+        };
+        let ready = coming.ready(cx);
+        let Some(files) = self.tell(ready, cx) else {
+            return;
+        };
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        let done = o.work.add_documents(&files);
+        if self.tell(done, cx).is_some() {
+            self.leave_page(window, cx);
+            self.rows_changed(Some(0), window, cx);
+            // the new documents may have translations
+            self.load_matches(cx);
+        }
+    }
+
+    pub fn add_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut parts = self.coming_form(cx);
+        parts.push(
+            div()
+                .pt_4()
+                .flex()
+                .child(
+                    Button::new("add")
+                        .primary()
+                        .label(t("add.now"))
+                        .on_click(cx.listener(|this, _, window, cx| this.add_coming(window, cx))),
+                )
+                .into_any_element(),
+        );
+        self.framed_page(t("command.add_documents"), t("add.help"), parts, cx)
+            .into_any_element()
+    }
+
+    /// The files and the tags to mark in them, on the page of a new project and that of documents to add.
+    pub fn coming_form(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let look = self.look;
+        let Some(coming) = &self.coming else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (i, (path, facts)) in coming.files.iter().enumerate() {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let is_po = facts
+                .as_ref()
+                .is_some_and(|f| f.format == omegaq_core::formats::Format::Po);
+            let names = facts.as_ref().is_some_and(|f| f.options.po_names);
+            let this = cx.entity().downgrade();
+            out.push(
+                div()
+                    .py(px(3.))
+                    .border_b_1()
+                    .border_color(look.border)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(name.into_owned())
+                            .child(
+                                Button::new(("remove", i))
+                                    .ghost()
+                                    .xsmall()
+                                    .label(t("new.files.remove"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(coming) = &mut this.coming {
+                                            coming.files.remove(i);
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .when(is_po, |d| {
+                        d.child(
+                            Checkbox::new(("names", i))
+                                .label(t("add.po_names"))
+                                .checked(names)
+                                .on_change(move |on, _, cx| {
+                                    this.update(cx, |this, cx| {
+                                        let file = this.coming.as_mut();
+                                        if let Some((_, Some(f))) =
+                                            file.and_then(|c| c.files.get_mut(i))
+                                        {
+                                            f.options.po_names = *on;
+                                        }
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                }),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+        out.push(
+            div()
+                .pt_1()
+                .flex()
+                .child(
+                    Button::new("add-files")
+                        .small()
+                        .label(t("start.files.add"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.ask_files(
+                                t("start.files.add"),
+                                true,
+                                |this, files, window, cx| {
+                                    if this.page == Page::Add {
+                                        this.begin_adding(files, window, cx);
+                                    } else {
+                                        this.new_files(files, window, cx);
+                                    }
+                                },
+                                window,
+                                cx,
+                            );
+                        })),
+                )
+                .into_any_element(),
+        );
+        if !coming.files.is_empty() {
+            out.push(
+                div()
+                    .pt_3()
+                    .text_color(look.text2)
+                    .child(t("marks.title"))
+                    .child(self.hint(t("marks.help")))
+                    .into_any_element(),
+            );
+            out.extend(self.marking_form(&coming.marking, cx));
+        }
+        out
+    }
+
+    /// The rules to choose from.
+    fn marking_form(&self, marking: &Marking, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let look = self.look;
+        let rules = READY.iter().enumerate().map(|(i, r)| {
+            let on = marking.on[i];
+            let n = marking.found[i];
+            let label = t(&format!("marks.{}", r.name));
+            div()
+                .id(("rule", i))
+                .role(gpui_kit::Role::CheckBox)
+                .aria_label(format!("{label}: {n}"))
+                .aria_selected(on)
+                .flex()
+                .items_center()
+                .gap_2()
+                .w(px(316.))
+                .px_2()
+                .py(px(3.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(if on { look.accent } else { look.border })
+                .when(on, |d| d.bg(look.selected))
+                .cursor_pointer()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(label)
+                        .child(div().text_color(look.tag).child(r.example)),
+                )
+                .child(
+                    div()
+                        .text_color(if n > 0 { look.text } else { look.text3 })
+                        .child(n.to_string()),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let coming = this.coming.as_mut().map(|c| &mut c.marking);
+                    if let Some(m) = this.marking.as_mut().or(coming) {
+                        m.on[i] = !m.on[i];
+                    }
+                    cx.notify();
+                }))
+        });
+        let rules: Vec<_> = rules.collect();
+        vec![
+            div()
+                .pt_1()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(rules)
+                .into_any_element(),
+            div()
+                .pt_2()
+                .child(Input::new(&marking.own).small().aria_label(t("marks.own")))
+                .child(self.hint(t("marks.own")))
+                .into_any_element(),
+        ]
+    }
+
+    // ------------------------------------------------------------------ tags
+
+    pub fn marks_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(marking) = &self.marking else {
+            return div().into_any_element();
+        };
+        let mut parts = self.marking_form(marking, cx);
+        parts.push(
+            div()
+                .pt_4()
+                .flex()
+                .gap_2()
+                .child(
+                    Button::new("mark-one")
+                        .primary()
+                        .label(t("marks.document"))
+                        .on_click(cx.listener(|this, _, window, cx| this.mark(false, window, cx))),
+                )
+                .child(
+                    Button::new("mark-all")
+                        .label(t("marks.all"))
+                        .on_click(cx.listener(|this, _, window, cx| this.mark(true, window, cx))),
+                )
+                .into_any_element(),
+        );
+        parts.push(self.hint(t("marks.undo")).pt_2().into_any_element());
+        self.framed_page(t("command.mark_tags"), t("marks.help"), parts, cx)
+            .into_any_element()
+    }
+
+    fn mark(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rules) = self.marking.as_ref().map(|m| m.rules(cx)) else {
+            return;
+        };
+        let Some(rules) = self.tell(rules, cx) else {
+            return;
+        };
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        let documents: Vec<Document> = if all {
+            o.work.documents().to_vec()
+        } else {
+            o.work.document().cloned().into_iter().collect()
+        };
+        let done = o.work.set_marks(&documents, &rules);
+        if self.tell(done, cx).is_some() {
+            let row = self.open.as_ref().map(|o| o.active);
+            self.leave_page(window, cx);
+            self.rows_changed(row, window, cx);
+            self.load_matches(cx);
+            self.say(t("done.marked"), cx);
+        }
+    }
+
+    // ------------------------------------------------------------------ TMs
+
+    pub fn memories_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let look = self.look;
+        let Some(o) = &self.open else {
+            return div().into_any_element();
+        };
+        let mut parts: Vec<AnyElement> = Vec::new();
+        let used = o.work.memories().unwrap_or_default();
+        let folder = o.work.path().parent().unwrap_or(Path::new("")).to_owned();
+        if used.is_empty() {
+            let none = div().py_2().text_color(look.text3).child(t("tms.none"));
+            parts.push(none.into_any_element());
+        }
+        for (i, a) in used.into_iter().enumerate() {
+            let path = folder.join(&a.path);
+            let name = path
+                .file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let place = if path.is_file() {
+                path.display().to_string()
+            } else {
+                tw("start.gone", &[&path.display()])
+            };
+            let this = cx.entity().downgrade();
+            let (stored, id) = (a.path.clone(), a.id);
+            let (for_import, for_export) = (path.clone(), path.clone());
+            parts.push(
+                div()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(look.border)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                                    .child(self.hint(place)),
+                            )
+                            .child(
+                                Switch::new(("writes", i))
+                                    .checked(a.writes)
+                                    .label(t("tms.writes"))
+                                    .on_change(move |on, _, cx| {
+                                        this.update(cx, |this, cx| {
+                                            if let Some(o) = &mut this.open {
+                                                let done = o.work.attach(&stored, *on);
+                                                this.tell(done, cx);
+                                                this.load_matches(cx);
+                                            }
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                    }),
+                            )
+                            .child(
+                                Button::new(("tmx-in", i))
+                                    .small()
+                                    .label(t("tms.import"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let to = for_import.clone();
+                                        this.ask_files(
+                                            t("tms.import"),
+                                            true,
+                                            move |this, files, _, cx| {
+                                                this.import_tmx(&to, files, cx);
+                                            },
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            )
+                            .child(
+                                Button::new(("tmx-out", i))
+                                    .small()
+                                    .label(t("tms.export"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.ask_tmx(&for_export, window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new(("detach", i))
+                                    .small()
+                                    .ghost()
+                                    .label(t("new.files.remove"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(o) = &mut this.open {
+                                            let done = o.work.detach(id);
+                                            this.tell(done, cx);
+                                            this.load_matches(cx);
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        parts.push(
+            div()
+                .pt_4()
+                .flex()
+                .gap_2()
+                .child(
+                    Button::new("tm-new")
+                        .primary()
+                        .label(t("tms.new"))
+                        .on_click(cx.listener(|this, _, window, cx| this.new_tm(window, cx))),
+                )
+                .child(
+                    Button::new("tm-add")
+                        .label(t("tms.add"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.ask_files(
+                                t("tms.add"),
+                                true,
+                                |this, files, window, cx| this.take_tms(files, window, cx),
+                                window,
+                                cx,
+                            );
+                        })),
+                )
+                .into_any_element(),
+        );
+        parts.push(self.hint(t("tms.add.help")).pt_2().into_any_element());
+        parts.extend(self.progress_bar(cx));
+        let title = tw("tms.title", &[&language(o.work.language().code())]);
+        self.framed_page(title, t("tms.help"), parts, cx)
+            .into_any_element()
+    }
+
+    fn new_tm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(o) = &self.open else {
+            return;
+        };
+        let folder = o.work.path().parent().unwrap_or(Path::new("")).to_owned();
+        let name = format!(
+            "{} {}-{}.omegatm",
+            o.work.name(),
+            o.work.source_language(),
+            o.work.language()
+        );
+        self.ask_new_file(
+            &folder,
+            &name,
+            |this, path, _, cx| {
+                let path = path.with_extension("omegatm");
+                this.make_tm(&path, true, cx);
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Makes an empty TM for the open languages and uses it. Whether it is there.
+    fn make_tm(&mut self, path: &Path, writes: bool, cx: &mut Context<Self>) -> bool {
+        let Some(o) = &mut self.open else {
+            return false;
+        };
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let (from, to) = (o.work.source_language().clone(), o.work.language().clone());
+        let done =
+            Memory::create(path, &name, &from, &to).and_then(|_| o.work.attach(path, writes));
+        let done = self.tell(done, cx).is_some();
+        if done {
+            self.load_matches(cx);
+        }
+        cx.notify();
+        done
+    }
+
+    /// Files dropped on the page of TMs or chosen there: TMs are used, and TMX files become TMs beside the project.
+    pub fn take_tms(&mut self, files: Vec<PathBuf>, _: &mut Window, cx: &mut Context<Self>) {
+        for file in files {
+            let is = |e: &str| file.extension().is_some_and(|x| x.eq_ignore_ascii_case(e));
+            if is("tmx") {
+                let Some(o) = &self.open else {
+                    return;
+                };
+                let folder = o.work.path().parent().unwrap_or(Path::new(""));
+                let name = file.file_stem().unwrap_or_default().to_string_lossy();
+                let code = o.work.language().code();
+                let to = folder.join(format!("{name} {code}.omegatm"));
+                let writes = o.work.needs_memory().unwrap_or_default();
+                if to.exists() || self.make_tm(&to, writes, cx) {
+                    self.import_tmx(&to, vec![file], cx);
+                }
+                continue;
+            }
+            let Some(o) = &mut self.open else {
+                return;
+            };
+            let fits = Memory::open(&file)
+                .and_then(|m| m.is_for(o.work.source_language(), o.work.language()));
+            let done = fits.and_then(|()| {
+                let writes = o.work.needs_memory()?;
+                o.work.attach(&file, writes)
+            });
+            if self.tell(done, cx).is_some() {
+                self.load_matches(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn import_tmx(&mut self, to: &Path, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let busy = Busy {
+            done: Arc::default(),
+            all: 0,
+            stop: Stop::default(),
+        };
+        self.busy = Some(busy);
+        let to = to.to_owned();
+        let done = cx.background_executor().spawn(async move {
+            let mut memory = Memory::open(&to)?;
+            let mut sum = tmx::Imported::default();
+            for file in files {
+                let from = std::fs::File::open(&file)
+                    .map_err(|e| Error::new("file.not_read", &[&file.display(), &e]))?;
+                let one = tmx::import(from, &mut memory)?;
+                sum.entries += one.entries;
+                sum.left_out += one.left_out;
+            }
+            Ok::<_, Error>(sum)
+        });
+        cx.spawn(async move |this, cx| {
+            let done = done.await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                if let Some(sum) = this.tell(done, cx) {
+                    this.say(tw("tms.imported", &[&sum.entries, &sum.left_out]), cx);
+                    this.load_matches(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn ask_tmx(&mut self, tm: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = tm.parent().unwrap_or(Path::new("")).to_owned();
+        let name = format!(
+            "{}.tmx",
+            tm.file_stem().unwrap_or_default().to_string_lossy()
+        );
+        let tm = tm.to_owned();
+        self.ask_new_file(
+            &folder,
+            &name,
+            move |_, to, _, cx| {
+                let written = to.clone();
+                let done = cx.background_executor().spawn(async move {
+                    let memory = Memory::open(&tm)?;
+                    let mut new = to.as_os_str().to_owned();
+                    new.push(".new");
+                    let wrong =
+                        |e: std::io::Error| Error::new("file.not_written", &[&to.display(), &e]);
+                    let count = tmx::export(&memory, std::fs::File::create(&new).map_err(wrong)?)?;
+                    std::fs::rename(&new, &to).map_err(wrong)?;
+                    Ok::<_, Error>(count)
+                });
+                cx.spawn(async move |this, cx| {
+                    let done = done.await;
+                    this.update(cx, |this, cx| {
+                        if let Some(count) = this.tell(done, cx) {
+                            let text = tw("tms.exported", &[&written.display(), &count]);
+                            this.say_with_file(text, &written, cx);
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            },
+            window,
+            cx,
+        );
+    }
+
+    // ------------------------------------------------------------------ pre-translation
+
+    pub fn fill_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let f = &self.filler;
+        let this = cx.entity().downgrade();
+        let row = |name: String, control: AnyElement| {
+            div()
+                .pt_3()
+                .child(self.heading(name).pt_0())
+                .child(control)
+                .into_any_element()
+        };
+        let group =
+            |id: &'static str, labels: Vec<String>, on: usize, set: fn(&mut Filler, usize)| {
+                let this = this.clone();
+                RadioGroup::vertical(id)
+                    .children(
+                        labels
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, l)| Radio::new((id, i)).label(l)),
+                    )
+                    .selected_index(Some(on))
+                    .on_change(move |i, _, cx| {
+                        let i = *i;
+                        this.update(cx, |this, cx| {
+                            set(&mut this.filler, i);
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+                    .into_any_element()
+            };
+        let check = |id: &'static str, on: bool, set: fn(&mut Filler, bool)| {
+            let this = this.clone();
+            Checkbox::new(id)
+                .label(t(&format!("fill.{id}")))
+                .checked(on)
+                .on_change(move |on, _, cx| {
+                    let on = *on;
+                    this.update(cx, |this, cx| {
+                        set(&mut this.filler, on);
+                        cx.notify();
+                    })
+                    .ok();
+                })
+        };
+        let rate = |r: &u8| match r {
+            102 => t("fill.rate.102"),
+            101 => t("fill.rate.101"),
+            100 => t("fill.rate.100"),
+            r => tw("fill.rate.fuzzy", &[r]),
+        };
+        let lowest = RATES.iter().position(|r| *r == f.lowest).unwrap_or(2);
+        let confirm = [0, 102, 101, 100];
+        let confirm_now = confirm.iter().position(|r| *r == f.confirm_from);
+        let mut confirm_labels = vec![t("fill.confirm.none")];
+        confirm_labels.extend(confirm[1..].iter().map(rate));
+        let overwrite = [
+            Overwrite::Nothing,
+            Overwrite::Filled,
+            Overwrite::Unconfirmed,
+        ];
+        let overwrite_now = overwrite.iter().position(|w| *w == f.overwrite);
+        let busy = self.busy.is_some();
+        let mut parts = vec![
+            row(
+                t("fill.where"),
+                group(
+                    "where",
+                    vec![t("fill.where.document"), t("fill.where.all")],
+                    usize::from(f.all),
+                    |f, i| f.all = i == 1,
+                ),
+            ),
+            row(
+                t("fill.lowest"),
+                group(
+                    "lowest",
+                    RATES.iter().map(rate).collect(),
+                    lowest,
+                    |f, i| {
+                        f.lowest = RATES.get(i).copied().unwrap_or(100);
+                    },
+                ),
+            ),
+            row(
+                t("fill.overwrite"),
+                group(
+                    "overwrite",
+                    ["nothing", "filled", "unconfirmed"]
+                        .iter()
+                        .map(|w| t(&format!("fill.overwrite.{w}")))
+                        .collect(),
+                    overwrite_now.unwrap_or_default(),
+                    |f, i| {
+                        f.overwrite = match i {
+                            0 => Overwrite::Nothing,
+                            1 => Overwrite::Filled,
+                            _ => Overwrite::Unconfirmed,
+                        }
+                    },
+                ),
+            ),
+            row(
+                t("fill.confirm"),
+                group(
+                    "confirm",
+                    confirm_labels,
+                    confirm_now.unwrap_or_default(),
+                    |f, i| f.confirm_from = [0, 102, 101, 100].get(i).copied().unwrap_or(0),
+                ),
+            ),
+            self.hint(t("fill.confirm.help")).into_any_element(),
+            div()
+                .pt_2()
+                .child(
+                    check("lock", f.lock && f.confirm_from > 0, |f, on| f.lock = on)
+                        .disabled(f.confirm_from == 0),
+                )
+                .into_any_element(),
+            div()
+                .pt_4()
+                .flex()
+                .child(
+                    Button::new("fill-now")
+                        .primary()
+                        .disabled(busy)
+                        .label(t("fill.now"))
+                        .on_click(cx.listener(|this, _, _, cx| this.pretranslate(cx))),
+                )
+                .into_any_element(),
+        ];
+        parts.extend(self.progress_bar(cx));
+        self.framed_page(t("command.pretranslate"), t("fill.help"), parts, cx)
+            .into_any_element()
+    }
+
+    fn pretranslate(&mut self, cx: &mut Context<Self>) {
+        let f = &self.filler;
+        let how = Filling {
+            lowest: f.lowest,
+            sure_from: if f.confirm_from == 0 {
+                101
+            } else {
+                f.confirm_from
+            },
+            only_clear: true,
+        };
+        let confirm = f.confirm_from > 0;
+        let lock_them = f.lock && confirm;
+        let (overwrite, all) = (f.overwrite, f.all);
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        let Some(shelf) = o.matches.shelf.clone() else {
+            return self.say(t("match.opening"), cx);
+        };
+        let documents: Vec<Document> = if all {
+            o.work.documents().to_vec()
+        } else {
+            o.work.document().cloned().into_iter().collect()
+        };
+        let wanted: Result<Vec<Vec<Wanted>>, Error> = documents
+            .iter()
+            .map(|d| o.work.to_fill(d, overwrite))
+            .collect();
+        let changes = o.work.take_changes();
+        let Some(wanted) = self.tell(wanted, cx) else {
+            return;
+        };
+        let wanted: Vec<Wanted> = wanted.into_iter().flatten().collect();
+        let count = wanted.len();
+        let (done, stop) = self.begin_busy(count, cx);
+        let fills = cx.background_executor().spawn(async move {
+            apply(&mut lock(&shelf), changes)?;
+            let mut out: Vec<Fill> = Vec::new();
+            for w in wanted {
+                if stop.load(Ordering::Relaxed) {
+                    return Ok(None);
+                }
+                out.extend(lock(&shelf).fill(&w, &how)?);
+                done.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok::<_, Error>(Some(out))
+        });
+        cx.spawn(async move |this, cx| {
+            let fills = fills.await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                let Some(Some(fills)) = this.tell(fills, cx) else {
+                    return cx.notify();
+                };
+                let Some(o) = &mut this.open else {
+                    return;
+                };
+                let kept = o.work.fill(&fills, confirm, lock_them);
+                if this.tell(kept, cx).is_none() {
+                    return;
+                }
+                let sure = fills.iter().filter(|f| f.sure && confirm).count();
+                let unclear = fills.iter().filter(|f| f.unclear && confirm).count();
+                let mut text = tw("fill.done", &[&fills.len(), &(count - fills.len()), &sure]);
+                if unclear > 0 {
+                    text.push(' ');
+                    text.push_str(&tw("fill.unclear", &[&unclear]));
+                }
+                if let Some(o) = &mut this.open {
+                    o.progress = o.work.progress();
+                }
+                this.load_matches(cx);
+                this.say(text, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    // ------------------------------------------------------------------ long work
+
+    fn begin_busy(
+        &mut self,
+        all: usize,
+        cx: &mut Context<Self>,
+    ) -> (Arc<AtomicUsize>, Arc<std::sync::atomic::AtomicBool>) {
+        let busy = Busy {
+            done: Arc::default(),
+            all,
+            stop: Stop::default(),
+        };
+        let out = (Arc::clone(&busy.done), Arc::clone(&busy.stop.0));
+        self.busy = Some(busy);
+        // the bar moves by itself
+        cx.spawn(async move |this, cx| {
+            loop {
+                let pause = cx.background_executor().timer(Duration::from_millis(150));
+                pause.await;
+                let on = this.update(cx, |this, cx| {
+                    cx.notify();
+                    this.busy.is_some()
+                });
+                if !on.unwrap_or_default() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+        out
+    }
+
+    fn progress_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let look = self.look;
+        let busy = self.busy.as_ref()?;
+        let done = busy.done.load(Ordering::Relaxed);
+        #[allow(clippy::cast_precision_loss)]
+        let part = if busy.all == 0 {
+            1.
+        } else {
+            done as f32 / busy.all as f32
+        };
+        let words = if busy.all == 0 {
+            t("busy.working")
+        } else {
+            tw("busy.of", &[&done, &busy.all])
+        };
+        Some(
+            div()
+                .pt_4()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_4()
+                        .child(words)
+                        .when(busy.all > 0, |d| {
+                            d.child(Button::new("stop").small().label(t("busy.stop")).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.busy = None;
+                                    cx.notify();
+                                }),
+                            ))
+                        }),
+                )
+                .child(
+                    div()
+                        .mt_1()
+                        .h(px(4.))
+                        .rounded(px(2.))
+                        .bg(look.border)
+                        .child(
+                            div()
+                                .h_full()
+                                .rounded(px(2.))
+                                .w(relative(part))
+                                .bg(look.accent),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    // ------------------------------------------------------------------ analysis
+
+    fn analyse(&mut self, cx: &mut Context<Self>) {
+        self.analysis = None;
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        let Some(shelf) = o.matches.shelf.clone() else {
+            return self.say(t("match.opening"), cx);
+        };
+        let documents = o.work.documents().to_vec();
+        let wanted: Result<Vec<(String, Vec<Wanted>)>, Error> = documents
+            .iter()
+            .map(|d| Ok((d.name.clone(), o.work.wanted_in(d, |_| true)?)))
+            .collect();
+        let changes = o.work.take_changes();
+        let Some(wanted) = self.tell(wanted, cx) else {
+            return;
+        };
+        let count = wanted.iter().map(|(_, w)| w.len()).sum();
+        let (done, stop) = self.begin_busy(count, cx);
+        let counted = cx.background_executor().spawn(async move {
+            apply(&mut lock(&shelf), changes)?;
+            let mut analysis = Analysis::default();
+            let mut out = Vec::new();
+            for (name, wanted) in wanted {
+                let mut bands = Bands::default();
+                for w in &wanted {
+                    if stop.load(Ordering::Relaxed) {
+                        return Ok(None);
+                    }
+                    lock(&shelf).analyse(&mut analysis, &mut bands, w, &name)?;
+                    done.fetch_add(1, Ordering::Relaxed);
+                }
+                out.push((name, bands));
+            }
+            Ok::<_, Error>(Some(out))
+        });
+        cx.spawn(async move |this, cx| {
+            let counted = counted.await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                if let Some(Some(counted)) = this.tell(counted, cx) {
+                    this.analysis = Some(counted);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn analysis_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut parts: Vec<AnyElement> = Vec::new();
+        parts.extend(self.progress_bar(cx));
+        if let Some(documents) = &self.analysis {
+            let mut total = Bands::default();
+            documents.iter().for_each(|(_, b)| total.add(b));
+            if documents.len() > 1 {
+                parts.push(self.bands(t("analysis.total"), &total));
+            }
+            for (name, bands) in documents {
+                parts.push(self.bands(name.clone(), bands));
+            }
+            parts.push(
+                div()
+                    .pt_4()
+                    .flex()
+                    .child(
+                        Button::new("csv")
+                            .label(t("analysis.save"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.save_analysis(window, cx);
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        self.framed_page(t("command.analyse"), t("analysis.help"), parts, cx)
+            .into_any_element()
+    }
+
+    fn bands(&self, name: String, bands: &Bands) -> AnyElement {
+        let look = self.look;
+        let cell = |text: String, colour: Rgba| {
+            div()
+                .w(px(96.))
+                .flex_none()
+                .text_right()
+                .text_color(colour)
+                .child(text)
+        };
+        let line = |name: String, cells: Vec<String>, colour: Rgba| {
+            div()
+                .flex()
+                .py(px(2.))
+                .border_b_1()
+                .border_color(look.border)
+                .child(div().w(px(130.)).flex_none().text_color(colour).child(name))
+                .children(cells.into_iter().map(|c| cell(c, colour)))
+        };
+        let heads = [
+            "segments",
+            "words",
+            "characters",
+            "tags",
+            "added",
+            "edited",
+            "deleted",
+        ];
+        let head = heads.map(|h| t(&format!("analysis.{h}"))).to_vec();
+        let of = |l: &omegaq_core::tm::analysis::Line, fuzzy: bool| {
+            let s = l.size;
+            let mut out: Vec<String> = [l.segments, s.words, s.characters, s.tags]
+                .map(|n| n.to_string())
+                .to_vec();
+            if fuzzy {
+                let w = l.words;
+                out.extend([w.added, w.replaced, w.deleted].map(|n| n.to_string()));
+            }
+            out
+        };
+        let rows = Band::ALL.into_iter().map(|b| {
+            let name = match b {
+                Band::Repetition => t("analysis.repetitions"),
+                Band::NoMatch => t("analysis.no_match"),
+                b => b.range().to_owned(),
+            };
+            let l = bands.get(b);
+            let colour = if l.segments > 0 {
+                look.text
+            } else {
+                look.text3
+            };
+            line(name, of(l, b.is_fuzzy()), colour)
+        });
+        let rows: Vec<_> = rows.collect();
+        let total = bands.total();
+        div()
+            .child(self.heading(name))
+            .child(line(String::new(), head, look.text2))
+            .children(rows)
+            .child(
+                line(t("analysis.total"), of(&total, true), look.text)
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .into_any_element()
+    }
+
+    fn save_analysis(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(o), Some(documents)) = (&self.open, &self.analysis) else {
+            return;
+        };
+        let table = csv(documents, &|key| t(&format!("analysis.{key}")));
+        let folder = o.work.path().parent().unwrap_or(Path::new("")).to_owned();
+        let name = tw("analysis.file", &[&o.work.name(), o.work.language()]);
+        self.ask_new_file(
+            &folder,
+            &name,
+            move |this, to, _, cx| {
+                let done = std::fs::write(&to, table.as_bytes())
+                    .map_err(|e| Error::new("file.not_written", &[&to.display(), &e]));
+                if this.tell(done, cx).is_some() {
+                    this.say_with_file(tw("export.done", &[&to.display()]), &to, cx);
+                }
+            },
+            window,
+            cx,
+        );
+    }
+}

@@ -17,8 +17,10 @@ pub enum Origin {
     File,
     /// A person wrote it.
     Typed,
-    /// The program put it in: a match, a copy of the source, a pseudo-translation.
+    /// The program put it in: a copy of the source, a pseudo-translation.
     Program,
+    /// From a TM, by pre-translation, and nobody changed it since.
+    Memory,
 }
 
 impl Origin {
@@ -27,11 +29,12 @@ impl Origin {
             Self::File => "file",
             Self::Typed => "typed",
             Self::Program => "program",
+            Self::Memory => "memory",
         }
     }
 
     pub(super) fn from_name(name: &str) -> Result<Self> {
-        [Self::File, Self::Typed, Self::Program]
+        [Self::File, Self::Typed, Self::Program, Self::Memory]
             .into_iter()
             .find(|o| o.name() == name)
             .ok_or_else(|| Error::new("project.damaged", &[&name]))

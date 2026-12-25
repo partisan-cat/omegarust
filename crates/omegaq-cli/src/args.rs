@@ -6,7 +6,21 @@ use std::{collections::HashMap, ffi::OsString, path::PathBuf};
 use crate::{commands::Failure, text};
 
 /// Options with a value after them.
-const WITH_VALUE: [&str; 7] = ["from", "to", "name", "rules", "as", "out", "person"];
+const WITH_VALUE: [&str; 13] = [
+    "from",
+    "to",
+    "name",
+    "rules",
+    "as",
+    "out",
+    "person",
+    "tags",
+    "tag",
+    "lowest",
+    "confirm",
+    "csv",
+    "overwrite",
+];
 
 #[derive(Debug, Default)]
 pub struct Args {

@@ -62,8 +62,15 @@ mod tests {
             let made = ["command.", "ribbon.", "language."]
                 .iter()
                 .any(|p| key.starts_with(p));
+            // of these the code, or the core, has only the end
+            let core = include_str!("../../omegaq-core/src/formats/marks.rs");
+            let core = [core, include_str!("../../omegaq-core/src/tm/analysis.rs")].concat();
+            let ends = ["fill.", "marks.", "analysis.", "concordance."];
+            let end = ends.iter().find_map(|p| key.strip_prefix(p));
+            let end = end.map(|e| format!("\"{}\"", e.rsplit('.').next().unwrap()));
             assert!(
-                made || code.contains(&format!("\"{key}\"")),
+                made || code.contains(&format!("\"{key}\""))
+                    || end.is_some_and(|e| code.contains(&e) || core.contains(&e)),
                 "not used: {key}"
             );
         }

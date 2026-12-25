@@ -18,8 +18,9 @@ use omegaq_core::Language;
 use crate::{
     commands::Command,
     editor::Editor,
+    pages::Coming,
     texts::{language, t, tw},
-    work::{self, Work},
+    work::Work,
 };
 
 /// Languages to pick from; any other can be typed.
@@ -32,7 +33,6 @@ const COMMON: [&str; 50] = [
 
 /// The new project being filled in.
 pub struct NewProject {
-    pub files: Vec<PathBuf>,
     pub name: Entity<InputState>,
     pub source: Entity<InputState>,
     pub targets: Entity<InputState>,
@@ -91,7 +91,6 @@ impl Editor {
         let mut new =
             |placeholder: String| cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let project = NewProject {
-            files: Vec::new(),
             name: new(t("new.name")),
             source: new(t("new.source.example")),
             targets: new(t("new.targets.example")),
@@ -99,6 +98,7 @@ impl Editor {
         };
         project.name.update(cx, |s, cx| s.focus(window, cx));
         self.new_project = Some(project);
+        self.coming = Some(Coming::new(window, cx));
         self.new_files(files, window, cx);
         // what the documents did not say is as in the last project
         if let Some(new) = &self.new_project {
@@ -115,15 +115,16 @@ impl Editor {
     }
 
     /// Adds documents to the new project; what they say about their languages fills the empty boxes.
-    fn new_files(&mut self, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(new) = &mut self.new_project else {
+    pub fn new_files(&mut self, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(new), Some(coming)) = (&self.new_project, &mut self.coming) else {
             return;
         };
         for file in files {
-            if new.files.contains(&file) {
+            let stem = file.file_stem().map(|n| n.to_string_lossy().into_owned());
+            let Some(facts) = coming.add(file) else {
                 continue;
-            }
-            let (source, target) = work::languages_of(&file);
+            };
+            let (source, target) = (facts.source.clone(), facts.target.clone());
             // an English PO says that it is in English: nobody translates into that
             let known: Option<Language> = match &source {
                 Some(source) => Some(source.clone()),
@@ -137,22 +138,19 @@ impl Editor {
                     state.update(cx, |s, cx| s.set_value(text, window, cx));
                 }
             };
-            fill(
-                &new.name,
-                file.file_stem().map(|n| n.to_string_lossy().into_owned()),
-            );
+            fill(&new.name, stem);
             fill(&new.source, source.map(|l| l.to_string()));
             fill(&new.targets, target.map(|l| l.to_string()));
-            new.files.push(file);
         }
         cx.notify();
     }
 
-    fn project_path(new: &NewProject, cx: &App) -> Option<PathBuf> {
+    fn project_path(&self, cx: &App) -> Option<PathBuf> {
+        let new = self.new_project.as_ref()?;
         if new.path.is_some() {
             return new.path.clone();
         }
-        let folder = new.files.first()?.parent()?;
+        let folder = self.coming.as_ref()?.files.first()?.0.parent()?;
         Some(folder.join(file_name(&new.name.read(cx).value())))
     }
 
@@ -163,8 +161,11 @@ impl Editor {
         let name = new.name.read(cx).value().trim().to_owned();
         let source = languages(&new.source.read(cx).value());
         let targets = languages(&new.targets.read(cx).value());
-        let path = Self::project_path(new, cx);
-        let files = new.files.clone();
+        let path = self.project_path(cx);
+        let files = self.coming.as_ref().map(|c| c.ready(cx));
+        let Some(files) = files.and_then(|f| self.tell(f, cx)) else {
+            return;
+        };
         let (Some(source), Some(targets)) = (self.tell(source, cx), self.tell(targets, cx)) else {
             return;
         };
@@ -356,53 +357,10 @@ impl Editor {
                     menu.scrollable(true).max_h(px(360.))
                 })
         };
-        let files = new.files.iter().enumerate().map(|(i, file)| {
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .py(px(2.))
-                .border_b_1()
-                .border_color(look.border)
-                .child(
-                    file.file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                )
-                .child(
-                    Button::new(("remove", i))
-                        .ghost()
-                        .xsmall()
-                        .label(t("new.files.remove"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(new) = &mut this.new_project {
-                                new.files.remove(i);
-                            }
-                            cx.notify();
-                        })),
-                )
-        });
-        let files: Vec<_> = files.collect();
-        let place = Self::project_path(new, cx).map(|p| p.display().to_string());
+        let files = self.coming_form(cx);
+        let place = self.project_path(cx).map(|p| p.display().to_string());
         div()
-            .child(
-                field(t("new.files")).children(files).child(
-                    div().flex().child(
-                        Button::new("add-files")
-                            .small()
-                            .label(t("start.files.add"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.ask_files(
-                                    t("start.files.add"),
-                                    true,
-                                    |this, files, window, cx| this.new_files(files, window, cx),
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    ),
-                ),
-            )
+            .child(field(t("new.files")).children(files))
             .child(field(t("new.name")).child(Input::new(&new.name).aria_label(t("new.name"))))
             .child(
                 field(t("new.source"))
@@ -465,6 +423,7 @@ impl Editor {
                             .label(t("new.cancel"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.new_project = None;
+                                this.coming = None;
                                 this.focus.focus(window, cx);
                                 cx.notify();
                             })),
@@ -473,10 +432,7 @@ impl Editor {
     }
 
     fn change_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let place = self
-            .new_project
-            .as_ref()
-            .and_then(|new| Self::project_path(new, cx));
+        let place = self.project_path(cx);
         let Some(place) = place else {
             return;
         };

@@ -4,6 +4,8 @@
 //! What a segment was like before each change is kept while the project is open. Going back is a change like any
 //! other: it is saved, and the history says so.
 
+use std::collections::HashMap;
+
 use rusqlite::{Connection, OptionalExtension as _, params, types::Value};
 
 use super::{Project, SegmentId, edit::Entry, own_cut, text_from};
@@ -56,7 +58,13 @@ impl Before {
         Ok(self)
     }
 
-    fn restore(&self, tx: &Connection, person: i64) -> Result<()> {
+    /// Puts back what was there, for the segments that `wanted` says.
+    fn restore(
+        &self,
+        tx: &Connection,
+        person: i64,
+        wanted: impl Fn(SegmentId) -> bool,
+    ) -> Result<()> {
         for (table, row, segment) in &self.moved {
             tx.execute(
                 &format!("UPDATE {table} SET segment = ? WHERE id = ?"),
@@ -67,6 +75,9 @@ impl Before {
             own_cut(tx, *unit, self.language, ids.iter().copied())?;
         }
         for (segment, row) in &self.rows {
+            if !wanted(*segment) {
+                continue;
+            }
             let now: i64 = tx
                 .prepare_cached(
                     "SELECT version FROM translations WHERE segment = ? AND language = ?",
@@ -145,6 +156,8 @@ impl Project {
         self.together = false;
         match done {
             Ok(v) => {
+                // marking tags forgets all that was before
+                let from = from.min(self.undo.len());
                 let all: Vec<Before> = self.undo.drain(from..).flatten().collect();
                 if !all.is_empty() {
                     self.undo.push(all);
@@ -175,8 +188,16 @@ impl Project {
             return Ok(None);
         };
         let (tx, person) = self.change()?;
-        for before in changes.iter().rev() {
-            before.restore(&tx, person)?;
+        // of a segment that was changed several times, only what was there before the first
+        let mut first: HashMap<(i64, SegmentId), usize> = HashMap::new();
+        for (i, before) in changes.iter().enumerate() {
+            for (id, _) in &before.rows {
+                first.entry((before.language, *id)).or_insert(i);
+            }
+        }
+        for (i, before) in changes.iter().enumerate().rev() {
+            let wanted = |id| first.get(&(before.language, id)) == Some(&i);
+            before.restore(&tx, person, wanted)?;
         }
         tx.commit()?;
         let first = changes.first().and_then(|b| b.rows.first());

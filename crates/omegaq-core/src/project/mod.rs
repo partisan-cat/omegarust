@@ -8,6 +8,8 @@ mod cuts;
 mod documents;
 mod edit;
 mod export;
+mod marks;
+mod memories;
 mod read;
 mod undo;
 
@@ -25,6 +27,7 @@ use rusqlite::{
 use cuts::own_cut;
 pub use documents::{Added, Cutting, Document};
 pub use edit::{Origin, Severity};
+pub use memories::{Attached, Overwrite, Own, context, contexts, entry};
 pub use read::{Comment, Confirmed, Event, LqaError, Segment};
 
 use crate::{
@@ -35,7 +38,7 @@ use crate::{
 /// "OmQ1": says that an `SQLite` file is one of ours.
 const APPLICATION: i32 = 0x4F6D_5131;
 /// The version of `schema.sql`. A file with a higher one was made by a newer program.
-const SCHEMA: i32 = 1;
+const SCHEMA: i32 = 2;
 
 /// The ids of the database. They are never used again for something else.
 pub type DocumentId = i64;
@@ -163,7 +166,8 @@ impl Project {
         if get("application_id").map_err(on_open(path))? != APPLICATION {
             return Err(Error::new("project.not_one", &[&path.display()]));
         }
-        if get("user_version")? > SCHEMA {
+        let version = get("user_version")?;
+        if version > SCHEMA {
             return Err(Error::new("project.newer", &[&path.display()]));
         }
         prepare(&db).map_err(|e| {
@@ -173,6 +177,18 @@ impl Project {
                 e
             }
         })?;
+        if version < 2 {
+            // the table as it is in schema.sql
+            let schema = include_str!("schema.sql");
+            let table = schema
+                .find("CREATE TABLE memories")
+                .and_then(|from| Some(from..from + schema[from..].find(");")? + 2))
+                .unwrap_or_default();
+            db.execute_batch(&format!(
+                "BEGIN; {} PRAGMA user_version = {SCHEMA}; COMMIT;",
+                &schema[table]
+            ))?;
+        }
         Self::with(db, person)
     }
 
@@ -287,7 +303,7 @@ impl Project {
 }
 
 /// Milliseconds since 1970.
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -296,7 +312,7 @@ fn now() -> i64 {
 }
 
 /// The tags of a text as the database has them: JSON, or nothing.
-fn tags_of(text: &Text) -> Option<String> {
+pub(crate) fn tags_of(text: &Text) -> Option<String> {
     if text.tags().is_empty() {
         return None;
     }
@@ -304,7 +320,7 @@ fn tags_of(text: &Text) -> Option<String> {
 }
 
 /// A text of the database.
-fn text_from(chars: String, tags: Option<&str>) -> Result<Text> {
+pub(crate) fn text_from(chars: String, tags: Option<&str>) -> Result<Text> {
     let damaged = || Error::new("project.damaged", &[&"tags"]);
     let tags: Vec<Tag> = match tags {
         Some(json) => serde_json::from_str(json).map_err(|_| damaged())?,

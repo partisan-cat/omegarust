@@ -22,6 +22,7 @@ use crate::{
     commands::{Command, Do},
     editor::{Editor, Side},
     look::Look,
+    matches::rate_colour,
     tags,
     texts::{language, t, tw},
 };
@@ -30,6 +31,8 @@ use crate::{
 const SPACE_X: f32 = 10.;
 const SPACE_Y: f32 = 8.;
 const GUTTER: f32 = 76.;
+/// The column of the match rates; the scroll bar is over its end.
+const RATE: f32 = 60.;
 
 /// The commands of the right-click menu, in groups.
 const MENU: [&[Command]; 4] = [
@@ -147,7 +150,18 @@ impl Editor {
                     .text_color(look.text2)
                     .child(div().w(px(GUTTER)).flex_none())
                     .child(head(from))
-                    .child(head(to)),
+                    .child(head(to))
+                    .when(self.settings.match_column, |d| {
+                        d.child(
+                            div()
+                                .w(px(RATE))
+                                .flex_none()
+                                .pl_2()
+                                .border_l_1()
+                                .border_color(look.border)
+                                .child(t("grid.match")),
+                        )
+                    }),
             )
             .when_some(list_state, |d, state| {
                 let rows = cx.processor(Self::row);
@@ -405,6 +419,7 @@ impl Editor {
         let (at_source, at_target) = (here(Side::Source), here(Side::Target));
         let writable = o.work.why_not(ix).is_none();
         let fixing = o.fixing;
+        let rate = o.matches.rates.get(&row.id).copied().unwrap_or(0);
 
         let state = row.state();
         let label = tw("grid.row", &[&(ix + 1), &total, &state]);
@@ -512,6 +527,20 @@ impl Editor {
                     .children(foot)
                     .children(frame(at_target)),
             )
+            .when(self.settings.match_column, |d| {
+                d.child(
+                    div()
+                        .w(px(RATE))
+                        .flex_none()
+                        .pl_2()
+                        .pt(px(7.))
+                        .border_l_1()
+                        .border_color(look.border)
+                        .text_size(px(11.))
+                        .text_color(rate_colour(rate, look))
+                        .when(rate > 0, |d| d.child(format!("{rate}%"))),
+                )
+            })
             .into_any_element()
     }
 

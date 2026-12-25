@@ -97,7 +97,7 @@ Versions are those published on 24 December 2026.
 | Windows and controls | [GPUI Kit](https://fosspost.org/gpui-kit-reaches-1-0-the-first-stable-release-of-the-rust-desktop-ui-toolkit/) 1.1, free licence (Apache 2.0) | Its 1.0 is only days old, and [GPUI underneath is still pre-1.0](https://crates.io/crates/gpui). Tested in module 0 |
 | Second choice for windows | Tauri 2 (the system’s web view) | Mature text handling, but [more memory](https://betterstack.com/community/guides/scaling-nodejs/tauri-vs-electron-vs-deno-vs-electrobun/): 109 MB for a small app in one test |
 | Project database | SQLite (`rusqlite`) | None known; crash-safe and very widely used |
-| TM index | Our own file format, as in the test | Must be rebuilt safely after a crash |
+| TM index | SQLite with our own word index (module 3), not the file format of the test | Nothing to rebuild after a crash; as small in memory as the test |
 | XML, ZIP, Office files | `quick-xml`, `zip`; Excel read with `calamine` | Translations are written into the original file, never into a rebuilt one |
 | Your regex rules | `regex`, and `fancy-regex` where a rule looks ahead or behind | Rules are now in Java’s dialect; each is checked when it is moved |
 | Word and sentence cutting | ICU4X, Snowball stemmers, our own SRX reader | The ready-made [SRX library](https://docs.rs/crate/srx/latest) says it is not fully compliant, and dates from 2023 |
@@ -210,6 +210,13 @@ The trial grid is replaced by a real editor on the real core.
 
 **Done when** 1,000 texts searched in a real TM give the same hits and scores as Java, every difference being explained. A 1,000,000-entry TM must hold under 50 MB of its own memory.
 
+**Built on 25 December 2026**; Guido has not used it yet. 2,000 texts in two real TMs give the hits and scores of Java;
+one text has one hit more. The analysis of nine documents gives the same segments in each band, and the same added,
+edited and deleted words. A made-up TM of 1,000,000 entries: the test program held 34 MB in all, half of the searches
+took under 1.6 ms and 95 of 100 under 3.4 ms, on Linux with 2 processors. With it came two things that Guido asked for
+after module 2: PO files whose ids are names, and tags marked by ready-made rules or one of your own (the rest of the
+regex tags stays in module 5).
+
 ### 4. Everyday file formats
 
 - Word, Excel, PowerPoint; HTML; structured JSON and XML; Java properties, YAML, plain text, Android, RESX.
@@ -224,7 +231,7 @@ The trial grid is replaced by a real editor on the real core.
 ### 5. Terms, tags and QA
 
 - Term bases in your TSV format, CSV and TBX; the entry window; term picking; matching per term; terms by context ID.
-- Regex tags: your sample rules, order, preview, detection, removal, import from regex101.com.
+- Regex tags (the simple part came with module 3): your sample rules, pairs, order, preview, detection, removal, import from regex101.com.
 - All QA checks, profiles, ignoring, the QA window, character and pixel limits.
 - Find and replace, the filter bar, AutoPick, spelling, optional LanguageTool.
 
@@ -311,6 +318,17 @@ The first five are open ideas in your own notes. The last three come from memoQ�
 - LiveDocs: reference documents searched like a TM.
 - AutoCorrect lists.
 - An editor in the browser. If gate A ends with Tauri, this becomes much easier.
+
+### Wished for, low priority
+
+Asked for by Guido on 25 December 2026. They have no date; each can go with the module it is nearest to.
+
+- **LQA report** (near modules 5 and 6): an export with the string ID, the source, the original translation, the
+  translation after LQA with what changed in colour, the LQA comment, and the status of the report. Guido can give a
+  sample template. It needs the recording of LQA errors in the editor first.
+- **Query sheet** (near module 8, Google Sheets): a segment is connected, by its string ID or its source, to a sheet of
+  queries, in Google Sheets or in an XLSX file, and information goes both ways. Translators see at once whether there is
+  a query for that string, or add one with a click.
 
 ## What is carried over, and what is left behind
 

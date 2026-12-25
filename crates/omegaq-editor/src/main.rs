@@ -3,11 +3,14 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod commands;
+mod concordance;
 mod editor;
 mod grid;
 mod look;
+mod matches;
 mod options;
 mod pace;
+mod pages;
 mod ribbon;
 mod settings;
 mod side;

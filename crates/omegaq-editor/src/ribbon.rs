@@ -47,6 +47,15 @@ const TABS: [(&str, &[Group]); 3] = [
                 ],
             },
             Group {
+                name: "group.matches",
+                big: 0,
+                commands: &[
+                    Command::Concordance,
+                    Command::Pretranslate,
+                    Command::Memories,
+                ],
+            },
+            Group {
                 name: "group.segments",
                 big: 0,
                 commands: &[Command::Join, Command::Split, Command::Lock],
@@ -64,7 +73,12 @@ const TABS: [(&str, &[Group]); 3] = [
             Group {
                 name: "group.grid",
                 big: 0,
-                commands: &[Command::ShortTags, Command::SidePane, Command::FixSource],
+                commands: &[
+                    Command::ShortTags,
+                    Command::SidePane,
+                    Command::MatchColumn,
+                    Command::FixSource,
+                ],
             },
             Group {
                 name: "group.window",
@@ -88,7 +102,17 @@ const TABS: [(&str, &[Group]); 3] = [
             Group {
                 name: "group.documents",
                 big: 0,
-                commands: &[Command::AddDocuments, Command::Export, Command::ExportTo],
+                commands: &[
+                    Command::AddDocuments,
+                    Command::Export,
+                    Command::ExportTo,
+                    Command::MarkTags,
+                ],
+            },
+            Group {
+                name: "group.matches",
+                big: 0,
+                commands: &[Command::Memories, Command::Analyse, Command::Pretranslate],
             },
         ],
     ),
@@ -200,6 +224,7 @@ impl Editor {
         match command {
             Command::ShortTags => self.settings.short_tags,
             Command::SidePane => self.settings.side,
+            Command::MatchColumn => self.settings.match_column,
             Command::Ribbon => self.settings.ribbon,
             Command::FixSource => self.open.as_ref().is_some_and(|o| o.fixing),
             _ => false,

@@ -1,4 +1,4 @@
--- OmegaQ project file, version 1. Texts are UTF-8; places in them are counted in bytes; times are milliseconds since
+-- OmegaQ project file, version 2. Texts are UTF-8; places in them are counted in bytes; times are milliseconds since
 -- 1970 (UTC). A text has U+FFFC where a tag is, and its tags are JSON beside it (see text.rs).
 
 CREATE TABLE project (
@@ -43,6 +43,15 @@ CREATE TABLE document_languages (
     PRIMARY KEY (document, language)
 ) WITHOUT ROWID;
 
+-- The TMs in use, each for one language. Version 1 did not have them.
+CREATE TABLE memories (
+    id       INTEGER PRIMARY KEY,
+    language INTEGER NOT NULL REFERENCES languages ON DELETE CASCADE,
+    path     TEXT NOT NULL,            -- of the TM's file; beside the project if it is only a name
+    writes   INTEGER NOT NULL,         -- 1: confirmed translations go into it
+    UNIQUE (language, path)
+);
+
 -- A paragraph, an entry, a cell: what the file gives as one text.
 CREATE TABLE units (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -73,7 +82,8 @@ CREATE TABLE file_translations (
     PRIMARY KEY (unit, language)
 ) WITHOUT ROWID;
 
--- A sentence: a part of a unit's source. Rows are never changed or removed, and their ids are never used again.
+-- A sentence: a part of a unit's source. Rows are never removed, and their ids are never used again. Their places
+-- change only when tags are marked in the source, whose characters then change place.
 CREATE TABLE segments (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     unit        INTEGER NOT NULL REFERENCES units ON DELETE CASCADE,
