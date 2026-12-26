@@ -11,6 +11,7 @@ mod matches;
 mod options;
 mod pace;
 mod pages;
+mod reading;
 mod ribbon;
 mod settings;
 mod side;

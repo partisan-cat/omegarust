@@ -5,16 +5,25 @@ A project is one file (.omegaq). Documents go in, get translated, and come out.
   omegaq new PROJECT --from en --to es-AR,fr [--name NAME]
         makes a project
   omegaq import PROJECT FILE... [--paragraphs | --rules FILE.srx] [--no-header]
-                [--names | --no-names] [--tags braces,html] [--tag "REGEX"]
-        puts documents in: PO, POT, XLF, XLIFF
+                [--tags braces,html] [--tag "REGEX"]
+        puts documents in: Word, Excel, PowerPoint, HTML, JSON, XML, YAML, Android, RESX, properties, plain text,
+        CSV, TSV, PO, XLIFF, memoQ's MQXLIFF and MQXLZ, Phrase's MXLIFF
         --paragraphs   do not cut them into sentences
         --rules        cut them by these sentence rules
         --no-header    leave the header of PO files out
-        --names        the ids of a PO are names (menu.open), and the text to translate is in msgstr
-        --no-names     they are not; without either of the two, the file is looked at to tell
         --tags         what stays as it is in the texts: any of icu, double-braces, named-percent, percent-names,
                        printf, dollar, braces, html, brackets, entities, escapes; or all
         --tag          the same, by a regular expression of your own
+        --encoding     of a file that does not say it, like windows-1252
+        --lines        plain text: each line is a paragraph, and not what is between empty lines
+        --as-document  Excel: all its texts, and not a table with a column for each language; --as-table: that
+        --columns      what the columns of a table are: "A=id,B=source,C=es-AR,D=comment,E=maxlength"; or for each
+                       sheet: "Texts: A=source,B=es-AR; Old: none". A language without a column gets a new one
+        --no-headings  the first row of the table is a text too
+        --fields       what the fields of a JSON or XML are: "text=translate,name=id,note=comment,max=maxlength"
+        --record       what is one record in it: its path as "look" shows it, or none
+  omegaq look FILE [--from en] [--to es-AR,fr]
+        how a file would be read: its columns or fields, and the first texts. Takes the same options as import
   omegaq tags PROJECT [DOCUMENT] [--tags braces,html] [--tag "REGEX"]
         shows what could be a tag in the documents, and with --tags or --tag marks it; --tags none takes it back
   omegaq info PROJECT
@@ -33,8 +42,9 @@ A project is one file (.omegaq). Documents go in, get translated, and come out.
   omegaq history PROJECT NUMBER [--to es-AR]
   omegaq pseudo PROJECT [--to es-AR]
         fills in every segment that has no translation, to see how a translated document looks
-  omegaq export PROJECT [DOCUMENT] [--to es-AR] [--out FOLDER] [--replace]
+  omegaq export PROJECT [DOCUMENT] [--to es-AR] [--out FOLDER] [--replace] [--together]
         writes the translated documents, in a folder for each language beside the project
+        --together     a table with a column for each language is written once, with all of them in it
 
   omegaq tm-import TM FILE.tmx... [--from en --to es-AR]
         puts TMX files in a TM (.omegatm); makes the TM if there is none, and then needs --from and --to

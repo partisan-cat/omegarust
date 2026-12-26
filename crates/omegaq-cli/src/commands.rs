@@ -21,7 +21,12 @@ use omegaq_core::{
     workflow::{Order, Role, Step},
 };
 
-use crate::{args::Args, memories, text};
+use crate::{
+    args::Args,
+    memories,
+    reading::{self, Reading},
+    text,
+};
 
 /// Why a command stopped, as it is told.
 #[derive(Debug)]
@@ -65,6 +70,7 @@ pub fn run(words: impl Iterator<Item = OsString>) -> Done {
         }
         "new" => return new(&mut args),
         "try" => return try_file(&mut args),
+        "look" => return reading::look(&mut args),
         "tm-import" => return memories::import(&mut args),
         "tm-export" => return memories::export(&mut args),
         "tags" | "tm-use" | "matches" | "concordance" | "analyse" | "pretranslate" | "import"
@@ -189,24 +195,20 @@ fn import(project: &mut Project, args: &mut Args) -> Done {
     };
     let marks = marks(args)?.unwrap_or_default();
     let header = !args.flag("no-header");
-    let names = (args.flag("names"), args.flag("no-names"));
+    let reading = Reading::new(args)?;
     args.end()?;
     let mut code = ExitCode::SUCCESS;
     let mut file = Some(args.path("FILE")?);
     while let Some(path) = file {
         // one that cannot be read does not stop the others
         let done = read_file(&path).map_err(Failure::from).and_then(|bytes| {
-            let format = Format::of(&path, &bytes);
-            let seems = format.is_some_and(|f| f.suggested(&bytes).po_names);
             let options = Options {
                 po_header: header,
-                po_names: match names {
-                    (true, _) => true,
-                    (_, true) => false,
-                    _ => seems,
-                },
                 marks: marks.clone(),
+                ..Options::default()
             };
+            let to: Vec<Language> = project.targets().cloned().collect();
+            let options = reading.options(&path, &bytes, options, project.source(), &to)?;
             import_one(project, &path, &options, &cutting)
         });
         if let Err(e) = done {
@@ -292,9 +294,6 @@ fn import_one(
                 &[language, &translated, &drafts],
             ));
         }
-    }
-    if options.po_names {
-        say(&text("import.names", &[]));
     }
     if let Some(other) = &added.other_source {
         say(&text("import.language", &[&name, other, project.source()]));
@@ -504,8 +503,28 @@ fn export(project: &Project, path: &Path, args: &mut Args) -> Done {
     let beside = path.parent().unwrap_or(Path::new("")).to_owned();
     let out = args.value("out").map_or(beside, PathBuf::from);
     let replace = args.flag("replace");
+    let together = args.flag("together");
     args.end()?;
     for document in documents(project, args)? {
+        // one file with all languages, beside the project
+        if together && project.holds_all(document.id)? {
+            let name = Path::new(&document.name);
+            let codes: Vec<&str> = languages.iter().map(Language::code).collect();
+            let file = out.join(format!(
+                "{} - {}.{}",
+                stem(name),
+                codes.join(" "),
+                name.extension().unwrap_or_default().to_string_lossy()
+            ));
+            if file.exists() && !replace {
+                return fail("export.exists", &[&file.display()]);
+            }
+            let bytes = project.export_together(document.id, &languages)?;
+            std::fs::create_dir_all(&out)?;
+            write(&file, &bytes)?;
+            say(&text("export.done", &[&file.display()]));
+            continue;
+        }
         for language in &languages {
             let folder = out.join(language.code());
             let file = folder.join(&document.name);
@@ -577,7 +596,7 @@ fn try_file(args: &mut Args) -> Done {
     let marks: usize = again
         .iter()
         .filter_map(|s| s.target().or(Some(&s.source)))
-        .map(|t| t.chars().matches(" 字»").count())
+        .map(|t| t.chars().matches("字»").count())
         .sum();
     let good = marks == count;
     let verdict = text(if good { "ok" } else { "not_ok" }, &[]);

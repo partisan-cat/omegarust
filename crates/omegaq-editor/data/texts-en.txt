@@ -26,6 +26,7 @@ command.open_project = Open a project
 command.add_documents = Add documents to the project
 command.export = Export the translated document
 command.export_to = Export the translated document to...
+command.export_all = Export one file with all languages
 command.close_project = Close the project
 command.settings = Settings
 
@@ -86,11 +87,11 @@ group.matches = TMs
 
 start.open = Open
 start.files.add = Add documents...
-start.drop = You can also drop PO or XLIFF files here, or a project (.omegaq).
+start.drop = You can also drop documents here, or a project (.omegaq).
 start.recent = Recent projects
 start.gone = {0} (not there any more)
 
-new.files = Documents (PO, POT, XLF, XLIFF)
+new.files = Documents
 new.files.remove = Remove
 new.name = Project name
 new.source = Source language
@@ -168,6 +169,7 @@ split.where = Put the cursor in the source where the segment should be split, an
 go_to.number = Segment number
 go_to.wrong = Type a number from 1 to {0}.
 
+export.not_a_table = This document has no column for each language, so each language is a file of its own.
 export.done = Written: {0}
 export.empty = {0} segments have no translation.
 export.tags = {0} have wrong tags.
@@ -233,9 +235,41 @@ busy.working = Working...
 busy.of = {0} of {1} segments
 busy.stop = Stop
 
+read.show = Settings
+read.hide = Hide the settings
+read.as = Read it as
+read.as_table = a table with a column for each language
+read.as_document = a document: all its texts are translated
+read.sheet = Translate this sheet
+read.headings = The first row has headings
+read.hidden = {0} (hidden)
+read.source = Text to translate
+read.target = Translation
+read.target.into = Translation: {0}
+read.replace = Text that the translation replaces
+read.id = Name (context ID)
+read.comment = Comment
+read.max = Length limit
+read.ignore = Not used
+read.new_columns = A language without a column gets a new one, with its code above it, when the file is exported.
+read.record = One entry is
+read.record.none = each field on its own
+read.record.key = each key with its text
+read.record.key_under = each key under {0}
+read.record.item = each item of the list
+read.record.item_of = each item of {0}
+read.field.itself = (the text)
+read.field.key = (its key)
+read.field.comment = (comments in the file)
+read.example = {0} times  {1}
+read.left_out = Not in any entry, so not translated: {0} ({1} times), {2}
+read.each_line = Each line is a paragraph (otherwise an empty line ends one)
+read.encoding = Encoding
+read.encoding.own = as the file says
+read.no_source = Nothing here is text to translate yet. Say which column or field is.
+
 add.help = Look at how each document is read before it goes in.
 add.now = Add to the project
-add.po_names = The ids are names (like menu.open): translate the text that is in msgstr
 
 marks.title = Tags in the texts
 marks.help = What these rules find stays as it is: it becomes a tag that must be in the translation too. The number says how often it is there.

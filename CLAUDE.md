@@ -58,5 +58,9 @@ Git's own data are in `C:\OmegaRust` (`tools/first-setup.cmd` set this up). Neve
 - 2026-12-25: **module 2 written**: the editor. On a virtual Linux screen a small PO was translated and exported with it;
   not seen on Windows yet. Module 2 is done when Guido has delivered a small file with it (`tools/editor.cmd`).
 - 2026-12-25: Guido tried module 2 on Windows: it works; tags he could not check, since plain texts had none.
-- 2026-12-25: **module 3 written**: TMs, with PO files whose ids are names and tags by rule. Compared with the answer key
+- 2026-12-25: **module 3 written**: TMs, and tags by rule. Compared with the answer key
   and seen on a virtual Linux screen; not seen on Windows yet. **Next: module 4**, once Guido has used it.
+- 2026-12-25: Guido put module 3 on GitHub and asked for module 4. A `msgid` is always the source: the guess that it holds
+  names was a misunderstanding and is gone.
+- 2026-12-25: **module 4 written**: the everyday formats. Compared with the answer key; translated Office files opened in
+  LibreOffice, not in Office, memoQ or Phrase yet. **Next: module 5**, once Guido has tried it with his own documents.

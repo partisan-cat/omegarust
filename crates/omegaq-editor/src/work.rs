@@ -39,6 +39,8 @@ pub struct Facts {
     pub target: Option<Language>,
     /// How often each ready-made rule finds something in its texts.
     pub found: [usize; READY.len()],
+    /// It is a table with a column for each language.
+    pub is_table: bool,
 }
 
 /// Segments whose translation is another one than the matches know.
@@ -503,16 +505,48 @@ impl Work {
         let Some(document) = self.document() else {
             return Ok(());
         };
-        let bytes = self.project.export(document.id, &self.language)?;
-        let wrong = |e: std::io::Error| Error::new("file.not_written", &[&to.display(), &e]);
-        if let Some(folder) = to.parent() {
-            std::fs::create_dir_all(folder).map_err(wrong)?;
-        }
-        let mut other = to.as_os_str().to_owned();
-        other.push(".new");
-        std::fs::write(&other, bytes).map_err(wrong)?;
-        std::fs::rename(&other, to).map_err(wrong)
+        write_whole(to, &self.project.export(document.id, &self.language)?)
     }
+
+    /// Where a table with all languages goes; `None` when the document has no place for them.
+    pub fn export_all_path(&self) -> Option<PathBuf> {
+        let document = self.document()?;
+        if !self.project.holds_all(document.id).ok()? {
+            return None;
+        }
+        let name = Path::new(&document.name);
+        let codes: Vec<&str> = self.project.targets().map(Language::code).collect();
+        let name = format!(
+            "{} - {}.{}",
+            name.file_stem()?.to_string_lossy(),
+            codes.join(" "),
+            name.extension()?.to_string_lossy()
+        );
+        Some(self.path.parent()?.join(name))
+    }
+
+    /// Writes the document with the translations into every language of the project.
+    pub fn export_all(&self, to: &Path) -> Result<()> {
+        let Some(document) = self.document() else {
+            return Ok(());
+        };
+        let bytes = self
+            .project
+            .export_together(document.id, &self.languages())?;
+        write_whole(to, &bytes)
+    }
+}
+
+/// Writes a file whole or not at all.
+fn write_whole(to: &Path, bytes: &[u8]) -> Result<()> {
+    let wrong = |e: std::io::Error| Error::new("file.not_written", &[&to.display(), &e]);
+    if let Some(folder) = to.parent() {
+        std::fs::create_dir_all(folder).map_err(wrong)?;
+    }
+    let mut other = to.as_os_str().to_owned();
+    other.push(".new");
+    std::fs::write(&other, bytes).map_err(wrong)?;
+    std::fs::rename(&other, to).map_err(wrong)
 }
 
 impl Work {
@@ -659,11 +693,13 @@ fn add(project: &mut Project, files: &[Incoming]) -> Result<()> {
 
 /// Looks at a file, for the window where it is put in a project. `None` when it cannot be read: that is said when it
 /// goes in.
-pub fn facts(file: &Path) -> Option<Facts> {
+pub fn facts(file: &Path, source: &Language, targets: &[Language]) -> Option<Facts> {
     let bytes = std::fs::read(file).ok()?;
     let format = Format::of(file, &bytes)?;
-    let options = format.suggested(&bytes);
-    let contents = format.read(&bytes, &options).ok()?;
+    // what is guessed is guessed again when it goes in, for the languages that it has then
+    let options = Options::default();
+    let settled = format.settled(&bytes, &options, source, targets).ok()?;
+    let contents = format.read(&bytes, &settled).ok()?;
     let units = contents.units.iter();
     Some(Facts {
         format,
@@ -675,6 +711,7 @@ pub fn facts(file: &Path) -> Option<Facts> {
                 .map(|u| &u.source),
         ),
         options,
+        is_table: settled.table.is_some(),
         source: contents.source_language,
         target: contents.target_language,
     })
@@ -876,11 +913,10 @@ mod tests {
         let file = folder.0.join("n.po");
         std::fs::write(
             &file,
-            "msgid \"menu.a\"\nmsgstr \"Open {0}\"\n\nmsgid \"menu.b\"\nmsgstr \"<b>Close</b>\"\n",
+            "msgid \"Open {0}\"\nmsgstr \"\"\n\nmsgid \"<b>Close</b>\"\nmsgstr \"\"\n",
         )
         .unwrap();
-        let facts = facts(&file).unwrap();
-        assert!(facts.options.po_names);
+        let facts = facts(&file, &"en".parse().unwrap(), &[]).unwrap();
         assert_eq!(facts.found.iter().sum::<usize>(), 3);
         let path = folder.0.join("p.omegaq");
         let (en, es) = ("en".parse().unwrap(), "es".parse().unwrap());

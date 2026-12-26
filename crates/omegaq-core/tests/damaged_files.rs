@@ -61,31 +61,83 @@ fn spoil(bytes: &mut Vec<u8>, chance: &mut Chance) {
     }
 }
 
+/// A package with one of its parts spoiled.
+fn spoil_part(bytes: &[u8], chance: &mut Chance) -> Vec<u8> {
+    use std::io::{Cursor, Read as _, Write as _};
+    let mut from = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut to = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let names: Vec<String> = from
+        .file_names()
+        .map(|n| n.unwrap().into_owned())
+        .filter(|n| !n.contains("media") && !n.contains("theme"))
+        .collect();
+    let which = &names[chance.below(names.len())];
+    for i in 0..from.len() {
+        let mut part = from.by_index(i).unwrap();
+        let name = part.name().unwrap().into_owned();
+        let mut text = Vec::new();
+        part.read_to_end(&mut text).unwrap();
+        if name == *which {
+            spoil(&mut text, chance);
+        }
+        to.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        to.write_all(&text).unwrap();
+    }
+    to.finish().unwrap().into_inner()
+}
+
 #[test]
 fn nothing_crashes_the_readers() {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/answer-key/formats");
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let folder = here.join("../../tools/answer-key/formats");
     let mut chance = Chance(0x5EED_0F01);
-    let options = Options::default();
-    let target = "ar".parse().unwrap();
-    let (mut read, mut refused) = (0, 0);
-    for name in ["corners.po", "corners.xlf", "plural-context.po", "tags.xlf"] {
-        let path = folder.join(name);
+    let (source, target) = ("en".parse().unwrap(), "ar".parse().unwrap());
+    for (name, times) in [
+        ("corners.po", 1500),
+        ("corners.xlf", 1500),
+        ("plural-context.po", 1500),
+        ("tags.xlf", 1500),
+        ("android.xml", 1500),
+        ("resources.resx", 500),
+        ("small.json", 1500),
+        ("list.yaml", 1500),
+        ("layout.html", 1500),
+        ("page.html", 100),
+        ("text.txt", 500),
+        ("languages.csv", 1500),
+        ("memoq.mqxliff", 500),
+        ("phrase.mxliff", 500),
+        ("languages.xlsx", 150),
+        ("small.xlsx", 150),
+        ("small.docx", 150),
+        ("small.pptx", 60),
+    ] {
+        let (mut read, mut refused) = (0, 0);
+        let own = here.join("tests/files").join(name);
+        let path = if own.exists() { own } else { folder.join(name) };
         let good = std::fs::read(&path).unwrap();
         let format = Format::of(&path, &good).unwrap();
-        for _ in 0..1500 {
-            let mut bytes = good.clone();
-            spoil(&mut bytes, &mut chance);
-            let Ok(contents) = format.read(&bytes, &options) else {
+        for i in 0..times {
+            let packed = good.starts_with(b"PK");
+            let bytes = if packed && i % 5 > 0 {
+                spoil_part(&good, &mut chance)
+            } else {
+                let mut bytes = good.clone();
+                spoil(&mut bytes, &mut chance);
+                bytes
+            };
+            let targets = std::slice::from_ref(&target);
+            let options = format.settled(&bytes, &Options::default(), &source, targets);
+            let read_it = |o: &Options| format.read(&bytes, o);
+            let Ok(contents) = options.as_ref().map_err(Clone::clone).and_then(read_it) else {
                 refused += 1;
                 continue;
             };
+            let options = options.unwrap();
             read += 1;
-            assert_eq!(
-                format
-                    .write(&bytes, &options, &target, &Changes::new())
-                    .unwrap(),
-                bytes
-            );
+            let nothing = format.write(&bytes, &options, &target, &Changes::new());
+            assert_eq!(nothing.unwrap(), bytes);
             let changes: Changes = contents
                 .units
                 .iter()
@@ -95,22 +147,36 @@ fn nothing_crashes_the_readers() {
                     text.push_text(&u.source);
                     let change = Change {
                         parts: vec![Some(text); u.parts.len().max(1)],
-                        complete: true,
                         level: 1,
+                        ..Change::of(Text::default())
                     };
                     (u.key.clone(), change)
                 })
                 .collect();
             // what was written is read again, with every translation in it
-            let written = format.write(&bytes, &options, &target, &changes).unwrap();
-            let again = format.read(&written, &options);
-            let again = again.unwrap_or_else(|e| {
+            let keep = |e: &dyn std::fmt::Display| -> ! {
                 std::fs::write(std::env::temp_dir().join("omegaq-damaged"), &bytes).unwrap();
                 panic!("{name}: {e}")
-            });
-            assert_eq!(again.units.len(), contents.units.len(), "{name}");
+            };
+            let written = match format.write(&bytes, &options, &target, &changes) {
+                Ok(w) => w,
+                // the encoding that the damage says may have no room for it
+                Err(e) if e.key == "encoding.missing" => continue,
+                Err(e) => keep(&e),
+            };
+            let again = match format.read(&written, &options) {
+                Ok(a) => a,
+                Err(e) => keep(&e),
+            };
+            if again.units.len() != contents.units.len() {
+                keep(&format!(
+                    "{} units, then {}",
+                    contents.units.len(),
+                    again.units.len()
+                ));
+            }
         }
+        eprintln!("{name}: {read} read, {refused} refused");
+        assert!(read > 0);
     }
-    eprintln!("{read} read, {refused} refused");
-    assert!(read > 500 && refused > 100);
 }

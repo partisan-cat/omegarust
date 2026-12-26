@@ -120,6 +120,18 @@ impl Text {
         });
     }
 
+    /// The text with the code of each tag in its place, as the file has it.
+    #[must_use]
+    pub fn written(&self) -> String {
+        self.pieces().fold(String::new(), |mut out, piece| {
+            out.push_str(match piece {
+                Piece::Chars(s) => s,
+                Piece::Tag(t) => &t.code,
+            });
+            out
+        })
+    }
+
     pub fn push_text(&mut self, other: &Self) {
         self.chars.push_str(&other.chars);
         self.tags.extend(other.tags.iter().cloned());

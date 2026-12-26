@@ -1037,6 +1037,19 @@ impl Editor {
                     );
                 }
             }
+            Command::ExportAll => {
+                self.save_typed(cx);
+                let Some(o) = &self.open else {
+                    return;
+                };
+                let Some(to) = o.work.export_all_path() else {
+                    return self.say_bad(t("export.not_a_table"), cx);
+                };
+                let done = o.work.export_all(&to);
+                if self.tell(done, cx).is_some() {
+                    self.say_with_file(tw("export.done", &[&to.display()]), &to, cx);
+                }
+            }
             Command::CloseProject => self.close_project(window, cx),
             Command::Settings => self.open_settings(window, cx),
         }

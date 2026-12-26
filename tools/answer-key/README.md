@@ -21,6 +21,7 @@ or the Java version change.
 | `tm/analysis-*.json` | the analysis of the nine English documents against each TM |
 | `tm/words.jsonl`, `tm/concordance.jsonl` | how texts are cut into words; 148 concordance searches |
 | `tm/stems-en.txt`, `tm/stems-es.txt` | every text of both TMs with the words that Lucene compares it by (`stems/StemKey.java`, added for module 3) |
+| `columns/columns.jsonl` | what the column guesser says of 1,500 tables and 2,620 headings (`columns/Key.java`, added for module 4) |
 | `qa/<document>.jsonl` | QA findings on the translations in the documents, with the terms of `terms.tsv` |
 | `qa/cases*.jsonl` | 1,200 pairs, each with a known fault or none, and the findings |
 
@@ -43,6 +44,8 @@ Projects: `en-es` (nine documents), `en-es-plain-excel` (the workbook read as pl
   gets from another document of the project.
 - Checked on 2026-12-24: the 31,304 segments of `en-es` and the files written untranslated are the same as those of the
   program itself started in the normal way; made twice, the key is the same.
+- `columns/Dump.java` made `crates/omegaq-core/data/language-names.txt` and `language-samples.txt` from the Multilingual
+  filter (version of 2026-11-06), whose classes it reads.
 - The three `corners` files were written for module 1 and added to the key later the same day.
 - The Rust tests that use the key are `crates/omegaq-core/tests/answer_key_*.rs`. Where there is no key (on GitHub) they
   say "skipped" and pass.

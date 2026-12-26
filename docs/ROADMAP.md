@@ -214,8 +214,7 @@ The trial grid is replaced by a real editor on the real core.
 one text has one hit more. The analysis of nine documents gives the same segments in each band, and the same added,
 edited and deleted words. A made-up TM of 1,000,000 entries: the test program held 34 MB in all, half of the searches
 took under 1.6 ms and 95 of 100 under 3.4 ms, on Linux with 2 processors. With it came two things that Guido asked for
-after module 2: PO files whose ids are names, and tags marked by ready-made rules or one of your own (the rest of the
-regex tags stays in module 5).
+after module 2: tags marked by ready-made rules or one of your own (the rest of the regex tags stays in module 5).
 
 ### 4. Everyday file formats
 
@@ -227,6 +226,12 @@ regex tags stays in module 5).
 **memoQ:** [Supported formats](https://docs.memoq.com/current/en/Concepts/concepts-supported-source-document-form.html), [import settings](https://docs.memoq.com/current/en/Workspace/document-import-settings.html).
 
 **Done when** each format passes the same round-trip test you have today, and ten of your own real documents open correctly in Word, Excel, PowerPoint, memoQ or Phrase afterwards.
+
+**Built on 25 December 2026**; Guido has not used it yet. Fourteen formats: Word, Excel, PowerPoint, HTML, JSON, XML,
+Android, RESX, properties, YAML, plain text, CSV/TSV, MQXLIFF, MXLIFF, beside PO and XLIFF. The samples give the texts of
+Java, every difference being explained in the tests; the column guesser gives the same answer for 1,500 tables and 2,620
+headings. The translated Office files were opened in LibreOffice, not yet in Office, memoQ or Phrase: that, and ten of
+Guido's own documents, is what is left.
 
 ### 5. Terms, tags and QA
 
@@ -405,7 +410,7 @@ This is not legal advice.
 
 ### Still needed for later modules
 
-- The Multilingual filter’s source, which is outside the main source folder (module 4).
+- The Multilingual filter’s source, only if it is newer than the one inside the Java app: module 4 follows that one.
 - Real Trados files: TTX, SDLXLIFF and SDLPPX (module 12). Your notes list them as missing too.
 
 ## Appendix: where each current feature goes

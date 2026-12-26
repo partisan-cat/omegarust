@@ -5,7 +5,7 @@ use std::path::Path;
 
 use rusqlite::{OptionalExtension as _, params};
 
-use super::{DocumentId, Project, now, place, tags_of};
+use super::{DocumentId, Project, now, person_id, place, tags_of};
 use crate::{
     Error, Language, Result, Text,
     formats::{Contents, Format, Options, Unit},
@@ -57,6 +57,9 @@ impl Project {
     ) -> Result<Added> {
         let format = Format::of(Path::new(name), bytes)
             .ok_or_else(|| Error::new("document.format", &[&name]))?;
+        // what is guessed now is kept, so that the file is always read the same way
+        let to: Vec<Language> = self.targets.iter().map(|(_, l)| l.clone()).collect();
+        let options = &format.settled(bytes, options, &self.source, &to)?;
         let contents = format.read(bytes, options)?;
         if self.document(name)?.is_some() {
             return Err(Error::new("document.twice", &[&name]));
@@ -77,6 +80,7 @@ impl Project {
             targets.push((id, takes, rules, forms));
         }
 
+        let targets_of = self.targets.clone();
         let (tx, person) = self.change()?;
         tx.execute(
             "INSERT INTO documents (name, format, options, rules, added_at, added_by, bytes) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -144,10 +148,30 @@ impl Project {
                 segments += ids.len();
             }
 
+            let mut by = None;
             for (language, takes, rules, _) in &targets {
                 if !takes {
                     continue;
                 }
+                let one;
+                let unit = if unit.targets.is_empty() {
+                    unit
+                } else {
+                    let code = targets_of.iter().find(|(id, _)| id == language);
+                    let of = |l: &Option<Language>| match l {
+                        Some(l) => code.is_some_and(|(_, c)| c == l),
+                        None => targets_of.len() == 1,
+                    };
+                    one = Unit {
+                        target: unit
+                            .targets
+                            .iter()
+                            .find(|(l, _)| of(l))
+                            .map(|(_, t)| t.clone()),
+                        ..unit.clone()
+                    };
+                    &one
+                };
                 let Some((whole, parts)) = translations(unit, ranges.len(), rules.as_deref())
                 else {
                     continue;
@@ -175,6 +199,17 @@ impl Project {
                         "INSERT INTO translations (segment, language, origin, {columns}) VALUES (?, ?, 'file', ?, ?)"
                     ))?
                     .execute(params![segment, language, part.chars(), tags_of(&part)])?;
+                    // confirmed in the file: by whom it says, and by those before
+                    for step in 1..=unit.level.min(3) {
+                        let by = match by {
+                            Some(by) => by,
+                            None => *by.insert(person_id(&tx, &unit.by)?),
+                        };
+                        tx.prepare_cached(&format!(
+                            "UPDATE translations SET by{step} = ?, at{step} = ? WHERE segment = ? AND language = ?"
+                        ))?
+                        .execute(params![by, now(), segment, language])?;
+                    }
                 }
             }
         }
@@ -189,6 +224,10 @@ impl Project {
 
     /// Whether the file's translations are for this language.
     fn takes(&self, contents: &Contents, target: &Language) -> bool {
+        // a table says for each translation which language it is
+        if contents.units.iter().any(|u| !u.targets.is_empty()) {
+            return true;
+        }
         match &contents.target_language {
             // es-AR goes to es-AR if the project has it, else to every Spanish
             Some(l) if self.targets.iter().any(|(_, t)| t == l) => l == target,

@@ -106,6 +106,7 @@ const TABS: [(&str, &[Group]); 3] = [
                     Command::AddDocuments,
                     Command::Export,
                     Command::ExportTo,
+                    Command::ExportAll,
                     Command::MarkTags,
                 ],
             },

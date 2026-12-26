@@ -60,10 +60,8 @@ says otherwise. They are copied here one by one, when the module that needs them
   in its segment. It is always one segment; Java cut it at the "?" of its plural rule. What is typed there stays: a
   `Language` of the target language, and `Plural-Forms` if they were changed, also when they have another number of
   forms (the segments of the plurals follow at once). What was left as in the original is set for the target.
-- **PO files whose ids are names** (Guido, 2026-12-25: both kinds come in): the English in `msgstr` is the source, the
-  `msgid` the segment's name, and the translation takes the place of the English. The file is looked at to tell which
-  kind it is, and one can say otherwise when adding it. What is not translated stays in English. An entry without
-  English shows its name, so that somebody sees it.
+- **A `msgid` is always the source text** (Guido, 2026-12-25). For an hour or two of module 3 the program guessed that some
+  PO files have names there; that guess is gone. Which part of an entry is what comes with the options of the formats.
 - **Not yet:** choosing what each PO comment is for (context, length limit), as Java's PO fields; it comes with the
   import options.
 
@@ -121,3 +119,46 @@ says otherwise. They are copied here one by one, when the module that needs them
 - **TMX** in and out, any encoding; names and neighbours as memoQ writes them. A damaged file leaves the TM as it was.
 - **Not yet:** a TM editor and settings per TM (module 7); the tag weight and weighted words of the analysis (module 7);
   automatic insertion of the best match when a segment is opened.
+
+## Everyday file formats (module 4, 2026-12-25)
+
+- **Only what is translated is written.** Every format goes back into the file's own bytes: with nothing translated the
+  file is the same to the last byte, and in Word, Excel and PowerPoint the other parts of the package are not even
+  unpacked. Java writes most of these files a little differently.
+- **What is guessed when a document comes in is kept with it** (the columns, the fields, the encoding), so that it is always
+  read the same way, also by a later version.
+- **JSON and XML** are made of entries with fields: text, name (context ID), comment, length limit. Java's guess is used, and
+  each field can be set by hand. Texts of a list under a name are taken too (Java left them out), and texts that are in no
+  entry are listed, so that nobody misses them.
+- **Tables** (Excel, CSV, TSV): Java's column guesser, with the same answers. New: a language without a column gets a new one
+  when the file is exported, with its code above it. A cell that has a translation or a length limit is one segment; the
+  others are cut into sentences.
+- **An Excel file is a table only if its headings say so** (a source, and a translation or a name). Otherwise it is a
+  document, and all its texts are translated. One can choose the other. Java took every Excel file for a table.
+- **Word and PowerPoint**: the look that most of a paragraph has is the text's own, and every other one is a pair of tags
+  with a readable name (`<b>`, `<link>`). Differences that nobody sees (language, spelling marks, the spacing of letters)
+  make no tags: the Arabic sample has 384 pairs, where Java had 5,471. Links or formats around a whole paragraph make none.
+  - The table of contents is not translated twice: its lines get the translations of the headings.
+  - The names that Office gives to pictures and the prompts of slide layouts ("Click to edit...") are no texts;
+    alternative texts are.
+  - For Arabic, Hebrew and the like, paragraphs, tables and slides turn to the right; from those into other languages, to
+    the left. Bold, italics and size have a second name in Word for these scripts, which is set too.
+  - Tracked changes count as accepted in the paragraphs that are translated. Accept or reject them before.
+- **Excel documents**: a text that many cells share is one segment. The names of the columns of a table, and the formulas
+  that use them, follow the translated headings; otherwise Excel says that the file is damaged. Formulas are worked out
+  again when the file is opened.
+- **HTML**: titles, alternative texts, buttons, the description for search engines. `translate="no"` is kept out. The language
+  and the direction of the page change.
+- **Android**: the names of the strings are their context IDs, the comments their notes; `translatable="false"` stays out;
+  `\'` is shown as `'`. Java took the comments for texts. Plural forms are those that the file has.
+- **YAML**: numbers, yes and no are no texts. What is written is read once more, so that a translation with a colon does not
+  break the file.
+- **memoQ and Phrase**: memoQ's segments stay as they are. Confirmations come in with the person's name and go out as memoQ's
+  statuses (translator, reviewer 1, reviewer 2); Phrase's never further than the step the file is for. Locked rows are left
+  out, as in Java. Rows that nobody touched keep their status and history.
+- **Encodings**: UTF-8 unless the file says another one; text, CSV and HTML that are not valid UTF-8 are read as
+  windows-1252, old properties as ISO 8859-1. One can choose another.
+- **Libraries**: `zip` and `flate2` (packages), `saphyr-parser` (YAML), all MIT or Apache-2.0.
+- **Not yet:** which PO comment is what; the root key of Rails' YAML (`en:`) stays `en:`; more plural forms than the file has,
+  in Android; comments and hidden texts of Office files; regex tags in pairs (module 5); INI, subtitles and OpenDocument
+  (module 12).

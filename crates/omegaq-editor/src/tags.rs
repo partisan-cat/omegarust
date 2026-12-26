@@ -93,10 +93,7 @@ pub fn right_to_left(text: &Text, language: &Language) -> bool {
     let first = text.chars().chars().find(|c| c.is_alphabetic());
     match first {
         Some(c) => matches!(c as u32, 0x590..=0x8FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF),
-        None => matches!(
-            language.base(),
-            "ar" | "he" | "fa" | "ur" | "yi" | "ps" | "sd" | "ug" | "dv" | "ckb"
-        ),
+        None => language.is_rtl(),
     }
 }
 

@@ -265,13 +265,15 @@ fn unescape(raw: &str) -> Text {
         }
     }
     out.push_str(&normal(&plain));
-    out.with_literals(|s| {
-        PRINTF
-            .as_ref()
-            .map(|p| p.find_iter(s).map(|m| m.range()).collect())
-            .unwrap_or_default()
-    })
-    .renumbered()
+    out.with_literals(placeholders).renumbered()
+}
+
+/// Where a text has `%s`, `%1$d`...
+pub(super) fn placeholders(s: &str) -> Vec<std::ops::Range<usize>> {
+    PRINTF
+        .as_ref()
+        .map(|p| p.find_iter(s).map(|m| m.range()).collect())
+        .unwrap_or_default()
 }
 
 fn escape(text: &Text) -> String {
@@ -626,42 +628,6 @@ pub(super) fn read(bytes: &[u8], options: &Options) -> Result<Contents> {
     })
 }
 
-/// Whether the ids look like names and the translations like the texts themselves.
-pub(super) fn has_names(bytes: &[u8]) -> bool {
-    let Ok(scan) = scan(bytes, &Options::default()) else {
-        return false;
-    };
-    let (mut names, mut all) = (0, 0);
-    for (entry, _) in scan.entries.iter().filter(|(e, _)| !e.is_header()) {
-        let (Some(id), Some(s)) = (&entry.id, entry.str(None)) else {
-            continue;
-        };
-        if s.raw.is_empty() {
-            continue;
-        }
-        all += 1;
-        names += usize::from(id.raw != s.raw && is_name(&id.raw));
-    }
-    all > 0 && names * 10 >= all * 9
-}
-
-/// "menu.open", "MENU_OPEN", "menuOpen", "4711": not something to read.
-fn is_name(id: &str) -> bool {
-    let inside = |s: &str| {
-        let mut before = None;
-        s.chars().any(|c| {
-            let camel = before.is_some_and(char::is_lowercase) && c.is_uppercase();
-            let joins = before.is_some_and(char::is_alphanumeric) && "._-/:#[".contains(c);
-            before = Some(c);
-            camel || joins || c.is_ascii_digit()
-        })
-    };
-    !id.is_empty()
-        && !id.contains(char::is_whitespace)
-        && !id.ends_with(['.', '!', '?', ':', '…'])
-        && (inside(id) || (id.len() > 1 && !id.contains(char::is_lowercase)))
-}
-
 pub(super) fn plural_forms(bytes: &[u8], header: Option<&str>, target: &Language) -> Result<u8> {
     let scan = scan(bytes, &Options::default())?;
     let original = scan.header().map(|(_, h)| h).unwrap_or_default();
@@ -834,7 +800,7 @@ mod tests {
         Change {
             parts: vec![Some(Text::from(text))],
             complete,
-            level: 0,
+            ..Change::of(Text::default())
         }
     }
 
@@ -1026,11 +992,10 @@ mod tests {
                     msgctxt \"m\"\nmsgid \"menu.open\"\nmsgstr \"Open %s\"\n\n#, fuzzy\nmsgid \"MENU_CLOSE\"\nmsgstr \"Close\"\n\n\
                     msgid \"files\"\nmsgid_plural \"files.n\"\nmsgstr[0] \"%d file\"\nmsgstr[1] \"%d files\"\n\n\
                     msgid \"menu.missing\"\nmsgstr \"\"\n";
-        let options = Format::Po.suggested(file.as_bytes());
-        assert!(!options.po_names, "one in four is only a word");
-        let many = file.replace("\"files\"", "\"files.1\"");
-        let options = Format::Po.suggested(many.as_bytes());
-        assert!(options.po_names && !has_names(FILE.as_bytes()));
+        let options = Options {
+            po_names: true,
+            ..Options::default()
+        };
         let c = Format::Po.read(file.as_bytes(), &options).unwrap();
         assert_eq!(c.source_language, "en".parse().ok());
         assert_eq!(c.target_language, None);

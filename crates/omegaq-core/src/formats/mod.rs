@@ -4,18 +4,43 @@
 //! A format reads a file into [`Unit`]s, and writes the changed ones into **the file's own bytes**. What nobody
 //! translated stays as it was, to the last byte.
 
+mod android;
+mod columns;
 pub mod encoding;
+pub mod fields;
+mod headers;
+mod html;
+mod inline;
+mod json;
 pub mod marks;
+mod memoq;
+mod office;
+mod package;
+mod phrase;
+mod plain;
 pub mod po;
+mod properties;
+mod records;
+mod resx;
+mod runs;
+mod sheets;
+pub mod table;
+mod tree;
 pub mod xliff;
 pub(crate) mod xml;
+mod yaml;
 
 use std::{collections::HashMap, ops::Range, path::Path};
+
+use fields::{Field, Fields, Walk};
+use table::{Grid, Table};
 
 use serde::{Deserialize, Serialize};
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 pub use marks::Mark;
+
+use encoding::Decoded;
 
 use crate::{Error, Language, Result, Text, segmentation::Pattern};
 
@@ -27,6 +52,33 @@ pub enum Format {
     Po,
     /// XLIFF 1.0 to 1.2.
     Xliff,
+    /// memoQ's bilingual files.
+    Memoq,
+    /// Those of Phrase TMS (Memsource).
+    Phrase,
+    /// JSON, also with comments, and Flutter's ARB.
+    Json,
+    /// XML made of records.
+    Xml,
+    /// Android's `strings.xml`.
+    Android,
+    /// The resources of .NET.
+    Resx,
+    /// Java properties.
+    Properties,
+    Yaml,
+    /// Plain text.
+    Text,
+    /// Web pages.
+    Html,
+    /// Word documents.
+    Word,
+    /// PowerPoint presentations.
+    PowerPoint,
+    /// Excel: a table with a column for each language, or a document.
+    Excel,
+    /// Tables in plain text: CSV and TSV.
+    Csv,
 }
 
 /// How a document is read. Kept with it, since writing it back needs the same reading.
@@ -35,10 +87,35 @@ pub enum Format {
 pub struct Options {
     /// PO: the header (project, dates, plural forms) is a segment, as in the Java version.
     pub po_header: bool,
-    /// PO: the ids are names ("menu.open") and the translations are the texts to translate.
+    /// PO: the ids are names ("menu.open") and the translations are the texts to translate. Nothing sets it by itself:
+    /// a `msgid` is the source text unless a person says otherwise.
     pub po_names: bool,
     /// What stays as it is in the texts, whatever the format says.
     pub marks: Vec<Mark>,
+    /// The encoding of a file that does not say it: plain text, properties.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
+    /// JSON and XML: what each field is. Guessed if it is not here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fields: Option<Fields>,
+    /// Excel and CSV: what each column is. Without it, an Excel file is a document.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table: Option<Table>,
+    /// Excel: a document, also if it looks like a table with a column for each language.
+    pub whole_file: bool,
+    /// Plain text: every line is a paragraph; without it, an empty line ends one.
+    pub each_line: bool,
+}
+
+/// The fields of a file, to choose what each one is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldList {
+    /// What can be a record, the most frequent first.
+    pub records: Vec<String>,
+    pub record: Option<String>,
+    pub fields: Vec<Field>,
+    /// Texts of the file that are in no record.
+    pub left_out: Vec<Field>,
 }
 
 impl Default for Options {
@@ -47,6 +124,11 @@ impl Default for Options {
             po_header: true,
             po_names: false,
             marks: Vec::new(),
+            encoding: None,
+            fields: None,
+            table: None,
+            whole_file: false,
+            each_line: false,
         }
     }
 }
@@ -92,6 +174,8 @@ pub struct Unit {
     pub form: Option<u8>,
     pub source: Text,
     pub target: Option<Text>,
+    /// A file with several languages has a translation into each; `None` is the only one of the project.
+    pub targets: Vec<(Option<Language>, Text)>,
     /// The file marks its translation as a guess.
     pub fuzzy: bool,
     /// The source the translation was made for, when the file says that it has changed since.
@@ -103,6 +187,10 @@ pub struct Unit {
     pub whole: bool,
     /// Segments the file already cut; they are not cut again.
     pub parts: Vec<Part>,
+    /// How far the file says that its translation is confirmed: 0 nobody, 1 the translator, 2 and 3 the reviewers.
+    pub level: u8,
+    /// Who confirmed it, as the file says.
+    pub by: String,
 }
 
 impl Unit {
@@ -118,7 +206,8 @@ impl Unit {
         }
         let source = &self.source;
         let targets = self.parts.iter_mut().filter_map(|p| p.target.as_mut());
-        for target in targets.chain(&mut self.target) {
+        let others = self.targets.iter_mut().map(|(_, t)| t);
+        for target in targets.chain(&mut self.target).chain(others) {
             *target = target.marked(rules, &[]).0.marks_like(source);
         }
     }
@@ -142,6 +231,21 @@ pub struct Change {
     pub complete: bool,
     /// How far it is confirmed: 0 nobody, 1 the translator, 2 and 3 the reviewers.
     pub level: u8,
+    /// Who confirmed it last.
+    pub by: String,
+}
+
+impl Change {
+    /// A whole translation that nobody has confirmed.
+    #[must_use]
+    pub fn of(text: Text) -> Self {
+        Self {
+            parts: vec![Some(text)],
+            complete: true,
+            level: 0,
+            by: String::new(),
+        }
+    }
 }
 
 /// The changed units, by [`Unit::key`].
@@ -162,17 +266,68 @@ pub fn is_header(key: &str) -> bool {
 }
 
 impl Format {
+    pub const ALL: [Self; 16] = [
+        Self::Po,
+        Self::Xliff,
+        Self::Memoq,
+        Self::Phrase,
+        Self::Json,
+        Self::Xml,
+        Self::Android,
+        Self::Resx,
+        Self::Properties,
+        Self::Yaml,
+        Self::Text,
+        Self::Html,
+        Self::Word,
+        Self::PowerPoint,
+        Self::Excel,
+        Self::Csv,
+    ];
+
     /// The format of a file, by its name and what it starts with.
     #[must_use]
     pub fn of(path: &Path, bytes: &[u8]) -> Option<Self> {
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-        match ext.as_str() {
-            "po" | "pot" => Some(Self::Po),
-            "xlf" | "xliff" => Some(Self::Xliff),
-            // also the name of many other things
-            "xml" if xliff::looks_like(bytes) => Some(Self::Xliff),
-            _ => None,
-        }
+        let start = || {
+            let start = &bytes[..bytes.len().min(16384)];
+            String::from_utf8_lossy(start).replace('\0', "")
+        };
+        let xliff = |start: &str| {
+            if memoq::looks_like(start) {
+                Self::Memoq
+            } else if phrase::looks_like(start) {
+                Self::Phrase
+            } else {
+                Self::Xliff
+            }
+        };
+        Some(match ext.as_str() {
+            "po" | "pot" => Self::Po,
+            "xlf" | "xliff" => xliff(&start()),
+            "mqxliff" | "mqxlz" => Self::Memoq,
+            "mxliff" => Self::Phrase,
+            // the name of many things
+            "xml" => {
+                let start = start();
+                match xml::first_element(&start)? {
+                    "xliff" => xliff(&start),
+                    first if android::looks_like(first) => Self::Android,
+                    _ => Self::Xml,
+                }
+            }
+            "json" | "arb" | "json5" | "jsonc" => Self::Json,
+            "resx" | "resw" => Self::Resx,
+            "properties" => Self::Properties,
+            "yml" | "yaml" => Self::Yaml,
+            "txt" | "text" => Self::Text,
+            "html" | "htm" | "xhtml" | "xht" => Self::Html,
+            "docx" | "docm" | "dotx" => Self::Word,
+            "pptx" | "pptm" | "potx" | "ppsx" => Self::PowerPoint,
+            "xlsx" | "xlsm" | "xltx" => Self::Excel,
+            "csv" | "tsv" => Self::Csv,
+            _ => return None,
+        })
     }
 
     #[must_use]
@@ -180,16 +335,36 @@ impl Format {
         match self {
             Self::Po => "po",
             Self::Xliff => "xliff",
+            Self::Memoq => "memoq",
+            Self::Phrase => "phrase",
+            Self::Json => "json",
+            Self::Xml => "xml",
+            Self::Android => "android",
+            Self::Resx => "resx",
+            Self::Properties => "properties",
+            Self::Yaml => "yaml",
+            Self::Text => "text",
+            Self::Html => "html",
+            Self::Word => "word",
+            Self::PowerPoint => "powerpoint",
+            Self::Excel => "excel",
+            Self::Csv => "csv",
         }
     }
 
     /// # Errors
     /// When the name is not one that [`Self::name`] gives.
     pub fn from_name(name: &str) -> Result<Self> {
-        [Self::Po, Self::Xliff]
+        Self::ALL
             .into_iter()
             .find(|f| f.name() == name)
             .ok_or_else(|| Error::new("format.unknown", &[&name]))
+    }
+
+    /// Whether the file says how far each translation is confirmed.
+    #[must_use]
+    pub fn has_levels(self) -> bool {
+        matches!(self, Self::Memoq | Self::Phrase)
     }
 
     /// Reads a file.
@@ -198,9 +373,42 @@ impl Format {
     /// When the file is not what its name says.
     pub fn read(self, bytes: &[u8], options: &Options) -> Result<Contents> {
         let rules = marks::compile(&options.marks)?;
+        let one_language = |units| {
+            Ok(Contents {
+                units,
+                ..Contents::default()
+            })
+        };
         let mut contents = match self {
             Self::Po => po::read(bytes, options),
             Self::Xliff => xliff::read(bytes),
+            Self::Memoq => memoq::read(bytes),
+            Self::Phrase => phrase::read(bytes),
+            Self::Json | Self::Xml => {
+                let (_, walk) = self.walk(bytes)?;
+                let fields = options.fields.clone();
+                let fields = fields.unwrap_or_else(|| fields::guess(&walk));
+                let units = fields::units(&walk, &fields).into_iter();
+                one_language(units.map(|(u, _)| u).collect())
+            }
+            Self::Android => android::read(bytes).and_then(one_language),
+            Self::Resx => resx::read(bytes).and_then(one_language),
+            Self::Properties => properties::read(bytes, options).and_then(one_language),
+            Self::Yaml => yaml::read(bytes, options).and_then(one_language),
+            Self::Text => plain::read(bytes, options).and_then(one_language),
+            Self::Html => html::read(bytes, options).map(|(units, source_language)| Contents {
+                units,
+                source_language,
+                target_language: None,
+            }),
+            Self::Csv | Self::Excel if options.table.is_some() => {
+                let table = options.table.clone().unwrap_or_default();
+                Ok(table::read(&table::grid(self, bytes, options)?, &table))
+            }
+            Self::Word | Self::PowerPoint | Self::Excel => {
+                office::read(bytes, self).and_then(one_language)
+            }
+            Self::Csv => Err(Error::new("table.none", &[])),
         }?;
         if !rules.is_empty() {
             let units = contents.units.iter_mut();
@@ -211,13 +419,111 @@ impl Format {
         Ok(contents)
     }
 
-    /// The options that a file seems to want.
-    #[must_use]
-    pub fn suggested(self, bytes: &[u8]) -> Options {
-        Options {
-            po_names: self == Self::Po && po::has_names(bytes),
-            ..Options::default()
+    fn walk(self, bytes: &[u8]) -> Result<(Decoded, Walk)> {
+        if self == Self::Json {
+            let file = Decoded::new(bytes, None)?;
+            let walk = json::walk(&file.text)?;
+            Ok((file, walk))
+        } else {
+            let file = xml::decode(bytes)?;
+            let walk = records::walk(&file.text)?;
+            Ok((file, walk))
         }
+    }
+
+    /// The options with everything in them that is guessed from the file, so that it is always read the same way.
+    ///
+    /// # Errors
+    /// As [`Self::read`].
+    pub fn settled(
+        self,
+        bytes: &[u8],
+        options: &Options,
+        source: &Language,
+        targets: &[Language],
+    ) -> Result<Options> {
+        let mut options = options.clone();
+        if matches!(self, Self::Text | Self::Csv)
+            && options.encoding.is_none()
+            && Decoded::new(bytes, None).is_err()
+        {
+            // what Windows writes when nobody says otherwise
+            options.encoding = Some("windows-1252".into());
+        }
+        if matches!(self, Self::Excel | Self::Csv) && options.table.is_none() && !options.whole_file
+        {
+            let (table, likely) = Table::guess(&self.grid(bytes, &options)?, source, targets);
+            options.table = (self == Self::Csv || likely).then_some(table);
+        }
+        if matches!(self, Self::Json | Self::Xml) && options.fields.is_none() {
+            options.fields = Some(fields::guess(&self.walk(bytes)?.1));
+        }
+        Ok(options)
+    }
+
+    /// The fields of a JSON or XML file, with what they are in these options or are guessed to be; `None` for other
+    /// formats.
+    ///
+    /// # Errors
+    /// As [`Self::read`].
+    pub fn fields(self, bytes: &[u8], options: &Options) -> Result<Option<FieldList>> {
+        if !matches!(self, Self::Json | Self::Xml) {
+            return Ok(None);
+        }
+        let (_, walk) = self.walk(bytes)?;
+        let fields = options.fields.clone();
+        let fields = fields.unwrap_or_else(|| fields::guess(&walk));
+        Ok(Some(FieldList {
+            records: fields::records(&walk),
+            fields: fields::list(&walk, &fields),
+            left_out: fields::left_out(&walk, &fields),
+            record: fields.record,
+        }))
+    }
+
+    /// What the columns of a table seem to be, also if it looks like a document.
+    ///
+    /// # Errors
+    /// As [`Self::read`].
+    pub fn table(
+        self,
+        bytes: &[u8],
+        options: &Options,
+        source: &Language,
+        targets: &[Language],
+    ) -> Result<Table> {
+        Ok(Table::guess(&self.grid(bytes, options)?, source, targets).0)
+    }
+
+    /// Whether a file read like this has a place for each language, so that one file can hold all of them.
+    #[must_use]
+    pub fn holds_all(self, options: &Options) -> bool {
+        let replaces = |t: &Table| {
+            let mut columns = t
+                .sheets
+                .iter()
+                .filter(|s| s.translate)
+                .flat_map(|s| &s.columns);
+            columns.any(|c| c.role == table::Role::Replace)
+        };
+        matches!(self, Self::Excel | Self::Csv)
+            && options.table.as_ref().is_some_and(|t| !replaces(t))
+    }
+
+    /// The cells of a table, to choose what each column is.
+    ///
+    /// # Errors
+    /// As [`Self::read`].
+    pub fn grid(self, bytes: &[u8], options: &Options) -> Result<Grid> {
+        table::grid(self, bytes, options)
+    }
+
+    /// What the fields seem to be when a person says what a record is.
+    ///
+    /// # Errors
+    /// As [`Self::read`].
+    pub fn fields_for(self, bytes: &[u8], record: Option<&str>) -> Result<Fields> {
+        Ok(fields::guess_for(&self.walk(bytes)?.1, record))
     }
 
     /// How many plural forms the file has once translated into a language; `None` when it has no such thing.
@@ -233,7 +539,7 @@ impl Format {
     ) -> Result<Option<u8>> {
         match self {
             Self::Po => po::plural_forms(bytes, header, target).map(Some),
-            Self::Xliff => Ok(None),
+            _ => Ok(None),
         }
     }
 
@@ -254,8 +560,55 @@ impl Format {
         match self {
             Self::Po => po::write(bytes, options, target, changes),
             Self::Xliff => xliff::write(bytes, target, changes),
+            Self::Memoq => memoq::write(bytes, changes),
+            Self::Phrase => phrase::write(bytes, changes),
+            Self::Json | Self::Xml => {
+                let (file, walk) = self.walk(bytes)?;
+                let fields = options.fields.clone();
+                let fields = fields.unwrap_or_else(|| fields::guess(&walk));
+                let put = if self == Self::Json {
+                    json::put
+                } else {
+                    records::put
+                };
+                let text = fields::write(&file.text, &walk, &fields, changes, |v, new| {
+                    put(&file, v, new)
+                });
+                file.encode(&text)
+            }
+            Self::Android => android::write(bytes, changes),
+            Self::Resx => resx::write(bytes, changes),
+            Self::Properties => properties::write(bytes, options, changes),
+            Self::Yaml => yaml::write(bytes, changes),
+            Self::Text => plain::write(bytes, options, changes),
+            Self::Html => html::write(bytes, options, target, changes),
+            Self::Csv | Self::Excel if options.table.is_some() => {
+                table::write(self, bytes, options, target, changes)
+            }
+            Self::Csv => Err(Error::new("table.none", &[])),
+            Self::Word | Self::PowerPoint | Self::Excel => {
+                office::write(bytes, self, target, changes)
+            }
         }
     }
+}
+
+/// The time as memoQ writes it: `2026-12-25T18:00:00Z`.
+fn stamp() -> String {
+    let seconds = crate::project::now() / 1000;
+    let (days, rest) = (seconds.div_euclid(86400), seconds.rem_euclid(86400));
+    // Howard Hinnant's days-to-civil
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let (h, m, s) = (rest / 3600, rest / 60 % 60, rest % 60);
+    format!("{year:04}-{month:02}-{day:02}T{h:02}:{m:02}:{s:02}Z")
 }
 
 /// Makes the keys different: the second "a" becomes "a" + U+0001 + "2".
@@ -309,6 +662,30 @@ fn edited(text: &str, mut edits: Vec<(Range<usize>, String)>) -> String {
 mod tests {
     use super::*;
 
+    /// The file with these translations for its units, in order.
+    pub fn fill(format: Format, bytes: &[u8], to: &[&str]) -> Vec<u8> {
+        let options = Options::default();
+        let units = format.read(bytes, &options).unwrap().units;
+        assert_eq!(units.len(), to.len());
+        let changes = units
+            .iter()
+            .zip(to)
+            .map(|(u, t)| (u.key.clone(), Change::of(Text::from_spelled(t, &u.source))))
+            .collect();
+        format
+            .write(bytes, &options, &"es".parse().unwrap(), &changes)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_time_as_memoq_writes_it() {
+        let now = stamp();
+        assert!(
+            now.starts_with("20") && now.len() == 20 && now.ends_with('Z'),
+            "{now}"
+        );
+    }
+
     #[test]
     fn formats_by_name_and_contents() {
         let of = |name: &str, bytes: &[u8]| Format::of(Path::new(name), bytes);
@@ -318,9 +695,16 @@ mod tests {
             of("a.xml", b"<?xml version='1.0'?>\n<xliff version='1.2'>"),
             Some(Format::Xliff)
         );
-        assert_eq!(of("a.xml", b"<resources/>"), None);
+        assert_eq!(of("a.xml", b"<resources/>"), Some(Format::Android));
+        assert_eq!(of("a.xml", b"<!-- x --><Texts/>"), Some(Format::Xml));
+        assert_eq!(of("a.xml", b"nothing"), None);
+        assert_eq!(of("a.exe", b"MZ"), None);
+        assert_eq!(
+            of("a.xlf", b"<xliff xmlns:mq=\"MQXliff\">"),
+            Some(Format::Memoq)
+        );
         assert_eq!(of("po", b""), None);
-        for f in [Format::Po, Format::Xliff] {
+        for f in Format::ALL {
             assert_eq!(Format::from_name(f.name()), Ok(f));
         }
     }

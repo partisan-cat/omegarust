@@ -7,7 +7,7 @@ use rusqlite::params;
 
 use super::{DocumentId, Origin, Project, Segment, from_place, text_from};
 use crate::{
-    Language, Result, Text,
+    Error, Language, Result, Text,
     formats::{Change, Changes, Format},
     segmentation::between,
     workflow::Step,
@@ -29,7 +29,14 @@ impl Project {
     /// # Errors
     /// When there is no such document or language, or the document's encoding has no room for a character.
     pub fn export(&self, document: DocumentId, language: &Language) -> Result<Vec<u8>> {
-        let target = self.target(language)?;
+        self.export_together(document, std::slice::from_ref(language))
+    }
+
+    /// The document with the translations into all of these languages in it: a table with a column for each.
+    ///
+    /// # Errors
+    /// As [`Self::export`]; and for more than one language when the document has no place for them.
+    pub fn export_together(&self, document: DocumentId, languages: &[Language]) -> Result<Vec<u8>> {
         let options = self.options(document)?;
         let (format, bytes) = self.db.query_row(
             "SELECT format, bytes FROM documents WHERE id = ?",
@@ -37,20 +44,49 @@ impl Project {
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
         )?;
         let format = Format::from_name(&format)?;
+        if languages.len() > 1 && !format.holds_all(&options) {
+            return Err(Error::new("export.one", &[]));
+        }
+        languages.iter().try_fold(bytes, |bytes, language| {
+            let changes = self.changes(document, format, language)?;
+            format.write(&bytes, &options, language, &changes)
+        })
+    }
 
+    /// Whether one file can hold the document in all languages.
+    ///
+    /// # Errors
+    /// When there is no such document.
+    pub fn holds_all(&self, document: DocumentId) -> Result<bool> {
+        let format: String = self.db.query_row(
+            "SELECT format FROM documents WHERE id = ?",
+            [document],
+            |r| r.get(0),
+        )?;
+        Ok(Format::from_name(&format)?.holds_all(&self.options(document)?))
+    }
+
+    fn changes(
+        &self,
+        document: DocumentId,
+        format: Format,
+        language: &Language,
+    ) -> Result<Changes> {
+        let target = self.target(language)?;
         let units = self.units(document, target)?;
         let places = self.places(document)?;
         let segments = self.segments(document, language)?;
+        let levels = format.has_levels();
         let mut changes = Changes::new();
         for of_unit in segments.chunk_by(|a, b| a.unit == b.unit) {
             let Some(unit) = of_unit.first().and_then(|s| units.get(&s.unit)) else {
                 continue;
             };
-            if let Some(change) = change(unit, of_unit, &places, &self.source, language) {
+            if let Some(change) = change(unit, of_unit, &places, levels, &self.source, language) {
                 changes.insert(unit.key.clone(), change);
             }
         }
-        format.write(&bytes, &options, language, &changes)
+        Ok(changes)
     }
 
     fn units(&self, document: DocumentId, target: i64) -> Result<HashMap<i64, Unit>> {
@@ -99,6 +135,7 @@ fn change(
     unit: &Unit,
     segments: &[Segment],
     places: &HashMap<i64, (usize, usize)>,
+    levels: bool,
     source: &Language,
     target: &Language,
 ) -> Option<Change> {
@@ -108,6 +145,11 @@ fn change(
         .filter(|&step| segments.iter().all(|s| s.confirmations().has(step)))
         .map(|step| step as u8 + 1)
         .max()
+        .unwrap_or_default();
+    let by = usize::from(level)
+        .checked_sub(1)
+        .and_then(|step| segments.first()?.confirmed[step].as_ref())
+        .map(|c| c.by.clone())
         .unwrap_or_default();
     let as_in_file = segments
         .iter()
@@ -120,6 +162,7 @@ fn change(
             parts,
             complete,
             level,
+            by,
         });
     }
     if segments.iter().all(|s| s.translation.is_none()) {
@@ -128,6 +171,7 @@ fn change(
             parts: vec![None],
             complete: false,
             level: 0,
+            by,
         });
     }
     if as_in_file && complete {
@@ -135,11 +179,12 @@ fn change(
         return unit
             .file
             .as_ref()
-            .filter(|_| level > 0)
+            .filter(|_| level > 0 || levels)
             .map(|(text, _)| Change {
                 parts: vec![Some(text.clone())],
                 complete,
                 level,
+                by,
             });
     }
     let mut whole = Text::default();
@@ -161,5 +206,6 @@ fn change(
         parts: vec![Some(whole)],
         complete,
         level,
+        by,
     })
 }

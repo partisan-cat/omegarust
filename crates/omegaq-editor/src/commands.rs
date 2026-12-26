@@ -36,6 +36,7 @@ pub enum Command {
     AddDocuments,
     Export,
     ExportTo,
+    ExportAll,
     CloseProject,
     Settings,
     Concordance,
@@ -78,7 +79,7 @@ const fn about(
     }
 }
 
-const ALL: [About; 32] = [
+const ALL: [About; 33] = [
     about(Command::Confirm, "confirm", "ctrl-enter", "circle-check"),
     about(
         Command::TakeBack,
@@ -128,6 +129,7 @@ const ALL: [About; 32] = [
     about(Command::AddDocuments, "add_documents", "", "files"),
     about(Command::Export, "export", "ctrl-d", "file-output"),
     about(Command::ExportTo, "export_to", "ctrl-shift-s", "save"),
+    about(Command::ExportAll, "export_all", "", "languages"),
     about(Command::CloseProject, "close_project", "", "folder-x"),
     about(Command::Settings, "settings", "ctrl-,", "settings"),
     about(Command::Concordance, "concordance", "ctrl-k", "text-search"),

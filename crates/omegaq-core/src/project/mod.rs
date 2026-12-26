@@ -293,13 +293,17 @@ impl Project {
     /// Starts a change made by the person who works in the project.
     fn change(&mut self) -> Result<(Savepoint<'_>, i64)> {
         let tx = self.db.savepoint()?;
-        tx.prepare_cached("INSERT OR IGNORE INTO people (name) VALUES (?)")?
-            .execute([&self.person])?;
-        let person = tx
-            .prepare_cached("SELECT id FROM people WHERE name = ?")?
-            .query_row([&self.person], |r| r.get(0))?;
+        let person = person_id(&tx, &self.person)?;
         Ok((tx, person))
     }
+}
+
+/// The id of a person, who is put in the project if they are new.
+fn person_id(db: &Connection, name: &str) -> Result<i64> {
+    db.prepare_cached("INSERT OR IGNORE INTO people (name) VALUES (?)")?
+        .execute([name])?;
+    let mut q = db.prepare_cached("SELECT id FROM people WHERE name = ?")?;
+    Ok(q.query_row([name], |r| r.get(0))?)
 }
 
 /// Milliseconds since 1970.

@@ -318,7 +318,7 @@ fn each_document_is_cut_its_own_way() {
         srx: srx.replace(';', ","),
     };
     assert_eq!(count("d.po", &other).unwrap_err().key, "rules.twice");
-    assert_eq!(count("d.docx", &own).unwrap_err().key, "document.format");
+    assert_eq!(count("d.exe", &own).unwrap_err().key, "document.format");
     assert_eq!(count("d.xlf", &own).unwrap_err().key, "xliff.wrong");
     assert_eq!(p.documents().unwrap().len(), 3);
 }

@@ -24,8 +24,8 @@ use gpui_kit::{
     *,
 };
 use omegaq_core::{
-    Error,
-    formats::{Mark, marks::READY},
+    Error, Language,
+    formats::{Mark, Options, marks::READY},
     project::{Document, Overwrite},
     tm::{
         Fill, Filling, Memory, Wanted,
@@ -37,6 +37,7 @@ use omegaq_core::{
 use crate::{
     editor::{Editor, Page},
     matches::{Stop, apply, lock},
+    reading::{Reading, has_settings},
     texts::{language, t, tw},
     work::{Facts, Incoming, facts},
 };
@@ -85,6 +86,8 @@ impl Marking {
 pub struct Coming {
     pub files: Vec<(PathBuf, Option<Facts>)>,
     pub marking: Marking,
+    /// The file whose settings are shown.
+    pub reading: Option<Reading>,
 }
 
 impl Coming {
@@ -92,15 +95,21 @@ impl Coming {
         Self {
             files: Vec::new(),
             marking: Marking::new(window, cx),
+            reading: None,
         }
     }
 
     /// Adds a file, and the rules that surely find tags in it. What it says about itself; `None` if it is there.
-    pub fn add(&mut self, file: PathBuf) -> Option<&Facts> {
+    pub fn add(
+        &mut self,
+        file: PathBuf,
+        source: &Language,
+        targets: &[Language],
+    ) -> Option<&Facts> {
         if self.files.iter().any(|(f, _)| *f == file) {
             return None;
         }
-        let known = facts(&file);
+        let known = facts(&file, source, targets);
         if let Some(f) = &known {
             let m = &mut self.marking;
             for (i, r) in READY.iter().enumerate() {
@@ -110,6 +119,22 @@ impl Coming {
         }
         self.files.push((file, known));
         self.files.last()?.1.as_ref()
+    }
+
+    /// Reads a file in another way from now on.
+    pub fn set_options(&mut self, file: usize, options: Options) {
+        if let Some((_, Some(facts))) = self.files.get_mut(file) {
+            facts.options = options;
+        }
+    }
+
+    /// The first table among the files from this one on: its columns are worth a look.
+    pub fn first_table(&self, from: usize) -> Option<usize> {
+        let tables = |f: &Facts| f.is_table;
+        let mut files = self.files.iter().enumerate().skip(from);
+        files
+            .find(|(_, (_, f))| f.as_ref().is_some_and(tables))
+            .map(|(i, _)| i)
     }
 
     pub fn ready(&self, cx: &App) -> Result<Vec<Incoming>, Error> {
@@ -276,12 +301,25 @@ impl Editor {
             self.enter_page(Page::Add, window, cx);
             self.coming = Some(Coming::new(window, cx));
         }
+        let (source, targets) = self.coming_languages(cx);
         if let Some(coming) = &mut self.coming {
+            let before = coming.files.len();
             for file in files {
-                coming.add(file);
+                coming.add(file, &source, &targets);
+            }
+            if let Some(table) = coming.first_table(before) {
+                self.look_at(table, cx);
             }
         }
         cx.notify();
+    }
+
+    /// The languages of the project that files are coming into, or those that are typed for a new one.
+    pub fn coming_languages(&self, cx: &App) -> (Language, Vec<Language>) {
+        if let Some(o) = &self.open {
+            return (o.work.source_language().clone(), o.work.languages());
+        }
+        self.new_languages(cx)
     }
 
     fn add_coming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -330,12 +368,9 @@ impl Editor {
         };
         let mut out = Vec::new();
         for (i, (path, facts)) in coming.files.iter().enumerate() {
+            let settings = facts.as_ref().is_some_and(|f| has_settings(f.format));
+            let shown = coming.reading.as_ref().filter(|r| r.file == i);
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let is_po = facts
-                .as_ref()
-                .is_some_and(|f| f.format == omegaq_core::formats::Format::Po);
-            let names = facts.as_ref().is_some_and(|f| f.options.po_names);
-            let this = cx.entity().downgrade();
             out.push(
                 div()
                     .py(px(3.))
@@ -346,7 +381,22 @@ impl Editor {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(name.into_owned())
+                            .child(div().flex_1().min_w_0().child(name.into_owned()))
+                            .when(settings, |d| {
+                                d.child(
+                                    Button::new(("reading", i))
+                                        .ghost()
+                                        .xsmall()
+                                        .label(t(if shown.is_some() {
+                                            "read.hide"
+                                        } else {
+                                            "read.show"
+                                        }))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.show_reading(i, cx);
+                                        })),
+                                )
+                            })
                             .child(
                                 Button::new(("remove", i))
                                     .ghost()
@@ -355,30 +405,13 @@ impl Editor {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(coming) = &mut this.coming {
                                             coming.files.remove(i);
+                                            coming.reading = None;
                                         }
                                         cx.notify();
                                     })),
                             ),
                     )
-                    .when(is_po, |d| {
-                        d.child(
-                            Checkbox::new(("names", i))
-                                .label(t("add.po_names"))
-                                .checked(names)
-                                .on_change(move |on, _, cx| {
-                                    this.update(cx, |this, cx| {
-                                        let file = this.coming.as_mut();
-                                        if let Some((_, Some(f))) =
-                                            file.and_then(|c| c.files.get_mut(i))
-                                        {
-                                            f.options.po_names = *on;
-                                        }
-                                        cx.notify();
-                                    })
-                                    .ok();
-                                }),
-                        )
-                    })
+                    .children(shown.map(|r| self.reading_form(r, cx)))
                     .into_any_element(),
             );
         }

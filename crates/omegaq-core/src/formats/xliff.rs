@@ -11,24 +11,9 @@ use super::{
     Change, Changes, Contents, Note, NoteKind, Part, Unit, edited,
     encoding::Decoded,
     normal, unique_keys,
-    xml::{attribute, attribute_place, escape, reference},
+    xml::{self, attribute, attribute_place, escape, reference},
 };
 use crate::{Error, Language, Result, TagKind, Text, text::Piece};
-
-/// Whether an XML file is XLIFF: its first element says so.
-#[must_use]
-pub fn looks_like(bytes: &[u8]) -> bool {
-    let start = &bytes[..bytes.len().min(4096)];
-    let start = String::from_utf8_lossy(start).replace('\0', "");
-    let mut reader = Reader::from_str(&start);
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(e)) => return e.local_name().as_ref() == "xliff",
-            Ok(Event::Eof | Event::Empty(_)) | Err(_) => return false,
-            Ok(_) => {}
-        }
-    }
-}
 
 /// A `<file>` of the file.
 #[derive(Debug, Clone, Default)]
@@ -94,16 +79,8 @@ fn wrong(e: &dyn std::fmt::Display) -> Error {
     Error::new("xliff.wrong", &[e])
 }
 
-fn decode(bytes: &[u8]) -> Result<Decoded> {
-    let start = String::from_utf8_lossy(&bytes[..bytes.len().min(200)]).into_owned();
-    let declared = start
-        .split_once("?>")
-        .and_then(|(d, _)| Some(d[attribute_place(d, "encoding")?].to_owned()));
-    Decoded::new(bytes, declared.as_deref())
-}
-
 fn scan(bytes: &[u8]) -> Result<Scan> {
-    let file = decode(bytes)?;
+    let file = xml::decode(bytes)?;
     let text = file.text.as_str();
     let mut reader = Reader::from_str(text);
     let mut stack: Vec<Level> = Vec::new();
@@ -754,8 +731,8 @@ mod tests {
                     .map(|p| mark(&unit.source.slice(p.source.clone())))
                     .collect()
             },
-            complete: true,
             level: 1,
+            ..Change::of(Text::default())
         })
     }
 
@@ -866,8 +843,8 @@ mod tests {
         let u = read(f.as_bytes()).unwrap().units;
         let change = Change {
             parts: vec![Some(Text::from("ñ字"))],
-            complete: true,
             level: 3,
+            ..Change::of(Text::default())
         };
         let changes = Changes::from([(u[0].key.clone(), change)]);
         let out = write(f.as_bytes(), &"zh".parse().unwrap(), &changes).unwrap();
@@ -878,10 +855,6 @@ mod tests {
 
     #[test]
     fn files_that_are_something_else() {
-        assert!(looks_like(
-            b"<?xml version='1.0'?><!-- x --><xliff version='1.2'>"
-        ));
-        assert!(!looks_like(b"<a><xliff/></a>"));
         assert_eq!(read(b"<a/>").err().unwrap().key, "xliff.wrong");
         assert_eq!(
             read(b"<xliff version='2.0'/>").err().unwrap().key,

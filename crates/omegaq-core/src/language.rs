@@ -97,6 +97,38 @@ impl Language {
         !matches!(self.base(), "zh" | "ja" | "bo")
     }
 
+    /// English, for when nothing else is known.
+    #[must_use]
+    pub fn english() -> Self {
+        Self("en".to_owned())
+    }
+
+    /// Whether it is written from right to left.
+    #[must_use]
+    pub fn is_rtl(&self) -> bool {
+        let mut parts = self.code().split(['-', '_']).skip(1);
+        match parts.find(|p| p.len() == 4) {
+            Some(script) => ["Arab", "Hebr", "Thaa", "Syrc", "Nkoo", "Adlm", "Rohg"]
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(script)),
+            None => matches!(
+                self.base(),
+                "ar" | "he"
+                    | "iw"
+                    | "fa"
+                    | "ur"
+                    | "yi"
+                    | "ps"
+                    | "sd"
+                    | "ug"
+                    | "dv"
+                    | "ckb"
+                    | "syr"
+                    | "nqo"
+            ),
+        }
+    }
+
     /// Whether the two are the same language, whatever the region.
     #[must_use]
     pub fn same_base(&self, other: &Self) -> bool {

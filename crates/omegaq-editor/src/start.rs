@@ -116,12 +116,15 @@ impl Editor {
 
     /// Adds documents to the new project; what they say about their languages fills the empty boxes.
     pub fn new_files(&mut self, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let known = self.new_languages(cx);
         let (Some(new), Some(coming)) = (&self.new_project, &mut self.coming) else {
             return;
         };
+        let (known_source, known_targets) = known;
+        let before = coming.files.len();
         for file in files {
             let stem = file.file_stem().map(|n| n.to_string_lossy().into_owned());
-            let Some(facts) = coming.add(file) else {
+            let Some(facts) = coming.add(file, &known_source, &known_targets) else {
                 continue;
             };
             let (source, target) = (facts.source.clone(), facts.target.clone());
@@ -142,7 +145,28 @@ impl Editor {
             fill(&new.source, source.map(|l| l.to_string()));
             fill(&new.targets, target.map(|l| l.to_string()));
         }
+        if let Some(table) = coming.first_table(before) {
+            self.look_at(table, cx);
+        }
         cx.notify();
+    }
+
+    /// The languages typed for a new project, or those of the last one.
+    pub fn new_languages(&self, cx: &App) -> (Language, Vec<Language>) {
+        let typed = |state: Option<&Entity<InputState>>, last: &str| {
+            let value = state.map(|s| s.read(cx).value()).unwrap_or_default();
+            let of = languages(&value).unwrap_or_default();
+            if of.is_empty() {
+                languages(last).unwrap_or_default()
+            } else {
+                of
+            }
+        };
+        let new = self.new_project.as_ref();
+        let source = typed(new.map(|n| &n.source), &self.settings.source);
+        let targets = typed(new.map(|n| &n.targets), &self.settings.targets);
+        let source = source.into_iter().next();
+        (source.unwrap_or_else(Language::english), targets)
     }
 
     fn project_path(&self, cx: &App) -> Option<PathBuf> {

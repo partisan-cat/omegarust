@@ -29,7 +29,6 @@ try.pseudo = 2. Exported with every segment marked: {0}
 try.again = 3. That file read again: {0} of {1} segments have their mark. {2}
 ok = OK
 not_ok = NOT OK: please tell Claude.
-import.names = Its ids are names, so the text to translate is taken from msgstr. (With --no-names, from msgid.)
 tags.done = {0}: {1} tags. What the ready-made rules find (* = in use):
 tm.import.done = {0}: {1} entries, {2} units left out (no text in one of the two languages).
 tm.import.languages = {0} does not exist yet. To make it, say its languages: --from en --to es-AR
@@ -60,3 +59,16 @@ pretranslate.done = {0} [{1}]: {2} filled, {3} of them confirmed, {4} left as th
 pretranslate.unclear = {0} were not confirmed because other matches are as good.
 rate.wrong = "{0}" is not a match rate. It goes from 50 to 102.
 overwrite.wrong = "{0}": say nothing, filled or unconfirmed.
+read.both = The file is read as a document or as a table, not both.
+read.sheet = There is no sheet "{0}". There are: {1}
+read.column = "{0}" does not say what a column is. Write it like B=source, C=es-AR or A=id.
+read.field = "{0}" does not say what a field is. Write it like text=translate or id=id.
+read.no_field = There is no field "{0}". There are: {1}
+read.unknown = This version does not read files like {0}.
+look.head = {0}: {1}, {2} texts
+look.encoding = Encoding: {0}. With --encoding NAME, another one.
+look.record = Record: {0}. Could also be: {1}
+look.left_out = Not translated, since it is in no record: {0} ({1} times), {2}
+look.document = It is read as a document. With --as-table, as a table with a column for each language.
+look.sheet = Sheet "{0}"
+look.sheet.not = Sheet "{0}", not translated

@@ -4,6 +4,7 @@
 mod args;
 mod commands;
 mod memories;
+mod reading;
 
 use std::{process::ExitCode, sync::LazyLock};
 
@@ -37,6 +38,7 @@ mod tests {
         let code = concat!(
             include_str!("commands.rs"),
             include_str!("memories.rs"),
+            include_str!("reading.rs"),
             include_str!("args.rs"),
             include_str!("main.rs")
         );
