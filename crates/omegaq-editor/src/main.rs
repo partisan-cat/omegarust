@@ -6,6 +6,7 @@ mod commands;
 mod concordance;
 mod editor;
 mod grid;
+mod heights;
 mod look;
 mod matches;
 mod options;

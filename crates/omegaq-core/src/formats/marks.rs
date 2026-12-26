@@ -75,8 +75,9 @@ pub const READY: [Ready; 11] = [
     },
     Ready {
         name: "html",
-        example: "<b>  </b>  <br/>  <color=red>",
-        pattern: r"</?[A-Za-z][A-Za-z0-9_:.-]*(\s*=\s*[^<>]*|\s+[^<>]*)?/?>",
+        // "</>" closes whatever is open in Unreal's texts
+        example: "<b>  </b>  <br/>  <color=red>  </>",
+        pattern: r"</>|</?[A-Za-z][A-Za-z0-9_:.-]*(\s*=\s*[^<>]*|\s+[^<>]*)?/?>",
         sure: true,
     },
     Ready {

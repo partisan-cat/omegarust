@@ -84,6 +84,9 @@ says otherwise. They are copied here one by one, when the module that needs them
 - Icons: Lucide (ISC), the ones of the toolkit, not Tabler as in the Java version.
 - Three more free licences are allowed for libraries (`deny.toml`): 0BSD, CC0-1.0, BSL-1.0. The toolkit needs them, and
   they fit GPL-3.
+- **The scroll bar is about the whole document** (Guido, 2026-12-25), always there, and no longer or shorter while one
+  scrolls. Rows with a short text take one line; the others are laid out after opening, some in each picture (about 1 ms
+  a row), and have a guess until then. The toolkit's list alone only knows the rows it has drawn.
 - **Not yet:** recording LQA errors (the role only reads and comments); editing the tags themselves as text (Java's F7);
   the filter bar, find and replace, and closable panes come with their modules.
 

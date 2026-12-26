@@ -22,6 +22,7 @@ use omegaq_core::{
 use crate::{
     commands::{self, Command, Do, InsertMatch},
     concordance::Finder,
+    heights::{Heights, Key},
     look::Look,
     matches::Matches,
     pace::Pace,
@@ -74,6 +75,8 @@ pub struct Note {
 pub struct Open {
     pub work: Work,
     pub list: ListState,
+    /// Of all rows, also those never seen.
+    pub heights: Heights,
     pub active: usize,
     /// Rows chosen with Ctrl or Shift, for commands on several.
     pub chosen: BTreeSet<usize>,
@@ -81,7 +84,7 @@ pub struct Open {
     pub side: Side,
     /// The translation as it is in the box, not saved yet.
     pub typed: Option<Text>,
-    typed_at: Instant,
+    pub typed_at: Instant,
     settled_at: Instant,
     /// The source can be typed in, only to try something: it is never saved.
     pub fixing: bool,
@@ -126,6 +129,29 @@ pub struct Editor {
     pub pace: Pace,
     pub focus: FocusHandle,
     subscriptions: Vec<Subscription>,
+}
+
+impl Open {
+    /// What the heights of the rows depend on.
+    fn measure(&self, short: bool) {
+        let size = |t: &Text| (t.chars().len(), t.tags().len());
+        self.heights.set(self.work.segments().iter().map(|s| {
+            let target = s.target();
+            let key = Key {
+                id: s.id,
+                source: size(&s.source),
+                target: target.map(size).unwrap_or_default(),
+                short,
+            };
+            // the length, and tags that are missing or wrong, stand under the translation
+            let foot = s.max_length.is_some()
+                || target.is_some_and(|t| {
+                    let none = t.is_empty() || (t.tags().is_empty() && s.source.tags().is_empty());
+                    !none && !t.check_tags(&s.source).is_fine()
+                });
+            (key, &s.source, target, foot)
+        }));
+    }
 }
 
 impl Editor {
@@ -329,13 +355,13 @@ impl Editor {
         self.settings.opened(work.path().to_owned());
         self.save_settings(cx);
         window.set_window_title(&tw("app.title.project", &[&work.name()]));
-        let list = ListState::new(work.segments().len(), ListAlignment::Top, px(400.))
-            .with_uniform_item_height(px(30.));
+        let list = ListState::new(work.segments().len(), ListAlignment::Top, px(400.));
         self.open = Some(Open {
             progress: work.progress(),
             last_step: work.last_step(),
             work,
             list,
+            heights: Heights::default(),
             active: 0,
             chosen: BTreeSet::new(),
             anchor: 0,
@@ -350,6 +376,9 @@ impl Editor {
             matches: Matches::default(),
             closed: HashMap::new(),
         });
+        if let Some(o) = &self.open {
+            o.measure(self.settings.short_tags);
+        }
         self.new_project = None;
         self.coming = None;
         self.page = Page::Grid;
@@ -499,6 +528,7 @@ impl Editor {
         }
         o.closed.clear();
         o.chosen.clear();
+        o.measure(self.settings.short_tags);
         o.progress = o.work.progress();
         o.last_step = o.work.last_step();
         let row = row.unwrap_or(o.active);

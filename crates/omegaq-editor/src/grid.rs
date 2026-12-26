@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The page with the segments: source and translation side by side.
 
+use std::time::Instant;
+
 use gpui_kit::{
     component::{
         Icon, Sizable as _,
         button::{Button, ButtonVariants as _},
         input::{Copy, Cut, InlineTokenContext, Input, Paste, Textarea, TextareaState},
         menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
-        scroll::Scrollbar,
+        scroll::{Scrollbar, ScrollbarMode},
     },
     prelude::FluentBuilder as _,
     *,
@@ -21,6 +23,7 @@ use omegaq_core::{
 use crate::{
     commands::{Command, Do},
     editor::{Editor, Side},
+    heights::{Measures, WholeList, time_for},
     look::Look,
     matches::rate_colour,
     tags,
@@ -116,7 +119,10 @@ impl Editor {
             .then(|| self.side_pane(window, cx).into_any_element());
         let status = self.status(cx);
         let go_to = self.go_to.clone();
-        let list_state = self.open.as_ref().map(|o| o.list.clone());
+        let whole = self.open.as_ref().map(|o| WholeList {
+            list: o.list.clone(),
+            heights: o.heights.clone(),
+        });
         let head = |text: String| {
             div()
                 .flex_1()
@@ -163,8 +169,9 @@ impl Editor {
                         )
                     }),
             )
-            .when_some(list_state, |d, state| {
+            .when_some(whole, |d, whole| {
                 let rows = cx.processor(Self::row);
+                let measure = cx.processor(Self::measure_rows);
                 d.child(
                     div()
                         .id("grid")
@@ -173,7 +180,16 @@ impl Editor {
                         .relative()
                         .flex_1()
                         .min_h_0()
-                        .child(list(state.clone(), rows).size_full())
+                        .child(list(whole.list.clone(), rows).size_full())
+                        // between the list and its bar: here the rows in sight are laid out, and the bar is not
+                        .child(
+                            canvas(
+                                move |bounds, window, cx| measure(bounds.size.width, window, cx),
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
                         .child(
                             div()
                                 .absolute()
@@ -181,7 +197,7 @@ impl Editor {
                                 .right_0()
                                 .bottom_0()
                                 .w(px(14.))
-                                .child(Scrollbar::vertical(&state)),
+                                .child(Scrollbar::vertical(&whole).mode(ScrollbarMode::Always)),
                         )
                         .context_menu({
                             move |menu, _, _| {
@@ -471,6 +487,12 @@ impl Editor {
             )
         };
         let foot = self.foot(&row, &check, rtl.1, writable, cx);
+        let beside = |side| {
+            cx.listener(move |this: &mut Self, e: &MouseDownEvent, window, cx| {
+                this.press_beside(ix, side, e.modifiers, window, cx);
+            })
+        };
+        let (beside_source, beside_target) = (beside(Side::Source), beside(Side::Target));
         let size = self.settings.text_size;
         // laid over the cell: a frame of its own would move the text
         let frame = |on: bool| {
@@ -516,12 +538,14 @@ impl Editor {
             .child(gutter)
             .child(
                 cell()
+                    .on_mouse_down(MouseButton::Left, beside_source)
                     .text_color(look.text2)
                     .child(source)
                     .children(frame(at_source)),
             )
             .child(
                 cell()
+                    .on_mouse_down(MouseButton::Left, beside_target)
                     .text_color(if row.locked { look.text2 } else { look.text })
                     .child(target)
                     .children(foot)
@@ -542,6 +566,53 @@ impl Editor {
                 )
             })
             .into_any_element()
+    }
+
+    /// Finds out how high the rows are that nobody has seen, as many as there is time for, so that the scroll bar is
+    /// about the whole document.
+    fn measure_rows(&mut self, width: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+        let letter = self.settings.text_size;
+        let rate = if self.settings.match_column { RATE } else { 0. };
+        let Some(o) = &self.open else {
+            return;
+        };
+        let heights = o.heights.clone();
+        heights.measures(Measures {
+            width: width.into(),
+            // each cell has 8 at both sides and a line; and a little less than there is, to be sure
+            room: (f32::from(width) - GUTTER - rate) / 2. - 17. - 4.,
+            letter,
+        });
+        let mut seen = o.list.logical_scroll_top().item_ix;
+        while let Some(bounds) = o.list.bounds_for_item(seen) {
+            heights.learn(seen, bounds.size.height.into());
+            seen += 1;
+        }
+        let begun = Instant::now();
+        let typing = o.typed.as_ref().map(|_| o.typed_at);
+        let time = time_for(heights.is_new(), typing);
+        let space = size(AvailableSpace::Definite(width), AvailableSpace::MinContent);
+        while let Some(ix) = heights.wanted() {
+            if begun.elapsed() > time {
+                window.request_animation_frame();
+                return;
+            }
+            let id = self
+                .open
+                .as_ref()
+                .and_then(|o| o.work.get(ix))
+                .map(|s| s.id);
+            let height = self
+                .row(ix, window, cx)
+                .layout_as_root(space, window, cx)
+                .height;
+            heights.answer(ix, height.into());
+            // its boxes were only for this
+            if let (Some(o), Some(id)) = (&mut self.open, id) {
+                o.closed.remove(&(id, Side::Source));
+                o.closed.remove(&(id, Side::Target));
+            }
+        }
     }
 
     /// The number and the state: the only place that shows them.
@@ -644,6 +715,37 @@ impl Editor {
             o.anchor = ix;
             self.open_row(ix, Side::Target, None, window, cx);
         }
+        cx.notify();
+    }
+
+    /// A press in a cell where its text is not, as under a short translation of a long text: it is meant for the text.
+    fn press_beside(
+        &mut self,
+        ix: usize,
+        side: Side,
+        with: Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.prevent_default();
+        if with.secondary(cx) || with.shift {
+            return self.press_number(ix, with, window, cx);
+        }
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        if ix != o.active {
+            o.chosen.clear();
+            o.anchor = ix;
+            return self.open_row(ix, side, None, window, cx);
+        }
+        // a press on the text itself comes here too, when the text box is done with it: the caret stays where it is
+        o.side = side;
+        let text = match side {
+            Side::Source => &self.source,
+            Side::Target => &self.target,
+        };
+        text.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
     }
 

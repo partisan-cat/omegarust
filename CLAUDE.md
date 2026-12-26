@@ -64,3 +64,5 @@ Git's own data are in `C:\OmegaRust` (`tools/first-setup.cmd` set this up). Neve
   names was a misunderstanding and is gone.
 - 2026-12-25: **module 4 written**: the everyday formats. Compared with the answer key; translated Office files opened in
   LibreOffice, not in Office, memoQ or Phrase yet. **Next: module 5**, once Guido has tried it with his own documents.
+- 2026-12-25: Guido put module 4 on GitHub and asked for a scroll bar that is about the whole document: done. Also `</>`
+  (Unreal) is a tag, and a press beside the text of a cell opens it.
