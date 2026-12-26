@@ -1,0 +1,3 @@
+# Words that the dictionaries here lack, by language or region. Made for OmegaQ: ordinary words of programs and web pages.
+es-AR: podés
+es: backend blog clic click clics copyright deseleccionar deseleccionado deseleccionada desagrupar editable editables email emails frontend geolocalización hardware hashtag hashtags inicialización inicializar instalable navegable online plugin plugins predefinida predefinidas predefinido predefinidos previsualización previsualizaciones previsualizar redefinición redefinir redimensionar redimensionado redimensionable reescribible reintentar reintento reintentos renderizado renderizar seleccionable seleccionables smartphone smartphones subcarpeta subcarpetas subdominio subdominios submenú submenús tablet tablets wifi zoom

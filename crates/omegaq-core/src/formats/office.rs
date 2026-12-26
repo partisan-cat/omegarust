@@ -9,7 +9,7 @@ use std::{
 };
 
 use super::{
-    Changes, Format, Note, NoteKind, Unit, edited,
+    Changes, Format, Note, NoteKind, Unit, charts, edited,
     encoding::Decoded,
     fields::replaced,
     memoq::set,
@@ -49,6 +49,8 @@ struct Found {
     kind: Kind,
     /// See [`Part::echo`].
     echo: bool,
+    /// It is the same text of the file as one before it, with the same key.
+    again: bool,
 }
 
 /// The files that a part points to: what they are, and which.
@@ -236,6 +238,30 @@ fn note(place: &str) -> Vec<Note> {
         .collect()
 }
 
+/// The labels of a chart. Every series has those under the bars once more.
+fn labels(tree: &Tree<'_>, part: &Part) -> Vec<Found> {
+    let mut seen = HashSet::new();
+    let place = if part.place.is_empty() {
+        "chart".to_owned()
+    } else {
+        format!("{}, chart", part.place)
+    };
+    charts::labels(tree)
+        .into_iter()
+        .map(|l| Found {
+            unit: Unit {
+                key: format!("{}#{}", part.name, l.key),
+                source: Text::from(normal(&l.text).as_str()),
+                notes: note(&place),
+                ..Unit::default()
+            },
+            kind: Kind::Characters(l.place),
+            echo: false,
+            again: !seen.insert(l.key),
+        })
+        .collect()
+}
+
 /// The texts of a part, in its order.
 fn found(tree: &Tree<'_>, part: &Part) -> Vec<Found> {
     let mut out = Vec::new();
@@ -259,6 +285,7 @@ fn found(tree: &Tree<'_>, part: &Part) -> Vec<Found> {
                         },
                         kind: Kind::Characters(tree.node(id).inner.clone()),
                         echo: false,
+                        again: false,
                     });
                 }
                 continue;
@@ -288,6 +315,7 @@ fn found(tree: &Tree<'_>, part: &Part) -> Vec<Found> {
                         },
                         kind: Kind::Attribute(open.start + r.start..open.start + r.end),
                         echo: tree.is_inside(id, "mc:Fallback"),
+                        again: false,
                     });
                 }
                 continue;
@@ -314,6 +342,7 @@ fn found(tree: &Tree<'_>, part: &Part) -> Vec<Found> {
                 ..Unit::default()
             },
             kind: Kind::Paragraph(p),
+            again: false,
             // the same text once more: for older programs, or a line of the table of contents
             echo: part.echo
                 || tree.is_inside(id, "mc:Fallback")
@@ -323,6 +352,7 @@ fn found(tree: &Tree<'_>, part: &Part) -> Vec<Found> {
                         .contains("PAGEREF _Toc"),
         });
     }
+    out.extend(labels(tree, part));
     out
 }
 
@@ -409,7 +439,8 @@ pub(super) fn read(bytes: &[u8], format: Format) -> Result<Vec<Unit>> {
     let mut package = Package::open(bytes)?;
     for part in &parts {
         each(&mut package, part, Some(&originals), |_, _, found| {
-            out.extend(found.into_iter().filter(|f| !f.echo).map(|f| f.unit));
+            let own = found.into_iter().filter(|f| !f.echo && !f.again);
+            out.extend(own.map(|f| f.unit));
             Ok(())
         })?;
     }
@@ -490,8 +521,24 @@ pub(super) fn write(
     let originals = originals(&mut package, &all)?;
     let mut package = Package::open(bytes)?;
     all.sort_by_key(|p| p.echo);
+    let mut with_data = Vec::new();
     for part in &all {
         each(&mut package, part, Some(&originals), |file, tree, units| {
+            let labels = charts::labels(tree).into_iter();
+            let labels: Vec<_> = labels
+                .filter_map(|l| {
+                    let unit = Unit {
+                        key: format!("{}#{}", part.name, l.key),
+                        source: Text::from(normal(&l.text).as_str()),
+                        ..Unit::default()
+                    };
+                    let new = replaced(&unit, changes)?.written();
+                    Some((l, new))
+                })
+                .collect();
+            if !labels.is_empty() {
+                with_data.push((part.name.clone(), labels));
+            }
             let edits = part_with(file, tree, units, target, changes, &mut echoes);
             if let Some(mut edits) = edits {
                 if format == Format::Word {
@@ -504,6 +551,13 @@ pub(super) fn write(
             }
             Ok(())
         })?;
+    }
+    for (chart, labels) in &with_data {
+        let labels: Vec<_> = labels.iter().map(|(l, t)| (l, t.clone())).collect();
+        // what one sees is translated, also if the data cannot be
+        if let Ok(Some((name, bytes))) = charts::data(&mut package, chart, &labels) {
+            new.insert(name, bytes);
+        }
     }
     if format == Format::Word && !new.is_empty() {
         // it only has settings: if it is damaged, it was before

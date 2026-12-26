@@ -76,6 +76,11 @@ The language code `es-LA` in the TM is not standard: OmegaQ must take it as es-4
 - Licence: AGPL 3.0
 - SHA-256 `ba605309cf07cb3fb5ca821c7121688c6a64392c1ce34a3e8dc4d6da93deb264`
 
+## documents/11-lantern-keepers-en.pptx
+
+Made for OmegaQ on 2026-12-26, so it is not in the answer key. Nine slides (one hidden), each with one thing to look at:
+bold and the like, links, levels of a list, a table, a chart, grouped shapes, small buttons, notes.
+
 ## tm/tico19-en-es-LA.tmx
 
 - TMX 1.4, 3,071 units, English to Latin American Spanish

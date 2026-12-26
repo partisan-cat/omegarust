@@ -118,10 +118,11 @@ mod tests {
             }
         }
         let mut code = String::new();
-        sources(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-            &mut code,
-        );
+        // the texts of the small crate beside this one are here too
+        for dir in ["src", "../omegaq-net/src"] {
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
+            sources(&dir, &mut code);
+        }
         for key in TEXTS.keys() {
             assert!(code.contains(&format!("\"{key}\"")), "not used: {key}");
         }

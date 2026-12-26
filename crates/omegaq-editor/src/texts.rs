@@ -63,9 +63,18 @@ mod tests {
                 .iter()
                 .any(|p| key.starts_with(p));
             // of these the code, or the core, has only the end
-            let core = include_str!("../../omegaq-core/src/formats/marks.rs");
+            let core = concat!(
+                include_str!("../../omegaq-core/src/formats/marks.rs"),
+                include_str!("../../omegaq-core/src/formats/ready.rs"),
+                include_str!("../../omegaq-core/src/formats/detect.rs"),
+                include_str!("../../omegaq-core/src/pick.rs"),
+                include_str!("../../omegaq-core/src/limits/mod.rs"),
+            );
             let bands = include_str!("../../omegaq-core/src/tm/analysis.rs");
-            let core = [core, bands, include_str!("../../omegaq-core/src/face.rs")].concat();
+            let terms = include_str!("../../omegaq-core/src/terms/matching.rs");
+            let faces = include_str!("../../omegaq-core/src/face.rs");
+            let filter = include_str!("../../omegaq-core/src/filter.rs");
+            let core = [core, bands, faces, terms, filter].concat();
             let ends = [
                 "fill.",
                 "marks.",
@@ -73,6 +82,12 @@ mod tests {
                 "concordance.",
                 "pseudo.",
                 "face.",
+                "entry.",
+                "qa.",
+                "filter.",
+                "find.",
+                "pick.",
+                "limits.",
             ];
             let end = ends.iter().find_map(|p| key.strip_prefix(p));
             let end = end.map(|e| format!("\"{}\"", e.rsplit('.').next().unwrap()));

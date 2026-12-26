@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeMap, path::PathBuf};
 
-use omegaq_core::project::Unconfirmed;
+use omegaq_core::{files::person_folder, project::Unconfirmed};
 use serde::{Deserialize, Serialize};
 
 use crate::faces::Show;
@@ -49,6 +49,14 @@ pub struct Settings {
     pub side: bool,
     /// Each row shows the rate of its best match.
     pub match_column: bool,
+    /// The filter above the segments.
+    pub filter: bool,
+    /// Lines under words that no dictionary has.
+    pub spelling: bool,
+    /// QA asks LanguageTool.
+    pub grammar: bool,
+    /// Where it is: its `languagetool-server.jar`, or the address of a server.
+    pub languagetool: String,
     /// Keys that are not the usual ones: the command, and its key (empty: none).
     pub keys: BTreeMap<String, String>,
     /// The languages of the last new project: the next one often has the same.
@@ -73,6 +81,10 @@ impl Default for Settings {
             ribbon: true,
             side: true,
             match_column: true,
+            filter: true,
+            spelling: true,
+            grammar: false,
+            languagetool: String::new(),
             keys: BTreeMap::new(),
             source: "en".to_owned(),
             targets: String::new(),
@@ -91,11 +103,7 @@ impl Settings {
         if let Some(path) = std::env::var_os("OMEGAQ_SETTINGS") {
             return Some(path.into());
         }
-        let folder = std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| {
-            let home = PathBuf::from(std::env::var_os("HOME")?);
-            Some(home.join(".config"))
-        })?;
-        Some(folder.join("OmegaQ Rust").join("editor.json"))
+        Some(person_folder()?.join("editor.json"))
     }
 
     /// The saved ones; what is missing or unreadable is as at first.

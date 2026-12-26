@@ -10,6 +10,7 @@ use super::{
     delta::{Counts, Size, counts, size},
 };
 use crate::Text;
+use crate::files::csv_cell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Band {
@@ -153,19 +154,7 @@ impl Analysis {
 /// "characters", "tags", "added words", "edited words", "deleted words", "Document", "Total".
 #[must_use]
 pub fn csv(documents: &[(String, Bands)], word: &dyn Fn(&str) -> String) -> String {
-    let cell = |s: &str| {
-        // never a formula
-        let s = if s.starts_with(['=', '+', '-', '@']) {
-            format!("'{s}")
-        } else {
-            s.to_owned()
-        };
-        if s.contains([',', '"', '\n', '\r']) {
-            format!("\"{}\"", s.replace('"', "\"\""))
-        } else {
-            s
-        }
-    };
+    let cell = csv_cell;
     let name = |b: Band| match b {
         Band::Repetition => word("repetitions"),
         Band::NoMatch => word("no_match"),

@@ -306,7 +306,7 @@ fn an_older_project_gets_the_looks_of_its_texts() {
     assert_eq!(looks(&p), [true, false]);
     drop(p);
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("ALTER TABLE units DROP COLUMN look; PRAGMA user_version = 2;")
+    db.execute_batch("DROP TABLE term_bases; DROP TABLE qa_ignored; ALTER TABLE units DROP COLUMN look; ALTER TABLE units DROP COLUMN room; PRAGMA user_version = 2;")
         .unwrap();
     drop(db);
     let p = Project::open(&path, "Ana").unwrap();

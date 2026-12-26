@@ -223,6 +223,32 @@ impl View {
             .collect()
     }
 
+    /// The part of the box where a part of the text's characters is, `text` being the text it was made from.
+    pub fn part(&self, text: &Text, part: &Range<usize>) -> Range<usize> {
+        let (mut seen, mut place) = (0, 0);
+        let mut out = 0..0;
+        let mut tags = self.places.iter();
+        for piece in text.pieces() {
+            let (long, wide) = match piece {
+                Piece::Chars(s) => (s.len(), s.len()),
+                Piece::Tag(tag) => {
+                    let shown = tags.next().copied().flatten().is_some();
+                    let wide = if shown { tags::name(tag).len() } else { 0 };
+                    (omegaq_core::text::PLACE.len_utf8(), wide)
+                }
+            };
+            if (place..place + long).contains(&part.start) {
+                out.start = seen + (part.start - place).min(wide);
+            }
+            if (place + 1..=place + long).contains(&part.end) {
+                out.end = seen + (part.end - place).min(wide);
+            }
+            seen += wide;
+            place += long;
+        }
+        out.start..out.end.max(out.start)
+    }
+
     /// The look of the characters in a part of the box, or before the caret: what all of them have.
     pub fn face_of(&self, range: &Range<usize>, base: Face) -> Face {
         let looks = looks(&self.turns, self.value.len(), base);
@@ -755,6 +781,25 @@ mod tests {
         assert_eq!(v.face_of(&(2..2), Face::PLAIN), Face::PLAIN);
         assert_eq!(v.decorations(Face::PLAIN).len(), 1);
         assert_eq!(v.decorations(Face::ITALIC).len(), 3);
+    }
+
+    #[test]
+    fn a_part_of_the_text_in_the_box() {
+        let mut t = Text::from("The ");
+        t.push_numbered(TagKind::Open, "<b>", 1);
+        t.push_str("red");
+        t.push_numbered(TagKind::Close, "</b>", 1);
+        t.push_str(" fox ");
+        t.push_tag(TagKind::Literal, "%s");
+        t.push_str(" runs");
+        for faces in [true, false] {
+            let v = view(&t, &t, Show { short: true, faces });
+            for word in ["red", "fox", "runs"] {
+                let at = t.chars().find(word).unwrap();
+                let part = v.part(&t, &(at..at + word.len()));
+                assert_eq!(&v.value[part], word);
+            }
+        }
     }
 
     #[test]

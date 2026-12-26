@@ -207,6 +207,27 @@ impl Project {
         Ok(tx.commit()?)
     }
 
+    /// Keeps new texts for many segments as if somebody had typed them, as one change that can be taken back.
+    ///
+    /// # Errors
+    /// When the role may not change one of the segments now, or one is locked.
+    pub fn keep_drafts<'a>(
+        &mut self,
+        language: &Language,
+        role: Role,
+        texts: impl IntoIterator<Item = (SegmentId, &'a Text)>,
+    ) -> Result<()> {
+        let number = self.target(language)?;
+        self.together(|p| {
+            for (id, text) in texts {
+                let before = Before::of(&p.db, number, &[id])?;
+                p.keep_draft(id, language, role, text)?;
+                p.keep(before);
+            }
+            Ok(())
+        })
+    }
+
     /// Registers a text, or none, without confirming it. If it is another one than before, the confirmations of this
     /// step and of the later ones go.
     ///

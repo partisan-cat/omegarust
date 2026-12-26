@@ -173,11 +173,13 @@ fn column(told: &str) -> Result<Column, Failure> {
     })
 }
 
-const FIELD_ROLES: [(&str, FieldRole); 5] = [
+const FIELD_ROLES: [(&str, FieldRole); 7] = [
     ("translate", FieldRole::Translate),
     ("id", FieldRole::Id),
     ("comment", FieldRole::Comment),
     ("maxlength", FieldRole::MaxLength),
+    ("maxwidth", FieldRole::MaxWidth),
+    ("style", FieldRole::Style),
     ("ignore", FieldRole::Ignore),
 ];
 

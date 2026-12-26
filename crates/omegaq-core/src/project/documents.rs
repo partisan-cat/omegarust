@@ -113,7 +113,7 @@ impl Project {
             }
             tx.prepare_cached(
                 "INSERT INTO units (document, position, key, name, context, form, source, tags, previous, notes, \
-                 max_length, cut, look) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 max_length, cut, look, room) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )?
             .execute(params![
                 id,
@@ -129,7 +129,9 @@ impl Project {
                     .then(|| serde_json::to_string(&unit.notes).unwrap_or_default()),
                 unit.max_length,
                 !unit.parts.is_empty(),
-                (!unit.face.is_plain()).then(|| unit.face.names())
+                (!unit.face.is_plain()).then(|| unit.face.names()),
+                (!unit.room.is_empty())
+                    .then(|| serde_json::to_string(&unit.room).unwrap_or_default())
             ])?;
             let unit_id = tx.last_insert_rowid();
             let mut ids = Vec::with_capacity(ranges.len());

@@ -1,0 +1,21 @@
+Welcome back, {player}! You have {0} coins.
+{b}Hurry up{/b}, {name}. The {i}old{/i} gate closes.
+Press [b]Start[/b] to begin, or [color=red]stop[/color] now.
+Take [icon:sword] and [icon:shield size=2] with you.
+Take [icon:potion] too.
+~r~Danger~w~ ahead, ~r~run~w~!
+^PLAYER won against ^OTHER and ^THIRD_1.
+Use ITEM_SWORD_NAME or ITEM_BOW_NAME.
+See UI_MAIN_MENU for more.
+<c:red>Red</c> and <c:blue>blue</c>
+[note] is a word in brackets, [note] again.
+[PLAYER_NAME] met [NPC_1] at [p.place].
+<RichText.Bold>Loud</> and <Emphasis>soft</>.
+\C[2]Gold\C[0] for \N[1], \V[10]\I[64]\! wait\.
+$KEY$ of [Root.GetName] is §Yyellow§! and £gold£.
+§aGreen §lbold§r text.
+{c:3}three{/c:} {d:1} {d:2}
+|a| or |b| or |ccc|
+#one #two #three are tags, @ana and @luis and @eva too.
+Drop <PLAYER> at <0>.
+{size=+10}Big{/size} {color=#f00}red{/color}

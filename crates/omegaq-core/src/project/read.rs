@@ -9,6 +9,7 @@ use super::{DocumentId, Origin, Project, SegmentId, Severity, from_place, text_f
 use crate::{
     Error, Face, Language, Result, Text,
     formats::{Note, is_header},
+    limits::{About, Room},
     workflow::{Confirmations, Step},
 };
 
@@ -41,13 +42,18 @@ pub struct Segment {
     pub locked: bool,
     /// Goes up with each change.
     pub version: i64,
+    /// When its text or its state changed last; 0: never.
+    pub changed_at: i64,
     pub name: String,
     pub context: String,
     pub form: Option<u8>,
     /// It is the file's header, which is no text like the others.
     pub header: bool,
     pub notes: Rc<[Note]>,
+    /// The most characters, as the file or a rule of the project says.
     pub max_length: Option<u32>,
+    /// The same in pixels: where it is shown.
+    pub room: Room,
     /// The source that the file's translation was made for, if it has changed.
     pub previous: Option<String>,
 }
@@ -129,7 +135,7 @@ impl Project {
             "SELECT s.id, u.id, s.first, s.last, t.text, t.tags, t.draft, t.draft_tags, t.origin, \
              p1.name, t.at1, p2.name, t.at2, p3.name, t.at3, coalesce(t.locked, 0), coalesce(t.version, 0), \
              u.name, u.context, u.form, u.max_length, u.previous, u.source, u.tags, u.notes, \
-             NOT EXISTS (SELECT 1 FROM segments s2 WHERE s2.unit = u.id AND s2.first < s.first), u.key, u.look \
+             NOT EXISTS (SELECT 1 FROM segments s2 WHERE s2.unit = u.id AND s2.first < s.first), u.key, u.look, coalesce(t.changed_at, 0), u.room, u.document \
              FROM units u JOIN segments s ON s.unit = u.id \
              JOIN document_languages d ON d.document = u.document AND d.language = ?1 \
              LEFT JOIN translations t ON t.segment = s.id AND t.language = ?1 \
@@ -138,11 +144,31 @@ impl Project {
              WHERE {only} AND (u.form IS NULL OR d.forms IS NULL OR u.form < d.forms) AND {CURRENT} \
              ORDER BY u.position, s.first"
         ))?;
+        // the rules may be for one document only
+        let names: Vec<_> = if self.finder.is_empty() {
+            Vec::new()
+        } else {
+            let all = self.documents()?.into_iter();
+            all.map(|d| (d.id, d.name)).collect()
+        };
         let mut rows = q.query(params![self.target(language)?, id])?;
         let mut units = Units::new();
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
-            out.push(segment(r, &mut units)?);
+            let mut one = segment(r, &mut units)?;
+            if !self.finder.is_empty() && !one.header {
+                let document: DocumentId = r.get(30)?;
+                let name = names.iter().find(|(id, _)| *id == document);
+                let about = About {
+                    document: name.map_or("", |(_, name)| name),
+                    name: &one.name,
+                    context: &one.context,
+                    notes: &one.notes,
+                };
+                one.max_length = one.max_length.or_else(|| self.finder.characters(about));
+                self.finder.room(about, &mut one.room);
+            }
+            out.push(one);
         }
         Ok(out)
     }
@@ -274,12 +300,17 @@ fn segment(r: &Row<'_>, units: &mut Units) -> Result<Segment> {
         confirmed: [confirmed(9)?, confirmed(11)?, confirmed(13)?],
         locked: r.get(15)?,
         version: r.get(16)?,
+        changed_at: r.get(28)?,
         name: r.get(17)?,
         context: r.get(18)?,
         form: r.get(19)?,
         header: is_header(r.get_ref(26)?.as_str().unwrap_or_default()),
         notes: Rc::clone(notes),
         max_length: r.get(20)?,
+        room: r
+            .get::<_, Option<String>>(29)?
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default(),
         previous: r.get(21)?,
         face: r
             .get::<_, Option<String>>(27)?

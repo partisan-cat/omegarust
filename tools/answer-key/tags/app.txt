@@ -1,0 +1,32 @@
+Hello %s, you have %d new messages (%1$s of %2$d).
+50% discount today, 100% sure, 5 % more.
+%(name)s wrote %(count)d lines; %{user} wrote %<count>d.
+File %1 of %2, %L1 left.
+{{count}} items, {{{html}}} raw, {{ item.name }}.
+{% if vip %}Welcome{% endif %} {# a note #} {%- endif -%}
+${user} has $count points for $5.
+{count, number} files on {when, date, short}: {0,number,#.##}
+{name!r} {0:N2} {value:>10} {item[0]} {}
+\(name) has \(count + 1) things.
+%#@items@ and %#@count@
+Open @string/app_name or @drawable/icon.png.
+Colour #FF8800, #f80 or #FF8800CC, not #12 or &#169;.
+Go to https://example.com/page?id=1, or www.example.com.
+Write to support@example.com.
+Save save.dat, logo.png and config.json now.
+C:\Program Files\Game\save.dat is there. D:\x
+/usr/local/game/config.ini and ~/saves/slot1 and ../a/b/c.
+Line\nbreak\tand \"quote\" \\ here
+\u00A9 \x41 \U0001F600
+Press Ctrl+S, Alt+F4 or Shift+Ctrl+Z.
+Version v1.2.3 and 1.0.0-beta, not 1.2.
+[[player]] and [[item_name]] meet.
+[player_name] has [score].
+Tom &amp; Jerry&nbsp;&#169; &#x00A9;
+&lt;b&gt;bold&lt;/b&gt; &lt;br/&gt;
+<b>bold</b> <br/> <a href="x">link</a> <color=red>red</color> a < b > c
+<xliff:g id="x">%1$s</xliff:g>
+%USERPROFILE% and %PLAYER_NAME% and %d%%
+5 < 6 and 7 > 3, x<y>z
+%s%s %5.2f %-10s %+d %ld % d
+{{{a}} } {{b}}}

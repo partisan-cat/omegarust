@@ -5,9 +5,12 @@
 //! translated stays as it was, to the last byte.
 
 mod android;
+mod charts;
 mod columns;
+pub mod detect;
 pub mod encoding;
 pub mod fields;
+pub mod foreign;
 mod headers;
 mod html;
 mod inline;
@@ -20,13 +23,14 @@ mod phrase;
 mod plain;
 pub mod po;
 mod properties;
+mod ready;
 mod records;
 mod resx;
 mod runs;
 mod sheets;
 mod styles;
 pub mod table;
-mod tree;
+pub(crate) mod tree;
 pub mod xliff;
 mod xliff2;
 pub(crate) mod xml;
@@ -40,11 +44,11 @@ use table::{Grid, Table};
 use serde::{Deserialize, Serialize};
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
-pub use marks::Mark;
+pub use marks::{Mark, MarkKind, Rule};
 
 use encoding::Decoded;
 
-use crate::{Error, Face, Language, Result, Text, segmentation::Pattern};
+use crate::{Error, Face, Language, Result, Text, limits::Room, segmentation::Pattern};
 
 /// The formats this version reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -140,11 +144,14 @@ impl Default for Options {
 
 impl Options {
     /// The rules of what becomes a tag.
-    pub(crate) fn rules(&self) -> Result<Vec<Pattern>> {
+    pub(crate) fn rules(&self) -> Result<Vec<Rule>> {
         let mut rules = marks::compile(&self.marks)?;
         if self.breaks_as_tags {
             // after the others: a placeholder may have line breaks in it
-            rules.push(Pattern::new("\\n")?);
+            rules.push(Rule {
+                pattern: Pattern::new("\\n")?,
+                kind: MarkKind::Alone,
+            });
         }
         Ok(rules)
     }
@@ -200,6 +207,8 @@ pub struct Unit {
     pub notes: Vec<Note>,
     /// The most characters the translation may have.
     pub max_length: Option<u32>,
+    /// Its text style and its width in pixels, if the file says them.
+    pub room: Room,
     /// Always one segment, whatever the sentence rules say.
     pub whole: bool,
     /// Segments the file already cut; they are not cut again.
@@ -213,7 +222,7 @@ pub struct Unit {
 }
 
 impl Unit {
-    fn mark(&mut self, rules: &[Pattern]) {
+    fn mark(&mut self, rules: &[Rule]) {
         let ends = self
             .parts
             .iter()

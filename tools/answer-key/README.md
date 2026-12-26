@@ -22,6 +22,7 @@ or the Java version change.
 | `tm/words.jsonl`, `tm/concordance.jsonl` | how texts are cut into words; 148 concordance searches |
 | `tm/stems-en.txt`, `tm/stems-es.txt` | every text of both TMs with the words that Lucene compares it by (`stems/StemKey.java`, added for module 3) |
 | `columns/columns.jsonl` | what the column guesser says of 1,500 tables and 2,620 headings (`columns/Key.java`, added for module 4) |
+| `tags/*.json` | what the 42 ready-made tag rules find in the documents and in `tags/*.txt` here, each alone; the rules that the detector suggests, and what those find together (`tags/TagKey.java`, added for module 5) |
 | `qa/<document>.jsonl` | QA findings on the translations in the documents, with the terms of `terms.tsv` |
 | `qa/cases*.jsonl` | 1,200 pairs, each with a known fault or none, and the findings |
 

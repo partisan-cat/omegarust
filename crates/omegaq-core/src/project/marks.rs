@@ -5,11 +5,10 @@ use std::collections::HashMap;
 
 use rusqlite::{Connection, params};
 
-use super::{DocumentId, Project, from_place, place, tags_of, text_from};
+use super::{DocumentId, Origin, Project, edit::Entry, from_place, now, place, tags_of, text_from};
 use crate::{
-    Error, Result, Text,
-    formats::{Mark, Options, is_header},
-    segmentation::Pattern,
+    Error, Result, TagKind, Text,
+    formats::{Mark, Options, Rule, is_header},
 };
 
 impl Project {
@@ -68,11 +67,122 @@ impl Project {
     }
 }
 
+/// What was taken out of translations, or would be.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TakenOut {
+    pub tags: usize,
+    /// In so many translations.
+    pub segments: usize,
+    /// So many locked ones have some too, and keep them.
+    pub locked: usize,
+}
+
+impl Project {
+    /// Takes what rules have marked out of the translations of a document, in every language, and turns its rules
+    /// off. Confirmations stay, since nobody has translated anything; what is locked stays as it is. With `only_count`
+    /// nothing changes.
+    ///
+    /// # Errors
+    /// When the file cannot be read or written.
+    pub fn take_out_marks(&mut self, document: DocumentId, only_count: bool) -> Result<TakenOut> {
+        // the segment and the language, the translation and the draft, whether it is locked
+        type Row = ([i64; 2], [Option<Text>; 2], bool);
+        let found: Vec<Row> = {
+            let mut q = self.db.prepare(
+                "SELECT t.segment, t.language, t.text, t.tags, t.draft, t.draft_tags, t.locked, u.key \
+                 FROM translations t JOIN segments s ON s.id = t.segment JOIN units u ON u.id = s.unit \
+                 WHERE u.document = ? AND (t.tags IS NOT NULL OR t.draft_tags IS NOT NULL)",
+            )?;
+            let mut rows = q.query([document])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                let of = |at: usize| -> Result<Option<Text>> {
+                    let there: Option<String> = r.get(at)?;
+                    there.map(|_| text(r, at)).transpose()
+                };
+                if !is_header(&r.get::<_, String>(7)?) {
+                    out.push(([r.get(0)?, r.get(1)?], [of(2)?, of(4)?], r.get(6)?));
+                }
+            }
+            out
+        };
+        let marks = |t: Option<&Text>| {
+            let tags = t.map(Text::tags).unwrap_or_default().iter();
+            tags.filter(|t| t.kind == TagKind::Marked && !t.is_break())
+                .count()
+        };
+        let mut out = TakenOut::default();
+        let mut rules = self.options(document)?.marks;
+        for rule in &mut rules {
+            rule.on = false;
+        }
+        self.together(|p| {
+            for ([segment, language], [translation, draft], locked) in found {
+                let n = marks(draft.as_ref().or(translation.as_ref()));
+                if n + marks(translation.as_ref()) == 0 {
+                    continue;
+                }
+                if locked {
+                    out.locked += 1;
+                    continue;
+                }
+                out.tags += n;
+                out.segments += 1;
+                if only_count {
+                    continue;
+                }
+                let (tx, person) = p.change()?;
+                let left = |t: &Option<Text>| t.as_ref().map(Text::without_marks);
+                let (new, new_draft) = (left(&translation), left(&draft));
+                let columns = |t: &Option<Text>| {
+                    let tags = t.as_ref().and_then(tags_of);
+                    (t.as_ref().map(|t| t.chars().to_owned()), tags)
+                };
+                let ((chars, tags), (draft_chars, draft_tags)) =
+                    (columns(&new), columns(&new_draft));
+                tx.prepare_cached(
+                    "UPDATE translations SET text = ?, tags = ?, draft = ?, draft_tags = ?, \
+                     origin = CASE WHEN text IS NULL THEN origin ELSE ? END, changed_by = ?, changed_at = ?, \
+                     version = version + 1 WHERE segment = ? AND language = ?",
+                )?
+                .execute(params![
+                    chars,
+                    tags,
+                    draft_chars,
+                    draft_tags,
+                    Origin::Program.name(),
+                    person,
+                    now(),
+                    segment,
+                    language
+                ])?;
+                if new != translation {
+                    Entry {
+                        segment,
+                        language,
+                        person,
+                        what: "text",
+                        step: None,
+                        text: new.as_ref(),
+                    }
+                    .write(&tx)?;
+                }
+                tx.commit()?;
+            }
+            if !only_count {
+                p.set_marks(document, &rules)?;
+            }
+            Ok(())
+        })?;
+        Ok(out)
+    }
+}
+
 fn text(r: &rusqlite::Row<'_>, at: usize) -> Result<Text> {
     text_from(r.get(at)?, r.get::<_, Option<String>>(at + 1)?.as_deref())
 }
 
-fn mark_unit(tx: &Connection, unit: i64, old: &Text, rules: &[Pattern]) -> Result<()> {
+fn mark_unit(tx: &Connection, unit: i64, old: &Text, rules: &[Rule]) -> Result<()> {
     let segments: Vec<(i64, usize, usize)> = tx
         .prepare_cached("SELECT id, first, last FROM segments WHERE unit = ?")?
         .query_map([unit], |r| {

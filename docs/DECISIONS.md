@@ -99,16 +99,28 @@ says otherwise. They are copied here one by one, when the module that needs them
   scrolls. Rows with a short text take one line; the others are laid out after opening, some in each picture (about 1 ms
   a row), and have a guess until then. The toolkit's list alone only knows the rows it has drawn.
 - **Not yet:** recording LQA errors (the role only reads and comments); editing the tags themselves as text (Java's F7);
-  the filter bar, find and replace, and closable panes come with their modules.
+  closable panes.
 
 ## Tags by rule (asked for after module 2, 2026-12-25)
 
-- Eleven ready-made rules, most from the Java version, and one regular expression of one's own. When a document is added,
-  the rules that surely find tags are chosen already; square brackets, entities and escapes are only offered.
 - They can be changed at any time for documents that are in the project: characters, translations and confirmations stay.
   Undo does not go back over it.
-- Such a tag is one piece: `<b>` and `</b>` are not known as a pair yet. Pairs, several rules of one's own, their order and
-  the preview come in module 5.
+- **The 42 ready-made rules of the Java version** (since 2026-12-26; eleven before), with these differences: the rules for
+  `%s` and its relatives do not take a space ("50% discount" has no tag), and `</>` belongs to the HTML rule too.
+  Compared with Java on nine documents and 57 made-up lines: 6,652 matches of single rules and 7,134 tags of rules one after the
+  other, all the same.
+- **Rules go from top to bottom**, and what would take a part of an earlier one's tag is left. A ready-made rule is put
+  where it loses nothing: `{{name}}` before `{name}`, `<a href="{url}">` before `{url}`. One can move it.
+- **Pairs**: an opening and a closing tag of the same name have the same number, and the wrong order, or crossing, is
+  told. `</>` closes the last one open. A project's old marks get their pairs when its rules are applied again.
+- **Suggestions** are Java's tag detector: ready-made rules that find something, and new ones for the document's own codes
+  (`[icon:sword]`, `~r~`). When a document is added, the rules that hardly ever find text are on already, the others
+  are only offered. One `{0}` is enough for those; others must find two.
+- **Files of rules** are those of the Java version's library, and its `regex-filters.json` can be opened.
+- **Taking tags out** deletes the marked text from the translations in all languages, with the spaces that would be too
+  many, and turns the rules off; confirmations stay, locked segments stay as they are. Undo does not go back over it,
+  so it counts first. Turning tags back into text is unticking the rules.
+- Expressions from regex101.com and other programs: see *Expressions of other programs* below.
 
 ## TM (module 3, 2026-12-25)
 
@@ -189,5 +201,139 @@ says otherwise. They are copied here one by one, when the module that needs them
   windows-1252, old properties as ISO 8859-1. One can choose another.
 - **Libraries**: `zip` and `flate2` (packages), `saphyr-parser` (YAML), all MIT or Apache-2.0.
 - **Not yet:** which PO comment is what; the root key of Rails' YAML (`en:`) stays `en:`; more plural forms than the file has,
-  in Android; comments and hidden texts of Office files; regex tags in pairs (module 5); INI, subtitles and OpenDocument
+  in Android; comments and hidden texts of Office files; INI, subtitles and OpenDocument
   (module 12).
+
+## Terms and QA (module 5, first half, 2026-12-26)
+
+- **A term base is a file** and stays one: tab-separated (`.tsv`, `.txt`), CSV, or TBX (see *TBX files* below). The columns are
+  the Java version's, so both read and change the same files. A change reads the file again and replaces only its own
+  lines; an entry that somebody else changed meanwhile is not written over.
+  - A project uses any number of them for each language, and new terms go into one. Without any, the first term makes one
+    beside the project.
+  - Keys: Ctrl+E opens the window of an entry with what is selected on both sides, Ctrl+G adds it at once, as in Java. The
+    terms are numbered after the matches, for Ctrl+1 to 9.
+- **Finding a term** follows Java's rules (`TermMatcher`): capitals, endings, similar words, patterns with memoQ's signs,
+  words between, and terms only for some segment IDs (`[ID: PS]` in the note). One difference: other endings are found by
+  the same rules as in the TMs, which Java meant to do too but misses ("animaciones" for "animación", "saving" for "save").
+  An accent that is missing does not count as another word.
+- **QA makes Java's checks**, 27 of them: the 1,200 pairs of the answer key give the same findings with the same words. In the two real
+  documents every difference was looked at: repeated texts (Java's list has the translation of another place there) and the
+  endings above.
+  - The header of a PO and locked segments are not looked at. Digits of other scripts are the same numbers. Bold that
+    only the translation has is no extra tag where the format allows it.
+  - What is ignored is kept in the project, by segment, check and translation: when the translation changes, it is told
+    again. All of a kind can be ignored; for warnings that holds for new ones too, for errors not.
+  - The checks are the project's, or a language's own. The file is Java's `qa-profile.json`.
+  - **A placeholder counts as a word** when spaces are checked: `{name}.` has no space before the full stop. Java leaves the tag
+    out and says there is one: 42 false warnings in the two real documents.
+  - **Errors do not stop an export** unless one says so in the QA settings; the message says how many there are. Java stops it.
+    A translator alone often exports to look at the file.
+- **Library**: `jiff` (Unlicense or MIT) for the local time in the term base; the window's toolkit has it already.
+- **The labels of charts** in Word and PowerPoint are translated, on the slide and in the Excel table inside the chart, so
+  that they stay translated when somebody opens the chart's data. Java leaves them. A project has them only for documents
+  added since; when two labels would get the same text in a table, that table stays as it is.
+
+## Filter, order, find and replace (module 5, 2026-12-26)
+
+- **The filter bar** is above the segments and can be hidden (View). Words in the source and in the translation (both must
+  be there), where to look, states (one of those ticked is enough) and the order. It stays on from document to document.
+  - A row keeps the number that it has in the document, and does not go away while it is being worked on: only when the
+    filter is changed or cleared. Going to a segment that is hidden (F8, Ctrl+G and so on) shows it too.
+  - Ctrl+Enter goes on in the order shown. The document's own order is never changed: export, matches and context do not
+    know about the filter.
+  - *With QA findings* means those of the last QA (F8) and of the segments confirmed since.
+  - A new order begins at its first segment. An order by match rate turns the match column on and is made again when
+    all rates are there.
+- **Find and replace** is a panel under the segments (Ctrl+F, Ctrl+H, F3). Only translations are changed.
+  - *Replace all* first lists every change, with ticks. What is locked, or confirmed by a later role, is in the list but
+    cannot be ticked. The new texts are drafts, and one Undo takes all of them back.
+  - No tag is ever lost: words with a tag in the middle of them are not found.
+  - Without *All documents* it looks only in the segments that the filter shows.
+  - The filter finds a tag that is written in the text, too: `%s to`.
+
+## Spelling and AutoPick (module 5, 2026-12-26)
+
+- **Dictionaries come with the program** for English (US, UK), Spanish (Spain, Argentina, Mexico), French, German, Italian and
+  Portuguese (Brazil, Portugal): 3.7 MB, packed, read when a language is opened. Where a region has none, another one of
+  its language is used. Others are added in Settings > Spelling: a `.dic` with its `.aff`, or LibreOffice's `.oxt`.
+  - They are the usual Hunspell ones, each under its own licence (`crates/omegaq-core/data/dictionaries/README.md`). The Argentine one
+    lacks "podés" and all of them lack "zoom" or "email", in the Java version too: `more.txt` there is our own list of such words.
+- **What is not marked**: tags, addresses, words with digits or underscores, words all in capitals or with capitals inside, single
+  letters, the words of the term bases, and capitalised words that the source has too (names). The word at the cursor is
+  marked once it is finished.
+- **A word can be right in two ways**: *Add to my words* (every project, all regions of the language, a plain text file in the
+  person's folder) or *right in this project*. The second is the same as *Ignore all of these* in the QA list.
+- **Spelling is a check of QA**, a warning. The Java version has no such check, and leaves its settings in the profile as they are.
+- **The guesses** are the dictionary's, and after the first three the same words with an accent: "arvoles" gives "arboles", then "árboles".
+- **AutoPick** (Ctrl+Shift+Q, as in Java) opens a list at the cursor: the tags, numbers, addresses and terms of the source, in its
+  order, with a tick at those that the translation has already. Typing narrows the list; what is already typed before the
+  cursor is replaced ("esp" and "espada dorada"). With something selected, a pair of tags goes around it. Numbers go in as the
+  source has them.
+- **Also corrected in QA**: a translation that ends or starts with a tag that is read as a word was said to have a space there, and
+  "a {n} a" to be a word written twice.
+- **Library**: `spellbook` (MPL-2.0), which reads Hunspell's files without any C code.
+
+## Length limits, in characters and in pixels (module 5, 2026-12-26)
+
+- **Off until somebody wants it**, as Guido decided for the Java version: without text styles and rules nothing is measured,
+  read or shown. Project > Length limits.
+- **A text style** is a font file, its size in pixels, and the box: its width and number of lines. **Rules** say which segments have
+  which style, width or number of characters: by their name or context, by their comments, or all; for one document or all.
+  - What the document itself says goes first: a column or field *Length limit (pixels)* or *Text style*, and `maxwidth` in XLIFF,
+    whose unit is pixels unless the file says characters.
+  - Rules work at once on documents that are there already. Java reads the document again.
+- **The width is that of the font's own letters**, the same as in Java: 23,492 texts in eight fonts (Latin, Arabic, Hebrew, Thai,
+  Devanagari, Japanese, Chinese) took the same number of whole pixels, but for six that were rounded the other way. Letters are not moved closer together (kerning), as in
+  Java; so where a game does that, its texts are a little narrower than here.
+- **Lines** are broken by Unicode's rules, also where a language has no spaces. Different from Java: a word that is wider than the box is
+  told (Java cuts it), and the space where a line ends takes no room. Tags take no room; those for a line break (`\n`, `<br>`) break the line.
+- **What Java does not have:** a letter that the font lacks is an error of QA. In a game it would be an empty square.
+- **A font that is not found** is not replaced by another one: nothing is measured, and QA says so once. Java measures with a font of the
+  computer, which gives wrong numbers.
+- **Fonts are not put in the project**, since they often may not be passed on. The project knows their path; on another computer they are
+  looked for beside the project, or in a folder `fonts` there.
+- The limits are for a segment. A paragraph that is cut into sentences is not added up yet.
+- **Libraries**: `harfrust` (MIT), `icu_segmenter` (Unicode-3.0) and `unicode-script` (MIT or Apache-2.0); the window's toolkit had them already.
+- The project file is version 5. Older programs do not open it; it opens older ones and adds what is new.
+
+## TBX files (module 5, 2026-12-26)
+
+- **They are changed as the other term bases are**; the Java version only reads them. Versions 2 (`martif`) and 3 (`tbx`).
+- **A change goes only where the thing is.** Other languages, notes that OmegaQ does not know, comments, spaces and line ends stay as
+  they are, so a client gets back his own file with what was changed. An entry that has other languages stays when it is deleted here:
+  only its two languages go.
+- A new entry has the language's code as the file writes it: `es` where the file has `es`, also in a project for `es-AR`.
+- What TBX has no word for (client, project, *only for*, how a term is matched) goes in notes named `x-omegaq-...`, which other programs
+  pass over.
+- **A TBX that is added gets no new terms by itself**, since it is mostly somebody else's; the switch *New terms go here* turns it on.
+  *Save as...* on the page of a term base writes it as TSV, CSV or TBX.
+
+## Expressions of other programs (module 5, 2026-12-26)
+
+- **Tags in the texts > From another program**: one pastes the expression, with its flags, and says whose it is (PCRE, JavaScript, Python,
+  .NET, Go, Rust, Java). It is rewritten so that it finds the same in OmegaQ, whose rules have Java's way of writing. What has no equal
+  (such as recursion) is refused by its name, never dropped.
+  - Compared on 615 expressions and flags with Node, Python, PHP and Java themselves: the same finds, but for six that find nothing at all
+    (matches without a letter), which are no tags anyway.
+- **A link to regex101.com is not read.** Its interface for programs is not documented and its `robots.txt` asks programs to stay away
+  from it, so it could stop working, or be blocked, any day. With a link pasted, the window says so and opens the page. The Java version
+  does read it. Guido may decide otherwise.
+
+## LanguageTool (module 5, 2026-12-26)
+
+- **It is a program of its own that the person installs**, off until then. Inside OmegaQ it would be 390 MB and need Java. Settings > Grammar
+  takes either its file `languagetool-server.jar`, which OmegaQ starts when it is first needed and ends with its window, or the address of
+  a server that is running already, for a whole team.
+- **Never the public server** of LanguageTool: it does not allow programs, and a client's texts would leave the company. Its address is
+  refused with that reason. Addresses with `https` do not work yet; that comes with the server module.
+- **It is a check of QA**, a warning. F8 shows the other checks at once and LanguageTool's as they come, with their number; a segment is also
+  looked at when it is confirmed. *Ignore all of these* turns off that one rule, in that project.
+- **What it is told**: the translation, with the tags as such; names in tags count as one word. The language of the source goes with it (for false friends), not its text. Not asked for: double spaces,
+  capitals at the start and spaces at commas (labels in programs are no sentences), spelling if OmegaQ has a dictionary, and words
+  written twice, which QA has itself.
+- **Java 24 and newer** refuse the size of LanguageTool's own rule files; OmegaQ starts it with those limits lifted. The first Java that can
+  do it is used: `JAVA_HOME`, then the `PATH`.
+- It lives in a crate of its own, `omegaq-net`, the only one that uses the network. **Library**: `ureq` (MIT or Apache-2.0), without the
+  parts for `https`.
+- With this, **module 5 is complete**, except for what Guido finds when he tries it.

@@ -13,7 +13,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{Change, Changes, Note, NoteKind, Unit, edited, normal, unique_keys};
-use crate::Text;
+use crate::{Text, limits::Room};
 
 /// What a field is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -27,16 +27,22 @@ pub enum Role {
     Comment,
     /// The most characters that the translation may have.
     MaxLength,
+    /// The most pixels that it may be wide.
+    MaxWidth,
+    /// The name of the text style that it is shown in.
+    Style,
     #[default]
     Ignore,
 }
 
 impl Role {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Translate,
         Self::Id,
         Self::Comment,
         Self::MaxLength,
+        Self::MaxWidth,
+        Self::Style,
         Self::Ignore,
     ];
 }
@@ -286,6 +292,13 @@ impl<'a> Structure<'a> {
         let name = name.as_str();
         let node = &self.nodes[node];
         let texts = &node.texts;
+        let pixels = name.contains("pixel") || name.ends_with("px") || name.ends_with("maxwidth");
+        if pixels && share(texts, is_number) >= 0.9 {
+            return Role::MaxWidth;
+        }
+        if ["textstyle", "fontstyle"].contains(&name) {
+            return Role::Style;
+        }
         if LIMITS.contains(&name) || name.starts_with("maxlen") || name.ends_with("limit") {
             return if share(texts, is_number) >= 0.9 {
                 Role::MaxLength
@@ -573,6 +586,7 @@ fn one_record<'a>(
     let mut ids: Vec<&str> = Vec::new();
     let mut comments: Vec<&str> = Vec::new();
     let mut max_length = None;
+    let mut room = Room::default();
     let mut texts: Vec<(&str, &Value)> = Vec::new();
     for v in values {
         let Some((path, role)) = roles[v.path] else {
@@ -584,6 +598,10 @@ fn one_record<'a>(
             Role::Id if !text.is_empty() => ids.push(text),
             Role::Comment if !text.is_empty() => comments.push(text),
             Role::MaxLength if max_length.is_none() => max_length = limit(text),
+            Role::MaxWidth if room.width.is_none() => room.width = limit(text),
+            Role::Style if room.style.is_none() && !text.is_empty() => {
+                room.style = Some(text.to_owned());
+            }
             _ => {}
         }
     }
@@ -618,6 +636,7 @@ fn one_record<'a>(
                     .into_iter()
                     .collect(),
                 max_length,
+                room: room.clone(),
                 ..Unit::default()
             },
             v,

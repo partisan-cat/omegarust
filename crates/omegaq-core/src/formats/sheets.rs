@@ -257,6 +257,15 @@ pub(super) fn grid(bytes: &[u8]) -> Result<Grid> {
 
 /// The file with other texts in some of its cells.
 pub(super) fn with_cells(bytes: &[u8], new: &[Write]) -> Result<Vec<u8>> {
+    with_labels(bytes, new, &HashMap::new())
+}
+
+/// The same, where cells may be the names of a table's columns: `names` are the old ones and the new.
+pub(super) fn with_labels(
+    bytes: &[u8],
+    new: &[Write],
+    names: &HashMap<String, String>,
+) -> Result<Vec<u8>> {
     let mut package = Package::open(bytes)?;
     let book = book(&mut package)?;
     let mut parts: HashMap<String, Vec<u8>> = HashMap::new();
@@ -275,6 +284,7 @@ pub(super) fn with_cells(bytes: &[u8], new: &[Write]) -> Result<Vec<u8>> {
         let edits = cell_edits(&file, of)?;
         parts.insert(place.part.clone(), file.encode(&edited(&file.text, edits))?);
     }
+    let _ = column_names(&mut package, &book, names, &mut parts);
     let _ = recalculated(&mut package, &book, &mut parts);
     package::with_parts(bytes, &parts)
 }

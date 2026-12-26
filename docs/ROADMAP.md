@@ -232,18 +232,25 @@ XLIFF 2, bold and italics as they look, line breaks as tags, pseudo-translation 
 with it. Fourteen formats: Word, Excel, PowerPoint, HTML, JSON, XML,
 Android, RESX, properties, YAML, plain text, CSV/TSV, MQXLIFF, MXLIFF, beside PO and XLIFF. The samples give the texts of
 Java, every difference being explained in the tests; the column guesser gives the same answer for 1,500 tables and 2,620
-headings. Left for Guido: XLIFF 2 and PowerPoint.
+headings. XLIFF 2 checked on 26 December. Left for Guido: PowerPoint.
 
 ### 5. Terms, tags and QA
 
 - Term bases in your TSV format, CSV and TBX; the entry window; term picking; matching per term; terms by context ID.
 - Regex tags (the simple part came with module 3): your sample rules, pairs, order, preview, detection, removal, import from regex101.com.
 - All QA checks, profiles, ignoring, the QA window, character and pixel limits.
-- Find and replace, the filter bar, AutoPick, spelling, optional LanguageTool.
+- Find and replace, the filter bar, sorting, AutoPick, spelling, optional LanguageTool.
 
 **memoQ:** [QA settings](https://docs.memoq.com/current/en/Workspace/edit-qa-settings.html), [Regex tagger](https://docs.memoq.com/current/en/Workspace/regex-tagger.html), [AutoPick](https://docs.memoq.com/current/en/Workspace/autopick.html).
 
 **Done when** QA on a finished project lists the same findings as Java, and every regex rule you use has been checked.
+
+**First half built on 26 December 2026**: term bases, terms, and QA without pixel limits. QA gives the same findings as Java
+in all 1,200 test pairs. Tried by Guido on Windows. **The same day:** the filter bar, sorting, find and replace, and the
+labels of charts; tag rules with pairs, order, preview, suggestions, files and removal; then spelling with dictionaries for
+ten languages and regions, AutoPick, and pixel limits; then TBX files that can be changed, expressions of other programs
+(from regex101.com by copying, not by link), and LanguageTool as an outside program. **All of module 5 is built**; seen on a virtual
+Linux screen, not on Windows yet.
 
 ### 6. Complete editor
 
@@ -425,7 +432,7 @@ Every feature entry of FEATURES.md has a module, or is replaced by the new desig
 | 2 First working editor | Side-by-side editor; tags as blocks, short tags; broken tags; F4 source editing; join and split in the editor; commands on several segments; speed guard; look, themes, icons; menus and ribbon; interface texts |
 | 3 Translation memory | Translation results, match differences, patched insert; match column; concordance; new words in fuzzy matches; analysis and pre-translate (the logic) |
 | 4 Everyday file formats | Multilingual Excel/CSV/TSV; structured XML; structured JSON; memoQ and Phrase files; file filter per document; length limits (reading them); round-trip tests; Office, HTML and the common software formats |
-| 5 Terms, tags and QA | Glossary pane, term picking, entry window; terms by context ID; matching per term; regex filters; tag detector; remove tags; QA; pixel limits; AutoPick; find and replace; filter bar; web search |
+| 5 Terms, tags and QA | Glossary pane, term picking, entry window; terms by context ID; matching per term; regex filters; tag detector; remove tags; QA; pixel limits; AutoPick; find and replace; filter bar; sorting; web search |
 | 6 Complete editor | Highlights, tracked changes, review files; editor home page; closable panes, tabs, layouts; shortcuts window; Export menu (editor); portable Editor; progress window |
 | 7 Projects and resources | Two applications; Workspace window, dashboard, timeline, alerts; wizard, library, import with options; add target languages; Resources window; TM and term base editors; term base import; weighted counts; pseudo-translation; recycle bin and project backups; Export menu (PM) |
 | 8 Advanced PM work | Reading, updating and exporting documents; Translate+; slices; views; automated actions; lock by conditions; conflicts; master TM, term extraction, alignment, comparison, kits; progress report; Google Sheets and Drive; Project Hub |

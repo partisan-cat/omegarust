@@ -91,6 +91,16 @@ impl Editor {
                     .ok();
                 }
             });
+        let spelling = Switch::new("spelling")
+            .checked(self.settings.spelling)
+            .accessibility_label(t("command.spelling"))
+            .on_change({
+                let this = this.clone();
+                move |_, window, cx| {
+                    this.update(cx, |this, cx| this.run(Command::Spelling, window, cx))
+                        .ok();
+                }
+            });
         let unconfirmed = RadioGroup::vertical("unconfirmed")
             .child(Radio::new("as-translated").label(t("settings.unconfirmed.translation")))
             .child(Radio::new("as-source").label(t("settings.unconfirmed.source")))
@@ -228,6 +238,28 @@ impl Editor {
                         t("settings.faces.help"),
                         faces.into_any_element(),
                     ))
+                    .child(title("settings.spelling"))
+                    .child(line(
+                        t("command.spelling"),
+                        t("settings.spelling.help"),
+                        spelling.into_any_element(),
+                    ))
+                    .child(line(
+                        t("settings.dictionaries"),
+                        tw("settings.dictionaries.help", &[&self.dictionaries()]),
+                        Button::new("add-dictionary")
+                            .small()
+                            .label(t("spelling.add"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.add_dictionary(window, cx);
+                            }))
+                            .into_any_element(),
+                    ))
+                    .child(title("settings.grammar"))
+                    .children(
+                        self.grammar_settings(cx)
+                            .map(|(name, help, control)| line(name, help, control)),
+                    )
                     .child(title("settings.export"))
                     .child(line(
                         t("settings.unconfirmed"),

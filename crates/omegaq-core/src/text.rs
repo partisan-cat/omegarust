@@ -7,7 +7,7 @@ use std::{fmt::Write as _, ops::Range};
 use serde::{Deserialize, Serialize};
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
-use crate::segmentation::Pattern;
+use crate::formats::marks::{MarkKind, Rule, spans};
 
 /// Where a tag is in a [`Text`].
 pub const PLACE: char = '\u{FFFC}';
@@ -235,7 +235,11 @@ impl Text {
                 // of two "%s" the one that is not there yet
                 let mut same = names.iter().filter(|(n, _)| n == name).map(|(_, t)| *t);
                 let first = same.clone().next();
-                let free = same.find(|t| !out.tags.iter().any(|o| o.number == t.number));
+                let there = |t: &Tag| {
+                    let mut all = out.tags.iter();
+                    all.any(|o| o.number == t.number && o.code == t.code)
+                };
+                let free = same.find(|t| !there(t));
                 let Some(tag) = free.filter(|t| t.kind.is_text()).or(first) else {
                     break;
                 };
@@ -282,28 +286,46 @@ impl Text {
 
 impl Text {
     /// Marks what each of `rules` finds as [`TagKind::Marked`] tags, instead of what was marked before. An earlier rule
-    /// goes before a later one. Nothing is marked across one of the `cuts` (places in [`Self::chars`], in order);
-    /// where they are in the new text is given back.
+    /// goes before a later one. The two halves of a pair get the same number. Nothing is marked across one of the
+    /// `cuts` (places in [`Self::chars`], in order); where they are in the new text is given back.
     #[must_use]
-    pub fn marked(&self, rules: &[Pattern], cuts: &[usize]) -> (Self, Vec<usize>) {
+    pub fn marked(&self, rules: &[Rule], cuts: &[usize]) -> (Self, Vec<usize>) {
+        let others = self.tags.iter().filter(|t| t.kind != TagKind::Marked);
+        let mut next = others.map(|t| t.number).max().unwrap_or(0);
         let mut out = Self::default();
         let mut places = Vec::with_capacity(cuts.len());
         let mut at = 0;
         for &cut in cuts.iter().chain([&self.chars.len()]) {
-            let mut piece = self.slice(at..cut.max(at)).unmarked();
-            for rule in rules {
-                piece = piece.with_tags(TagKind::Marked, |s| {
-                    let all = rule.find_all(s).into_iter();
-                    all.map(|(from, to)| from..to).collect()
-                });
+            let piece = self.slice(at..cut.max(at)).unmarked();
+            // the opening ones that nothing has closed yet
+            let mut open: Vec<(&str, u32)> = Vec::new();
+            let mut done = 0;
+            for span in spans(&piece.chars, rules.iter().map(Some)) {
+                out.push_text(&piece.slice(done..span.range.start));
+                done = span.range.end;
+                let code = &piece.chars[span.range];
+                let kind = rules[span.rule].kind.of(code);
+                let closed = (kind == MarkKind::Closing)
+                    .then(|| closed_by(code, &open))
+                    .flatten();
+                let number = match closed {
+                    Some(at) => open.remove(at).1,
+                    None => {
+                        next += 1;
+                        next
+                    }
+                };
+                if kind == MarkKind::Opening {
+                    open.push((name_in(code), number));
+                }
+                out.push_numbered(TagKind::Marked, code, number);
             }
-            out.push_text(&piece);
+            out.push_text(&piece.slice(done..piece.chars.len()));
             places.push(out.chars.len());
             at = cut.max(at);
         }
         places.pop();
-        let source = out.clone();
-        (out.marks_like(&source), places)
+        (out, places)
     }
 
     /// The text without the marks of rules: their characters are characters again.
@@ -320,25 +342,59 @@ impl Text {
         out
     }
 
-    /// Gives the marks the numbers that the same ones have in `source`; if that is this text, new ones after those of
-    /// the other tags.
+    /// The text without what rules have marked, and without the spaces that would be too many then. Line breaks stay.
+    #[must_use]
+    pub fn without_marks(&self) -> Self {
+        let mut out = Self::default();
+        // a mark was taken out just before
+        let mut gap = false;
+        for piece in self.pieces() {
+            match piece {
+                Piece::Tag(t) if t.kind == TagKind::Marked && !t.is_break() => gap = true,
+                Piece::Tag(t) => {
+                    out.push_numbered(t.kind, &t.code, t.number);
+                    gap = false;
+                }
+                Piece::Chars(s) => {
+                    let mut s = s;
+                    if gap {
+                        if s.starts_with(' ') && (out.is_empty() || out.chars.ends_with(' ')) {
+                            s = &s[1..];
+                        } else if out.chars.ends_with(' ')
+                            && s.starts_with([',', '.', ';', ':', '!', '?', ')'])
+                        {
+                            out.chars.pop();
+                        }
+                    }
+                    out.push_str(s);
+                    gap = s.is_empty() && gap;
+                }
+            }
+        }
+        if gap && out.chars.ends_with(' ') {
+            out.chars.pop();
+        }
+        out
+    }
+
+    /// Gives the marks the numbers that the same ones have in `source`.
     #[must_use]
     pub fn marks_like(mut self, source: &Self) -> Self {
-        let new = self == *source;
-        let others = |t: &&Tag| t.kind != TagKind::Marked;
-        let mine = self.tags.iter().filter(others).map(|t| t.number);
-        let theirs = source.tags.iter().filter(|t| others(t) || !new);
-        let mut next = mine.chain(theirs.map(|t| t.number)).max().unwrap_or(0);
-        let mut taken: Vec<u32> = Vec::new();
+        let others = self.tags.iter().filter(|t| t.kind != TagKind::Marked);
+        let all = others.chain(&source.tags).map(|t| t.number);
+        let mut next = all.max().unwrap_or(0);
+        let mut taken = vec![false; source.tags.len()];
         for tag in self.tags.iter_mut().filter(|t| t.kind == TagKind::Marked) {
-            let found = source.tags.iter().find(|t| {
-                !new && t.kind == tag.kind && t.code == tag.code && !taken.contains(&t.number)
-            });
-            tag.number = found.map(|t| t.number).unwrap_or_else(|| {
+            let mut known = source.tags.iter().zip(&mut taken);
+            let found =
+                known.find(|(t, taken)| !**taken && t.kind == tag.kind && t.code == tag.code);
+            tag.number = if let Some((t, taken)) = found {
+                *taken = true;
+                t.number
+            } else {
                 next += 1;
                 next
-            });
-            taken.push(tag.number);
+            };
         }
         self
     }
@@ -410,7 +466,7 @@ impl Text {
 }
 
 /// A character that only says in which direction the text around it goes.
-fn is_direction(c: char) -> bool {
+pub(crate) fn is_direction(c: char) -> bool {
     matches!(c, '\u{61C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
@@ -521,9 +577,85 @@ impl Text {
                 },
             ));
         }
+        self.check_marks(source, &mut out);
         out.wrong.sort_by_key(|(i, _)| *i);
         out
     }
+
+    /// The same for the pairs that rules have marked. Two `<b>` are the same tag, so their numbers say nothing here.
+    fn check_marks(&self, source: &Self, out: &mut TagCheck) {
+        let marks = |t: &&Tag| t.kind == TagKind::Marked;
+        let half = |t: &Tag| {
+            let mut all = source.tags.iter().filter(marks);
+            all.find(|o| o.number == t.number && !std::ptr::eq(*o, t))
+        };
+        // the codes of an opening tag and of its closing one; one that is also there alone could be either
+        let mut pairs: Vec<(&str, &str)> = Vec::new();
+        for (i, tag) in source.tags.iter().enumerate().filter(|(_, t)| marks(t)) {
+            let later = source.tags[i..].iter().skip(1);
+            if let Some(other) = later.filter(marks).find(|t| t.number == tag.number) {
+                pairs.push((&tag.code, &other.code));
+            }
+        }
+        let alone = |code: &str| {
+            let mut all = source.tags.iter().filter(marks);
+            all.any(|t| t.code == code && half(t).is_none())
+        };
+        pairs.retain(|(a, b)| !alone(a) && !alone(b));
+        if pairs.is_empty() {
+            return;
+        }
+        let crossed = crossed(&source.tags, &pairs);
+        let mut open: Vec<usize> = Vec::new();
+        for (i, tag) in self.tags.iter().enumerate().filter(|(_, t)| marks(t)) {
+            if out.wrong.iter().any(|(w, _)| *w == i) {
+                continue;
+            }
+            let opens = |o: &Tag| pairs.iter().any(|(a, b)| *a == o.code && *b == tag.code);
+            if pairs.iter().any(|(a, _)| *a == tag.code) {
+                open.push(i);
+            } else if let Some(at) = open.iter().rposition(|&o| opens(&self.tags[o])) {
+                if at + 1 < open.len() && !crossed {
+                    out.wrong.push((i, TagProblem::Crossed));
+                }
+                open.remove(at);
+            } else if self.tags[i..].iter().any(|t| marks(&t) && opens(t)) {
+                out.wrong.push((i, TagProblem::WrongOrder));
+            }
+        }
+    }
+}
+
+/// Whether two marked pairs cross.
+fn crossed(tags: &[Tag], pairs: &[(&str, &str)]) -> bool {
+    let mut open: Vec<u32> = Vec::new();
+    for tag in tags.iter().filter(|t| t.kind == TagKind::Marked) {
+        if let Some(at) = open.iter().position(|n| *n == tag.number) {
+            if at + 1 < open.len() {
+                return true;
+            }
+            open.pop();
+        } else if pairs.iter().any(|(a, _)| *a == tag.code) {
+            open.push(tag.number);
+        }
+    }
+    false
+}
+
+/// The name in a code: that of `[/color]` and of `[color=red]` is `color`.
+fn name_in(code: &str) -> &str {
+    let code = code.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let end = code.find(|c: char| !c.is_alphanumeric() && c != '_' && c != '-');
+    &code[..end.unwrap_or(code.len())]
+}
+
+/// Which of the open ones a closing tag ends: the last one of its name. `</>` ends the last one, as does a closing tag
+/// that is not written with a slash.
+fn closed_by(code: &str, open: &[(&str, u32)]) -> Option<usize> {
+    let name = name_in(code);
+    let same = open.iter().rposition(|(n, _)| *n == name);
+    let any = name.is_empty() || !code.contains('/');
+    same.or_else(|| open.len().checked_sub(1).filter(|_| any))
 }
 
 /// See [`Text::pieces`].
@@ -659,9 +791,83 @@ mod tests {
         assert!(half.check_tags(&half).is_fine());
     }
 
+    fn rules(patterns: &[&str]) -> Vec<Rule> {
+        let own = |p: &&str| crate::formats::Mark::own(p).and_then(|m| m.compiled());
+        patterns.iter().map(|p| own(p).unwrap()).collect()
+    }
+
+    #[test]
+    fn marks_go_in_pairs() {
+        let mut rules = rules(&[
+            r"</?\w*(?:=\w+)?/?>",
+            r"\[\w+\]",
+            r"\[/\w+\]",
+            "%on",
+            "%off",
+        ]);
+        let kinds = [
+            MarkKind::Auto,
+            MarkKind::Opening,
+            MarkKind::Closing,
+            MarkKind::Opening,
+            MarkKind::Closing,
+        ];
+        for (rule, kind) in rules.iter_mut().zip(kinds) {
+            rule.kind = kind;
+        }
+        let mark = |t: &str| Text::from(t).marked(&rules, &[]).0;
+        let numbers = |t: &str| {
+            let t = mark(t);
+            t.tags().iter().map(|t| t.number).collect::<Vec<_>>()
+        };
+        assert_eq!(numbers("<b>a</b> <br/> <b>b</b>"), [1, 1, 2, 3, 3]);
+        assert_eq!(numbers("<a>[b]c[/b]</> <i> </b>"), [1, 2, 2, 1, 3, 4]);
+        assert_eq!(numbers("<c=red>a</c> %on x%off"), [1, 1, 2, 2]);
+        // a slash and another name: not its other half
+        assert_eq!(numbers("[b]a[/i]"), [1, 2]);
+
+        let source = mark("<b>a</b> and <b>b</b>, [i]c[/i]");
+        let wrong = |t: &str| {
+            let c = mark(t).marks_like(&source).check_tags(&source);
+            assert!(c.missing.is_empty(), "{t}");
+            c.wrong
+        };
+        assert!(wrong("[i]c[/i], <b>b</b> y <b>a</b>").is_empty());
+        assert!(wrong("<b>[i]c[/i] <b>b</b> y a</b>").is_empty());
+        assert_eq!(
+            wrong("</b>a<b> y <b>b</b> [i]c[/i]"),
+            [(0, TagProblem::WrongOrder)]
+        );
+        assert_eq!(
+            wrong("<b>a[i]</b> y <b>b</b> c[/i]"),
+            [(2, TagProblem::Crossed)]
+        );
+        let missing = mark("<b>a y <b>b</b> [i]c[/i]").check_tags(&source);
+        assert_eq!((missing.missing.len(), missing.wrong.len()), (1, 0));
+        // typed again, each half keeps the number of its other half
+        let again = Text::from_spelled(&source.spelled(), &source);
+        assert_eq!(again, source);
+    }
+
+    #[test]
+    fn marks_are_taken_out_with_their_spaces() {
+        let rules = rules(&[r"\{\w*\}"]);
+        for (text, left) in [
+            ("Bonjour {p} !", "Bonjour !"),
+            ("Hola {p}!", "Hola!"),
+            ("{p} hola", "hola"),
+            ("Hola {p}", "Hola"),
+            ("a{p}b {q} {r} c", "ab c"),
+            ("nada  {", "nada  {"),
+        ] {
+            let text = Text::from(text).marked(&rules, &[]).0;
+            assert_eq!(text.without_marks().spelled(), left);
+        }
+    }
+
     #[test]
     fn marks_come_and_go() {
-        let rules = [r"\{\{\w+\}\}", r"\{\w+\}"].map(|p| Pattern::new(p).unwrap());
+        let rules = rules(&[r"\{\{\w+\}\}", r"\{\w+\}"]);
         let mut t = Text::from("{a} ");
         t.push_tag(TagKind::Alone, "<br/>");
         t.push_str("{{b}}. {a. {c}");

@@ -19,12 +19,44 @@ impl Pattern {
         if let Ok(r) = regex::Regex::new(&pattern) {
             return Ok(Self::Quick(r));
         }
+        // the full engine does not take ASCII's word ends, but those two sides of one
+        let pattern = pattern.replace(
+            WORD_END,
+            "(?:(?<=[0-9A-Za-z_])(?![0-9A-Za-z_])|(?<![0-9A-Za-z_])(?=[0-9A-Za-z_]))",
+        );
         fancy_regex::RegexBuilder::new(&pattern)
             // a pattern that would run for ever stops
             .backtrack_limit(200_000)
             .build()
             .map(|r| Self::Full(Box::new(r)))
             .map_err(|e| Error::new("pattern.wrong", &[&java, &e]))
+    }
+
+    /// Where the matches start and end, with the groups of each: the first one is the whole.
+    #[must_use]
+    pub fn find_groups(&self, text: &str) -> Vec<Vec<Option<(usize, usize)>>> {
+        match self {
+            Self::Quick(r) => r
+                .captures_iter(text)
+                .map(|c| c.iter().map(|m| m.map(|m| (m.start(), m.end()))).collect())
+                .collect(),
+            Self::Full(r) => r
+                .captures_iter(text)
+                .map_while(|c| {
+                    let c = c.ok()?;
+                    Some(c.iter().map(|m| m.map(|m| (m.start(), m.end()))).collect())
+                })
+                .collect(),
+        }
+    }
+
+    /// How many groups it has, without the whole.
+    #[must_use]
+    pub fn groups(&self) -> usize {
+        match self {
+            Self::Quick(r) => r.captures_len() - 1,
+            Self::Full(r) => r.captures_len() - 1,
+        }
     }
 
     /// Where the matches start and end, one after the other.
@@ -73,7 +105,7 @@ fn translate(java: &str) -> String {
                 Some('w') if depth > 0 => out.push_str("0-9A-Za-z_"),
                 Some('w') => out.push_str("[0-9A-Za-z_]"),
                 Some('W') => out.push_str("[^0-9A-Za-z_]"),
-                Some('b') if depth == 0 => out.push_str(r"(?-u:\b)"),
+                Some('b') if depth == 0 => out.push_str(WORD_END),
                 Some('h') if depth > 0 => out.push_str(BLANKS),
                 Some('h') => {
                     out.push('[');
@@ -123,6 +155,8 @@ fn translate(java: &str) -> String {
     out
 }
 
+const WORD_END: &str = r"(?-u:\b)";
+
 /// Java's own names of character classes that differ from Unicode's.
 fn category(name: &str) -> &str {
     match name {
@@ -132,7 +166,8 @@ fn category(name: &str) -> &str {
         "IsDigit" => "Nd",
         "IsPunctuation" | "IsP" => "P",
         "IsL" => "L",
-        _ => name,
+        // scripts and the like: "IsHan"
+        _ => name.strip_prefix("Is").unwrap_or(name),
     }
 }
 
@@ -155,6 +190,7 @@ mod tests {
         assert_eq!(all(r"\p{Lu}\P{Lu}", "AbÉa"), [(0, 2), (2, 5)]);
         assert_eq!(all(r"(?i)É.", "é\n"), [(0, 3)]);
         assert_eq!(all(r"(?<=a)b", "ab bb"), [(1, 2)]);
+        assert_eq!(all(r"(?<=a)b\b", "abc ab abé"), [(5, 6), (8, 9)]);
         assert!(Pattern::new("(").is_err());
     }
 

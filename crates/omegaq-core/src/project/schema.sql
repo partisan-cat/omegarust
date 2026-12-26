@@ -1,4 +1,4 @@
--- OmegaQ project file, version 3. Texts are UTF-8; places in them are counted in bytes; times are milliseconds since
+-- OmegaQ project file, version 5. Texts are UTF-8; places in them are counted in bytes; times are milliseconds since
 -- 1970 (UTC). A text has U+FFFC where a tag is, and its tags are JSON beside it (see text.rs).
 
 CREATE TABLE project (
@@ -52,6 +52,15 @@ CREATE TABLE memories (
     UNIQUE (language, path)
 );
 
+-- The term bases in use, in their order. Version 3 did not have them.
+CREATE TABLE term_bases (
+    id       INTEGER PRIMARY KEY,
+    language INTEGER NOT NULL REFERENCES languages ON DELETE CASCADE,
+    path     TEXT NOT NULL,            -- like that of a TM
+    writes   INTEGER NOT NULL,         -- 1: new terms go into it
+    UNIQUE (language, path)
+);
+
 -- A paragraph, an entry, a cell: what the file gives as one text.
 CREATE TABLE units (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -68,6 +77,7 @@ CREATE TABLE units (
     max_length INTEGER,
     cut        INTEGER NOT NULL,       -- 1: the file itself cut it, so it is not joined or split
     look       TEXT,                   -- how all of it looks: "b i" (face.rs)
+    room       TEXT,                   -- JSON: the text style and the width in pixels, if the file says them (limits)
     UNIQUE (document, key)
 );
 CREATE INDEX units_in_order ON units (document, position);
@@ -161,3 +171,15 @@ CREATE TABLE lqa_errors (
     note     TEXT NOT NULL
 );
 CREATE INDEX lqa_errors_of_segment ON lqa_errors (segment, language);
+
+-- What QA found and somebody said is right. Version 3 did not have it.
+CREATE TABLE qa_ignored (
+    segment  INTEGER NOT NULL REFERENCES segments ON DELETE CASCADE,
+    language INTEGER NOT NULL REFERENCES languages ON DELETE CASCADE,
+    what     TEXT NOT NULL,            -- the check
+    detail   TEXT NOT NULL,            -- the tag, the term...
+    target   INTEGER NOT NULL,         -- a number made of the translation: another translation is looked at again
+    person   INTEGER REFERENCES people,
+    at       INTEGER NOT NULL,
+    PRIMARY KEY (segment, language, what, detail, target)
+) WITHOUT ROWID;

@@ -13,7 +13,7 @@ use super::{
     normal, unique_keys,
     xml::{self, attribute, attribute_place, escape, reference},
 };
-use crate::{Error, Language, Result, TagKind, Text, text::Piece};
+use crate::{Error, Language, Result, TagKind, Text, limits::Room, text::Piece};
 
 /// A `<file>` of the file.
 #[derive(Debug, Clone, Default)]
@@ -142,16 +142,21 @@ fn scan(bytes: &[u8]) -> Result<Scan> {
             }),
             "trans-unit" if !files.is_empty() => {
                 let id = attribute(&e, "id").unwrap_or_default();
-                let by_char = attribute(&e, "size-unit").is_some_and(|u| u == "char");
+                // the unit is pixels if the file says none
+                let unit = attribute(&e, "size-unit").unwrap_or_else(|| "pixel".into());
+                let most: Option<u32> =
+                    attribute(&e, "maxwidth").and_then(|w| w.trim().parse().ok());
                 let raw = e.name().as_ref().to_owned();
                 open = Some(Open {
                     unit: Unit {
                         key: format!("{}\u{4}{id}", files[files.len() - 1].original),
                         id,
                         context: normal(&attribute(&e, "resname").unwrap_or_default()),
-                        max_length: attribute(&e, "maxwidth")
-                            .filter(|_| by_char)
-                            .and_then(|w| w.trim().parse().ok()),
+                        max_length: most.filter(|_| unit == "char"),
+                        room: Room {
+                            width: most.filter(|n| unit == "pixel" && *n > 0),
+                            style: None,
+                        },
                         ..Unit::default()
                     },
                     place: Place {

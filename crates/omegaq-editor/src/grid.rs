@@ -10,13 +10,16 @@ use gpui_kit::{
         input::{Copy, Cut, InlineTokenContext, Input, Paste, Textarea, TextareaState},
         menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
         scroll::{Scrollbar, ScrollbarMode},
+        tooltip::Tooltip,
     },
     prelude::FluentBuilder as _,
     *,
 };
 use omegaq_core::{
     Face, TagKind, TagProblem, Text, Turn,
+    limits::Measured,
     project::Segment,
+    qa::Severity,
     workflow::{Role as Works, Step},
 };
 
@@ -25,6 +28,7 @@ use crate::{
     editor::{Editor, Side},
     faces::{style, view},
     heights::{Measures, WholeList, time_for},
+    limits::width_note,
     look::Look,
     matches::rate_colour,
     tags,
@@ -49,6 +53,8 @@ const MENU: [&[Command]; 4] = [
 /// A row's texts and state, taken out of the project to draw it.
 struct Row {
     ix: usize,
+    /// Its number in the document, from 0.
+    place: usize,
     open: bool,
     source: Text,
     target: Text,
@@ -58,9 +64,14 @@ struct Row {
     locked: bool,
     done: [bool; 3],
     limit: Option<u32>,
+    /// What it takes in its box, if it has one.
+    width: Option<Measured>,
     face: Face,
     starts: bool,
+    header: bool,
     id: i64,
+    /// What QA found and nobody ignored.
+    mark: Option<(Severity, String)>,
 }
 
 impl Row {
@@ -68,6 +79,7 @@ impl Row {
         let target = typed.or(s.target()).cloned().unwrap_or_default();
         Self {
             ix,
+            place: ix,
             open,
             source: s.source.clone(),
             begun: typed.is_some() || s.target().is_some(),
@@ -76,9 +88,12 @@ impl Row {
             locked: s.locked,
             done: s.confirmed.each_ref().map(Option::is_some),
             limit: s.max_length,
+            width: None,
             face: s.face,
             starts: s.starts,
+            header: s.header,
             id: s.id,
+            mark: None,
         }
     }
 
@@ -121,6 +136,11 @@ impl Editor {
             .side
             .then(|| self.side_pane(window, cx).into_any_element());
         let status = self.status(cx);
+        let quality = self.quality_panel(cx);
+        let replacer = self.replace_panel(cx);
+        let filter = self.filter_bar(cx);
+        let rows = self.open.as_ref().map_or(0, |o| o.work.len());
+        let nothing = rows == 0 && !self.filter.is_empty();
         let go_to = self.go_to.clone();
         let whole = self.open.as_ref().map(|o| WholeList {
             list: o.list.clone(),
@@ -203,7 +223,14 @@ impl Editor {
                                 .child(Scrollbar::vertical(&whole).mode(ScrollbarMode::Always)),
                         )
                         .context_menu({
-                            move |menu, _, _| {
+                            let this = cx.entity().downgrade();
+                            move |menu, _, cx| {
+                                let menu = match this.upgrade() {
+                                    Some(e) => {
+                                        e.update(cx, |this, cx| this.spelling_menu(menu, cx))
+                                    }
+                                    None => menu,
+                                };
                                 let mut menu = menu
                                     .menu(t("edit.cut"), Box::new(Cut))
                                     .menu(t("edit.copy"), Box::new(Copy))
@@ -217,6 +244,18 @@ impl Editor {
                                 menu
                             }
                         }),
+                )
+            })
+            .when(nothing, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(60.))
+                        .left_0()
+                        .w_full()
+                        .text_center()
+                        .text_color(look.text2)
+                        .child(t("filter.nothing")),
                 )
             })
             .when_some(go_to, |d, state| {
@@ -240,7 +279,10 @@ impl Editor {
             .flex_col()
             .child(ribbon)
             .child(bar)
+            .children(filter)
             .child(div().flex_1().min_h_0().flex().child(grid).children(side))
+            .children(quality)
+            .children(replacer)
             .child(status)
     }
 
@@ -381,7 +423,10 @@ impl Editor {
         let mut parts: Vec<String> = Vec::new();
         if let Some(o) = &self.open {
             let n = o.work.segments().len();
-            parts.push(tw("status.segment", &[&(o.active + 1).min(n), &n]));
+            if o.work.len() > 0 {
+                let place = o.work.place(o.active);
+                parts.push(tw("status.segment", &[&(place + 1).min(n), &n]));
+            }
             if o.chosen.len() > 1 {
                 parts.push(tw("status.chosen", &[&o.chosen.len()]));
             }
@@ -430,8 +475,12 @@ impl Editor {
         let Some(s) = o.work.get(ix) else {
             return div().into_any_element();
         };
-        let row = Row::new(s, ix, open, typed);
+        let mut row = Row::new(s, ix, open, typed);
+        row.place = o.work.place(ix);
         let total = o.work.segments().len();
+        row.mark = self.mark_of(s.id, typed.or(s.target()));
+        let measurer = o.measurer.as_ref();
+        row.width = measurer.and_then(|m| m.measure(&row.target, &s.room));
         let last_step = o.last_step;
         let (language, from) = (o.work.language().clone(), o.work.source_language().clone());
         let here = |side| open && o.side == side;
@@ -441,7 +490,7 @@ impl Editor {
         let rate = o.matches.rates.get(&row.id).copied().unwrap_or(0);
 
         let state = row.state();
-        let label = tw("grid.row", &[&(ix + 1), &total, &state]);
+        let label = tw("grid.row", &[&(row.place + 1), &total, &state]);
         let gutter = self.gutter(&row, last_step, chosen, cx);
         let check = if row.target.is_empty() {
             omegaq_core::TagCheck::default()
@@ -458,8 +507,8 @@ impl Editor {
                 .px_2()
                 .py(px(5.))
         };
-        let source_name = tw("grid.source", &[&(ix + 1)]);
-        let target_name = tw("grid.target", &[&(ix + 1), &state]);
+        let source_name = tw("grid.source", &[&(row.place + 1)]);
+        let target_name = tw("grid.target", &[&(row.place + 1), &state]);
         let rtl = (
             tags::right_to_left(&row.source, &from),
             tags::right_to_left(&row.target, &language),
@@ -563,6 +612,14 @@ impl Editor {
             .child(
                 cell()
                     .on_mouse_down(MouseButton::Left, beside_target)
+                    .when(open, |d| {
+                        d.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                                this.note_misspelt(e.position, cx);
+                            }),
+                        )
+                    })
                     .text_color(if row.locked { look.text2 } else { look.text })
                     .child(target)
                     .children(foot)
@@ -677,6 +734,25 @@ impl Editor {
                     .flex()
                     .items_center()
                     .gap_1()
+                    .when_some(row.mark.clone(), |d, (severity, tip)| {
+                        let (icon, colour) = match severity {
+                            Severity::Error => ("circle-x", look.error),
+                            Severity::Warning => ("triangle-alert", look.warning),
+                        };
+                        d.child(
+                            div()
+                                .id("mark")
+                                .child(
+                                    Icon::empty()
+                                        .path(format!("icons/{icon}.svg"))
+                                        .size(px(12.))
+                                        .text_color(colour),
+                                )
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(tip.clone()).build(window, cx)
+                                }),
+                        )
+                    })
                     .when(row.locked, |d| {
                         d.child(
                             Icon::empty()
@@ -698,7 +774,7 @@ impl Editor {
                                 look.text3
                             })
                             .when(open, |d| d.font_weight(FontWeight::SEMIBOLD))
-                            .child((ix + 1).to_string()),
+                            .child((row.place + 1).to_string()),
                     ),
             )
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
@@ -788,7 +864,15 @@ impl Editor {
             };
             div().text_size(px(11.)).text_color(colour).child(text)
         });
-        if check.is_fine() && counter.is_none() {
+        let width = row.width.as_ref().map(|m| {
+            let (text, colour) = width_note(m, look);
+            div()
+                .ml_2()
+                .text_size(px(11.))
+                .text_color(colour)
+                .child(text)
+        });
+        if check.is_fine() && counter.is_none() && width.is_none() {
             return None;
         }
         let ix = row.ix;
@@ -857,7 +941,8 @@ impl Editor {
                 .children(missing)
                 .children(wrong)
                 .child(div().flex_1())
-                .children(counter),
+                .children(counter)
+                .children(width),
         )
     }
 
@@ -875,6 +960,9 @@ impl Editor {
             Side::Source => &row.source,
             Side::Target => &row.target,
         };
+        let speller = (side == Side::Target && !row.header)
+            .then(|| self.speller_of(&row.source, &row.target))
+            .flatten();
         let mut new = || {
             cx.new(|cx| {
                 let mut s = TextareaState::new(window, cx)
@@ -883,6 +971,7 @@ impl Editor {
                 let seen = view(text, &row.source, show);
                 s.set_value(seen.content.clone(), window, cx);
                 s.set_decorations(seen.decorations(row.face), cx);
+                s.set_spell_checker(speller.clone(), cx);
                 s
             })
         };
@@ -931,10 +1020,21 @@ impl Editor {
                 // the menu is about the row it was asked for on
                 .on_mouse_down(
                     MouseButton::Right,
-                    cx.listener(move |this, _, window, cx| {
-                        let chosen = this.open.as_ref().is_some_and(|o| o.chosen.contains(&ix));
-                        if !chosen {
-                            this.press_number(ix, Modifiers::default(), window, cx);
+                    cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                        let Some(o) = &mut this.open else {
+                            return;
+                        };
+                        this.misspelt = None;
+                        if !o.chosen.contains(&ix) {
+                            o.chosen.clear();
+                            o.anchor = ix;
+                            let at = o.closed.get(&(id, side));
+                            let at =
+                                at.map(|(_, s)| s.read(cx).index_for_mouse_position(e.position));
+                            this.open_row(ix, side, at, window, cx);
+                            if side == Side::Target {
+                                this.note_misspelt_at(at.map_or(0, |a| a.0), cx);
+                            }
                         }
                     }),
                 ),
@@ -1005,7 +1105,7 @@ fn ratio(part: usize, all: usize) -> f32 {
 }
 
 /// "Bold, italics", "not bold".
-fn face_name(turn: Turn) -> String {
+pub fn face_name(turn: Turn) -> String {
     let names = |face: Face, not: bool| {
         let all = Face::ALL.iter().filter(move |(f, _)| face.has(*f));
         all.map(move |(_, name)| {

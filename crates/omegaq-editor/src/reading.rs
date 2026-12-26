@@ -103,6 +103,8 @@ fn role_name(role: Role) -> String {
         Role::Id => "read.id",
         Role::Comment => "read.comment",
         Role::MaxLength => "read.max",
+        Role::MaxWidth => "read.max_width",
+        Role::Style => "read.style",
         Role::Ignore => "read.ignore",
     })
 }
@@ -113,6 +115,8 @@ fn field_name(role: FieldRole) -> String {
         FieldRole::Id => "read.id",
         FieldRole::Comment => "read.comment",
         FieldRole::MaxLength => "read.max",
+        FieldRole::MaxWidth => "read.max_width",
+        FieldRole::Style => "read.style",
         FieldRole::Ignore => "read.ignore",
     })
 }
@@ -596,6 +600,8 @@ impl Editor {
             Role::Id,
             Role::Comment,
             Role::MaxLength,
+            Role::MaxWidth,
+            Role::Style,
             Role::Ignore,
         ];
         all.extend(others.map(|r| (r, String::new())));

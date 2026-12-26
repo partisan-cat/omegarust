@@ -1,0 +1,484 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! A term base is a file: tab-separated (`.tsv`, `.txt`, `.tab`, `.utf8`), CSV, or TBX (`tbx.rs`). Each change reads the file again and puts in only its own lines, so what others wrote meanwhile
+//! stays, and so do the file's encoding, its line ends and its comments.
+
+use std::{
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+use super::{
+    entry::{Entry, Line, column as c, key},
+    tbx,
+};
+use crate::{
+    Error, Language, Result,
+    files::write_whole,
+    formats::{encoding::Decoded, xml},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Tabs,
+    Commas,
+    Tbx,
+}
+
+/// The names that a term base can end with.
+pub const ENDINGS: [&str; 6] = ["tsv", "txt", "tab", "utf8", "csv", "tbx"];
+
+/// An open term base.
+#[derive(Debug)]
+pub struct Base {
+    pub path: PathBuf,
+    kind: Kind,
+    pub entries: Vec<Entry>,
+    /// The two languages: a TBX may have more.
+    languages: [Language; 2],
+    stamp: Option<(SystemTime, u64)>,
+}
+
+fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+/// The columns of a line of a CSV, as the Java version cuts them: a quotation mark in quotation marks is written twice.
+fn commas(line: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut quoted = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let last = out.len() - 1;
+        match ch {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                chars.next();
+                out[last].push('"');
+            }
+            '"' => quoted = !quoted,
+            ',' if !quoted => out.push(String::new()),
+            ch => out[last].push(ch),
+        }
+    }
+    out
+}
+
+/// A line of the file: a term, or something else that stays as it is. The line end is part of it.
+struct Read {
+    decoded: Decoded,
+    lines: Vec<(String, Option<Line>)>,
+}
+
+impl Kind {
+    fn of(path: &Path) -> Result<Self> {
+        let ending = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        match ending.as_str() {
+            "tsv" | "txt" | "tab" | "utf8" => Ok(Self::Tabs),
+            "csv" => Ok(Self::Commas),
+            "tbx" => Ok(Self::Tbx),
+            _ => Err(Error::new("terms.format", &[&path.display()])),
+        }
+    }
+
+    fn line(self, text: &str) -> Option<Line> {
+        if text.starts_with('#') {
+            return None;
+        }
+        match self {
+            Self::Commas => Line::new(commas(text).into_iter()),
+            _ => Line::new(text.split('\t').map(str::to_owned)),
+        }
+    }
+
+    fn written(self, line: &Line) -> String {
+        let columns = line.columns();
+        if self == Self::Tabs {
+            return columns.join("\t");
+        }
+        let quoted: Vec<String> = columns
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| {
+                if s.contains([',', '"']) || (i == 0 && s.starts_with('#')) {
+                    format!("\"{}\"", s.replace('"', "\"\""))
+                } else {
+                    s
+                }
+            })
+            .collect();
+        quoted.join(",")
+    }
+
+    fn read(self, path: &Path) -> Result<Read> {
+        let bytes =
+            std::fs::read(path).map_err(|e| Error::new("file.not_read", &[&path.display(), &e]))?;
+        // files of older programs do not say what they are written in
+        let decoded = Decoded::new(&bytes, None)
+            .or_else(|e| Decoded::new(&bytes, Some("windows-1252")).map_err(|_| e))?;
+        let lines = decoded
+            .text
+            .split_inclusive('\n')
+            .map(|l| (l.to_owned(), self.line(l.trim_end_matches(['\r', '\n']))))
+            .collect();
+        Ok(Read { decoded, lines })
+    }
+}
+
+/// A new ID: the short name of the file and the next number.
+fn new_id(path: &Path, lines: &[(String, Option<Line>)]) -> String {
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    let mut short = String::new();
+    for ch in name.to_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            short.push(ch);
+        } else if !short.is_empty() && !short.ends_with('-') {
+            short.push('-');
+        }
+    }
+    let short: String = short.chars().take(8).collect();
+    let short = match short.trim_end_matches('-') {
+        "" => "tb",
+        s => s,
+    };
+    let highest = lines
+        .iter()
+        .filter_map(|(_, l)| l.as_ref())
+        .filter_map(|l| {
+            let n = l.0[c::ID].strip_prefix(short)?.strip_prefix('-')?;
+            n.parse::<u32>().ok()
+        })
+        .max();
+    format!("{short}-{}", u64::from(highest.unwrap_or(0)) + 1)
+}
+
+/// Who changes a term base, and when, as it is written there.
+#[derive(Clone, Copy, Debug)]
+pub struct By<'a> {
+    pub person: &'a str,
+    /// `2026-12-26 14:05`
+    pub at: &'a str,
+}
+
+impl Base {
+    /// Reads a term base. From a TBX come the terms of the two languages.
+    ///
+    /// # Errors
+    /// When it is not a term base or cannot be read.
+    pub fn open(path: &Path, source: &Language, target: &Language) -> Result<Self> {
+        let kind = Kind::of(path)?;
+        let stamp = stamp(path);
+        let entries = if kind == Kind::Tbx {
+            tbx::read(&xml_file(path)?, source, target)?
+        } else {
+            let lines: Vec<Line> = kind
+                .read(path)?
+                .lines
+                .into_iter()
+                .filter_map(|(_, l)| l)
+                .collect();
+            Entry::group(&lines).into_iter().map(|(e, _)| e).collect()
+        };
+        Ok(Self {
+            path: path.to_owned(),
+            kind,
+            entries,
+            languages: [source.clone(), target.clone()],
+            stamp,
+        })
+    }
+
+    /// Makes a new, empty one.
+    ///
+    /// # Errors
+    /// When there is such a file already or it cannot be written.
+    pub fn create(path: &Path) -> Result<()> {
+        let empty = if Kind::of(path)? == Kind::Tbx {
+            tbx::EMPTY
+        } else {
+            "# Glossary in tab-separated format -*- coding: utf-8 -*-\n"
+        };
+        if path.exists() {
+            return Err(Error::new("project.exists", &[&path.display()]));
+        }
+        write_whole(path, empty.as_bytes())
+    }
+
+    /// Whether a file of this name can be a term base.
+    #[must_use]
+    pub fn is_one(path: &Path) -> bool {
+        Kind::of(path).is_ok()
+    }
+
+    /// Writes all entries to another file, in the format that its name says. What is in that file now is gone.
+    ///
+    /// # Errors
+    /// When the name is not that of a term base, or the file cannot be written.
+    pub fn save_as(&self, path: &Path) -> Result<()> {
+        let kind = Kind::of(path)?;
+        let text = if kind == Kind::Tbx {
+            let empty = Decoded::new(tbx::EMPTY.as_bytes(), None)?;
+            let [source, target] = &self.languages;
+            tbx::with_new(&empty, &self.entries, [source, target], "c")?
+        } else {
+            let lines = self.entries.iter().flat_map(Entry::lines);
+            let lines = lines.map(|l| kind.written(&l) + "\n");
+            let head = "# Glossary in tab-separated format -*- coding: utf-8 -*-\n";
+            let head = if kind == Kind::Tabs { head } else { "" };
+            std::iter::once(head.to_owned()).chain(lines).collect()
+        };
+        write_whole(path, text.as_bytes())
+    }
+
+    /// Whether somebody changed the file since it was read.
+    #[must_use]
+    pub fn is_old(&self) -> bool {
+        stamp(&self.path) != self.stamp
+    }
+
+    /// Replaces the lines of an entry by those of another; `None` for a new one or for none.
+    fn put(&mut self, was: Option<&Entry>, new: Option<&Entry>) -> Result<()> {
+        if self.kind == Kind::Tbx {
+            return self.put_tbx(was, new);
+        }
+        let mut read = self.kind.read(&self.path)?;
+        let places: Vec<usize> = (0..read.lines.len())
+            .filter(|&i| read.lines[i].1.is_some())
+            .collect();
+        let terms: Vec<Line> = read.lines.iter().filter_map(|(_, l)| l.clone()).collect();
+        let at: Vec<usize> = match was {
+            None => Vec::new(),
+            Some(was) => Entry::group(&terms)
+                .into_iter()
+                .find(|(e, _)| e == was)
+                .map(|(_, g)| g.into_iter().map(|i| places[i]).collect())
+                .ok_or_else(|| Error::new("term.changed", &[]))?,
+        };
+        let end = if read.lines.iter().any(|(l, _)| l.ends_with("\r\n")) {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        let id = new_id(&self.path, &read.lines);
+        let mut new_text = String::new();
+        if let Some(new) = new {
+            new.check()?;
+            let mut new = new.clone();
+            if new.id.is_empty() {
+                new.id = id;
+            }
+            for line in new.lines() {
+                new_text += &self.kind.written(&line);
+                new_text += end;
+            }
+        }
+        let first = at.first().copied().unwrap_or(read.lines.len());
+        if let Some((last, _)) = first.checked_sub(1).and_then(|i| read.lines.get_mut(i))
+            && !last.ends_with('\n')
+            && !new_text.is_empty()
+        {
+            last.push_str(end);
+        }
+        let mut text = String::new();
+        for (i, (line, _)) in read.lines.iter().enumerate() {
+            if i == first {
+                text += &new_text;
+            }
+            if !at.contains(&i) {
+                text += line;
+            }
+        }
+        if first == read.lines.len() {
+            text += &new_text;
+        }
+        write_whole(&self.path, &read.decoded.encode(&text)?)?;
+        self.stamp = stamp(&self.path);
+        let lines: Vec<Line> = text.lines().filter_map(|l| self.kind.line(l)).collect();
+        self.entries = Entry::group(&lines).into_iter().map(|(e, _)| e).collect();
+        Ok(())
+    }
+
+    fn put_tbx(&mut self, was: Option<&Entry>, new: Option<&Entry>) -> Result<()> {
+        if let Some(new) = new {
+            new.check()?;
+        }
+        let decoded = xml_file(&self.path)?;
+        let [source, target] = &self.languages;
+        let languages = [source, target];
+        let text = match (was, new) {
+            (Some(was), new) => tbx::with_changed(&decoded, was, new, languages)?,
+            (None, Some(new)) => {
+                let letters = new_id(&self.path, &[]);
+                let letters = letters.trim_end_matches('1');
+                tbx::with_new(&decoded, std::slice::from_ref(new), languages, letters)?
+            }
+            (None, None) => return Ok(()),
+        };
+        let bytes = decoded.encode(&text)?;
+        // it must be what is read again next time
+        self.entries = tbx::read(&xml::decode(&bytes)?, source, target)?;
+        write_whole(&self.path, &bytes)?;
+        self.stamp = stamp(&self.path);
+        Ok(())
+    }
+
+    /// Adds an entry.
+    ///
+    /// # Errors
+    /// When the entry is not complete or the file cannot be written.
+    pub fn add(&mut self, entry: &Entry, by: By<'_>) -> Result<()> {
+        let new = Entry {
+            id: String::new(),
+            made_by: by.person.to_owned(),
+            made_on: by.at.to_owned(),
+            changed_by: String::new(),
+            changed_on: String::new(),
+            ..entry.clone()
+        };
+        self.put(None, Some(&new))
+    }
+
+    /// Changes an entry, if it is still as it was.
+    ///
+    /// # Errors
+    /// When somebody else changed it, the entry is not complete, or the file cannot be written.
+    pub fn change(&mut self, was: &Entry, new: &Entry, by: By<'_>) -> Result<()> {
+        let new = Entry {
+            id: was.id.clone(),
+            made_by: was.made_by.clone(),
+            made_on: was.made_on.clone(),
+            changed_by: by.person.to_owned(),
+            changed_on: by.at.to_owned(),
+            ..new.clone()
+        };
+        self.put(Some(was), Some(&new))
+    }
+
+    /// Takes an entry out, if it is still as it was.
+    ///
+    /// # Errors
+    /// When somebody else changed it, or the file cannot be written.
+    pub fn remove(&mut self, was: &Entry) -> Result<()> {
+        self.put(Some(was), None)
+    }
+
+    /// The entries that have one of the terms of another entry.
+    pub fn like<'a>(&'a self, entry: &'a Entry) -> impl Iterator<Item = &'a Entry> {
+        self.entries.iter().filter(|e| e.shares(entry))
+    }
+
+    /// Whether it has this pair of terms.
+    #[must_use]
+    pub fn has(&self, source: &str, target: &str) -> bool {
+        let (source, target) = (key(source), key(target));
+        self.entries.iter().any(|e| {
+            e.source.iter().any(|t| key(&t.text) == source)
+                && e.target.iter().any(|t| key(&t.text) == target)
+        })
+    }
+}
+
+fn xml_file(path: &Path) -> Result<Decoded> {
+    let bytes =
+        std::fs::read(path).map_err(|e| Error::new("file.not_read", &[&path.display(), &e]))?;
+    xml::decode(&bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::entry::Term, *};
+
+    const BY: By<'_> = By {
+        person: "Ana",
+        at: "2026-12-26 10:00",
+    };
+
+    fn open(path: &Path) -> Base {
+        Base::open(path, &"en".parse().unwrap(), &"es-AR".parse().unwrap()).unwrap()
+    }
+
+    fn file(name: &str, bytes: &[u8]) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("omegaq-terms-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn only_its_own_lines_change() {
+        let was = "\u{FEFF}# mine\r\nsword\tespada\r\n\r\nbow\tarco\tnot a tie\tBob\r\nx\r\nshield\tescudo";
+        let path = file("a.tsv", was.as_bytes());
+        let mut base = open(&path);
+        assert_eq!(base.entries.len(), 3);
+        let bow = base.entries[1].clone();
+        assert_eq!(
+            (bow.note.as_str(), bow.made_by.as_str()),
+            ("not a tie", "Bob")
+        );
+        let mut new = bow.clone();
+        new.target.push(Term::typed("lazo"));
+        base.change(&bow, &new, BY).unwrap();
+        let mut entry = Entry::default();
+        entry.source.push(Term::typed("helmet"));
+        assert_eq!(base.add(&entry, BY).unwrap_err().key, "term.both_sides");
+        entry.target.push(Term::typed("casco"));
+        base.add(&entry, BY).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            text,
+            "\u{FEFF}# mine\r\nsword\tespada\r\n\r\n\
+             bow\tarco\tnot a tie\tBob\t\tAna\t2026-12-26 10:00\t\t\ta-1\r\n\
+             bow\tlazo\tnot a tie\tBob\t\tAna\t2026-12-26 10:00\t\tmatch=prefix\ta-1\r\n\
+             x\r\nshield\tescudo\r\n\
+             helmet\tcasco\t\tAna\t2026-12-26 10:00\t\t\tmatch=prefix\tmatch=prefix\ta-2\r\n"
+        );
+        // it is not as it was any more
+        assert_eq!(base.change(&bow, &new, BY).unwrap_err().key, "term.changed");
+        let now = base.entries[1].clone();
+        assert_eq!(base.like(&now).count(), 1);
+        base.remove(&now).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("bow"));
+        assert!(base.has("Sword", "ESPADA") && !base.is_old());
+        std::fs::write(&path, "a\tb\nc\td\n").unwrap();
+        assert!(base.is_old());
+    }
+
+    #[test]
+    fn commas_and_old_encodings() {
+        let path = file("b.csv", b"\"a, b\",\"dice \"\"s\xED\"\"\",note\n");
+        let mut base = open(&path);
+        assert_eq!(base.entries[0].source[0].text, "a, b");
+        assert_eq!(base.entries[0].target[0].text, "dice \"sí\"");
+        let was = base.entries[0].clone();
+        base.change(&was, &was.clone(), BY).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.starts_with(b"\"a, b\",\"dice \"\"s\xED\"\"\",note,,,Ana,"));
+        // it cannot be written in this file
+        let mut odd = was.clone();
+        odd.target[0].text = "剣".into();
+        assert!(base.change(&base.entries[0].clone(), &odd, BY).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn tbx_of_both_versions() {
+        let old = "<?xml version='1.0'?><martif><text><body><termEntry id='c1'><descrip type='definition'>A weapon</descrip>\
+            <langSet xml:lang='en-US'><tig><term>sword</term></tig></langSet>\
+            <langSet xml:lang='es'><ntig><termGrp><term>espada</term></termGrp></ntig><tig><term>sable</term>\
+            <termNote type='administrativeStatus'>deprecatedTerm-admn-sts</termNote></tig></langSet></termEntry>\
+            <termEntry><langSet xml:lang='de'><tig><term>Haus</term></tig></langSet></termEntry></body></text></martif>";
+        let base = open(&file("c.tbx", old.as_bytes()));
+        assert_eq!(base.entries.len(), 1);
+        let e = &base.entries[0];
+        assert_eq!(e.target[0].text, "espada");
+        assert!(e.target[1].matching.is_forbidden() && !e.target[0].matching.is_forbidden());
+        assert_eq!(e.definitions["en"], "A weapon");
+        let new = "<tbx><text><body><conceptEntry id='1'><langSec xml:lang='en'><termSec><term>bow</term></termSec></langSec>\
+            <langSec xml:lang='es-AR'><termSec><term>arco</term></termSec></langSec></conceptEntry></body></text></tbx>";
+        let base = open(&file("d.tbx", new.as_bytes()));
+        assert!(base.has("bow", "arco"));
+    }
+}

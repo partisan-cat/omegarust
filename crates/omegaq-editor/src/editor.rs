@@ -2,9 +2,11 @@
 //! The window: which page it shows, the open project, and what each command does.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     ops::Range,
     path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -15,6 +17,7 @@ use gpui_kit::{
 };
 use omegaq_core::{
     Error, Face, Language, Text,
+    limits::Measurer,
     project::{Comment, Event as Past, SegmentId},
     tm::analysis::Bands,
     workflow::{Role, Step},
@@ -23,17 +26,27 @@ use omegaq_core::{
 use crate::{
     commands::{self, Command, Do, InsertMatch},
     concordance::Finder,
+    entry::EntryForm,
     faces::{Show, Typing, View, text_of, view},
+    filter::FilterBar,
+    grammar::Tool,
     heights::{Heights, Key},
+    limits::LimitsPage,
     look::Look,
+    marking::Marking,
     matches::Matches,
     pace::Pace,
-    pages::{Busy, Coming, Filler, Making, Marking},
+    pages::{Busy, Coming, Filler, Making},
+    pick::Picker,
+    quality::{Checks, Quality, Rules},
+    replace::Replacer,
     settings::{Arrows, Settings, TabKey},
+    spelling::{Misspelt, Spelling},
     start::NewProject,
     tags,
+    terms::{Browser, Terms},
     texts::{t, tw},
-    work::{Done, Progress, Work},
+    work::{Done, Progress, Undone, Work},
 };
 
 actions!(grid, [SwitchSide, SwitchSideBack]);
@@ -63,6 +76,16 @@ pub enum Page {
     Fill,
     Pseudo,
     Analysis,
+    /// The term bases of the project.
+    Terms,
+    /// The entries of one of them.
+    Entries,
+    /// One entry.
+    Entry,
+    /// What QA looks for.
+    Checks,
+    /// How long translations may be.
+    Limits,
 }
 
 /// What the program says at the bottom of the window for some seconds.
@@ -97,6 +120,11 @@ pub struct Open {
     pub history: Vec<Past>,
     pub from_file: Option<Text>,
     pub matches: Matches,
+    pub terms: Terms,
+    pub spelling: Spelling,
+    pub rules: Rules,
+    /// Measures translations, if the project has text styles.
+    pub measurer: Option<Arc<Measurer>>,
     /// The text boxes of the rows in sight that are not open: when they were last drawn, and the box.
     pub closed: HashMap<(SegmentId, Side), (u64, Entity<TextareaState>)>,
 }
@@ -121,6 +149,23 @@ pub struct Editor {
     pub busy: Option<Busy>,
     pub analysis: Option<Vec<(String, Bands)>>,
     pub finder: Option<Finder>,
+    pub browser: Option<Browser>,
+    pub entry: Option<EntryForm>,
+    /// The list of QA's findings, when it is open.
+    pub quality: Option<Quality>,
+    pub checks: Option<Checks>,
+    pub limits: Option<LimitsPage>,
+    pub filter: FilterBar,
+    pub replacer: Option<Replacer>,
+    pub picker: Option<Picker>,
+    /// The word that the menu was asked for on.
+    pub misspelt: Option<Misspelt>,
+    /// LanguageTool, its place in the settings, and what it said when it was tried; `true`: something is wrong.
+    pub tool: Arc<Tool>,
+    pub tool_box: Entity<InputState>,
+    pub tool_said: Option<(String, bool)>,
+    /// Words that are right in the open project.
+    pub right_here: Rc<HashSet<String>>,
     pub note: Option<Note>,
     /// The ribbon's tab.
     pub tab: usize,
@@ -143,7 +188,7 @@ impl Open {
     fn measure(&self, show: Show) {
         let faces = self.work.has_faces();
         let size = |t: &Text| (t.chars().len(), t.tags().len());
-        self.heights.set(self.work.segments().iter().map(|s| {
+        self.heights.set(self.work.rows().map(|s| {
             let target = s.target();
             let key = Key {
                 id: s.id,
@@ -152,7 +197,10 @@ impl Open {
                 show,
             };
             // the length, and tags that are missing or wrong, stand under the translation
+            let measurer = self.measurer.as_ref();
+            let placed = measurer.is_some_and(|m| m.measure(&Text::default(), &s.room).is_some());
             let foot = s.max_length.is_some()
+                || placed
                 || target.is_some_and(|t| {
                     let none = t.is_empty() || (t.tags().is_empty() && s.source.tags().is_empty());
                     !none && !t.check_tags_in(&s.source, faces).is_fine()
@@ -192,7 +240,7 @@ impl Editor {
                 .default_value(settings.name.clone())
         });
         let weak = cx.entity().downgrade();
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.subscribe_in(&target, window, Self::on_target),
             cx.subscribe_in(&source, window, Self::on_source),
             cx.subscribe_in(&comment, window, |this, _, e: &InputEvent, window, cx| {
@@ -222,7 +270,7 @@ impl Editor {
                     .timer(Duration::from_millis(400))
                     .await;
                 if this
-                    .update_in(cx, |this, _, cx| this.now_and_then(cx))
+                    .update_in(cx, |this, window, cx| this.now_and_then(window, cx))
                     .is_err()
                 {
                     break;
@@ -238,11 +286,14 @@ impl Editor {
                     this.save_typed(cx);
                     this.finish_matches(cx);
                     this.open = None;
+                    this.tool.stop();
                 })
                 .ok();
                 true
             }
         });
+        let (tool_box, changed) = Self::new_tool_box(&settings.languagetool, window, cx);
+        subscriptions.push(changed);
         let mut this = Self {
             settings,
             look,
@@ -260,6 +311,19 @@ impl Editor {
             busy: None,
             analysis: None,
             finder: None,
+            browser: None,
+            entry: None,
+            quality: None,
+            checks: None,
+            limits: None,
+            filter: FilterBar::new(window, cx),
+            replacer: None,
+            picker: None,
+            misspelt: None,
+            tool: Arc::default(),
+            tool_box,
+            tool_said: None,
+            right_here: Rc::default(),
             note: None,
             tab: 0,
             choosing_key: None,
@@ -272,6 +336,7 @@ impl Editor {
             focus: cx.focus_handle(),
             subscriptions,
         };
+        this.stop_tool();
         this.set_arrows(cx);
         this.focus.focus(window, cx);
         if !files.is_empty() {
@@ -324,7 +389,8 @@ impl Editor {
         }
     }
 
-    fn now_and_then(&mut self, cx: &mut Context<Self>) {
+    fn now_and_then(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.renew_filter(window, cx);
         if self
             .open
             .as_ref()
@@ -345,6 +411,9 @@ impl Editor {
             o.settled_at = Instant::now();
             // nothing is lost if it cannot be done now
             let _ = o.work.settle();
+            if self.page == Page::Grid {
+                self.renew_terms(cx);
+            }
         }
         if self.note.as_ref().is_some_and(|n| n.until < Instant::now()) {
             self.note = None;
@@ -365,7 +434,7 @@ impl Editor {
         self.settings.opened(work.path().to_owned());
         self.save_settings(cx);
         window.set_window_title(&tw("app.title.project", &[&work.name()]));
-        let list = ListState::new(work.segments().len(), ListAlignment::Top, px(400.));
+        let list = ListState::new(work.len(), ListAlignment::Top, px(400.));
         self.open = Some(Open {
             progress: work.progress(),
             last_step: work.last_step(),
@@ -384,6 +453,10 @@ impl Editor {
             history: Vec::new(),
             from_file: None,
             matches: Matches::default(),
+            terms: Terms::default(),
+            spelling: Spelling::default(),
+            rules: Rules::default(),
+            measurer: None,
             closed: HashMap::new(),
         });
         if let Some(o) = &self.open {
@@ -397,12 +470,14 @@ impl Editor {
             .as_ref()
             .and_then(|o| {
                 // where the work goes on; a new document starts at its first row
-                let n = o.work.segments().len();
+                let n = o.work.len();
                 o.work.next_unconfirmed(n.saturating_sub(1))
             })
             .unwrap_or_default();
+        self.load_rules(cx);
         self.jump(first, window, cx);
         self.load_matches(cx);
+        self.load_terms(cx);
     }
 
     pub fn open_project(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
@@ -418,6 +493,12 @@ impl Editor {
         self.finish_matches(cx);
         self.open = None;
         self.finder = None;
+        self.browser = None;
+        self.entry = None;
+        self.quality = None;
+        self.checks = None;
+        self.replacer = None;
+        self.filter = FilterBar::new(window, cx);
         self.busy = None;
         self.analysis = None;
         self.go_to = None;
@@ -434,6 +515,8 @@ impl Editor {
             self.open_project(&project.clone(), window, cx);
         } else if self.open.is_some() && self.page == Page::Memories {
             self.take_tms(files, window, cx);
+        } else if self.open.is_some() && self.page == Page::Terms {
+            self.take_bases(files, cx);
         } else if self.open.is_some() && matches!(self.page, Page::Grid | Page::Add) {
             self.begin_adding(files, window, cx);
         } else if self.new_project.is_some() {
@@ -489,13 +572,15 @@ impl Editor {
 
     fn export(&mut self, to: &Path, cx: &mut Context<Self>) {
         self.save_typed(cx);
+        let gate = self.quality_gate(cx);
+        if let Some(([errors, _], true)) = gate {
+            return self.say_bad(tw("qa.stopped", &[&errors]), cx);
+        }
         let Some(o) = &self.open else {
             return;
         };
         let empty = o.work.empty();
-        let wrong = (0..o.work.segments().len())
-            .filter(|&r| !o.work.tags(r).is_fine())
-            .count();
+        let wrong = o.work.wrong_tags();
         let unconfirmed = self.settings.unconfirmed();
         let not = o.work.not_confirmed();
         let done = o.work.export(to, unconfirmed);
@@ -520,6 +605,10 @@ impl Editor {
             text.push(' ');
             text.push_str(&tw("export.tags", &[&wrong]));
         }
+        if let Some(([errors, warnings], _)) = gate.filter(|(n, _)| *n != [0, 0]) {
+            text.push('\n');
+            text.push_str(&tw("export.quality", &[&errors, &warnings]));
+        }
         self.note = Some(Note {
             text: text.into(),
             bad: empty > 0 || wrong > 0,
@@ -541,7 +630,7 @@ impl Editor {
         let Some(o) = &mut self.open else {
             return;
         };
-        let n = o.work.segments().len();
+        let n = o.work.len();
         if o.list.item_count() == n {
             o.list.remeasure();
         } else {
@@ -560,12 +649,23 @@ impl Editor {
         cx.notify();
     }
 
+    /// There is a row more, because somebody went to a segment that the filter hides.
+    pub fn view_changed(&mut self) {
+        let show = self.settings.show();
+        if let Some(o) = &self.open
+            && o.list.item_count() != o.work.len()
+        {
+            o.list.reset(o.work.len());
+            o.measure(show);
+        }
+    }
+
     /// Texts or states of some rows changed, not how many rows there are.
     fn texts_changed(&mut self, before: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(o) = &self.open else {
             return;
         };
-        let row = (o.work.segments().len() == before).then_some(o.active);
+        let row = (o.work.len() == before).then_some(o.active);
         let chosen = o.chosen.clone();
         self.rows_changed(row, window, cx);
         if let Some(o) = &mut self.open {
@@ -654,7 +754,9 @@ impl Editor {
             s.place_caret(at.min(len), after, cx);
             s.focus(window, cx);
         });
+        self.spell_open(cx);
         self.look_up(cx);
+        self.find_terms(cx);
         cx.notify();
     }
 
@@ -662,7 +764,7 @@ impl Editor {
         let Some(o) = &self.open else {
             return;
         };
-        let last = o.work.segments().len().saturating_sub(1);
+        let last = o.work.len().saturating_sub(1);
         let row = row.min(last);
         // the row and the one after it, so that the next text is always in sight
         o.list.scroll_to_reveal_item((row + 1).min(last));
@@ -991,7 +1093,7 @@ impl Editor {
         let Some(o) = &mut self.open else {
             return;
         };
-        let before = o.work.segments().len();
+        let before = o.work.len();
         let several = rows.len() > 1;
         let why = o.work.why_not(o.active);
         let done = act(&mut o.work, &rows);
@@ -1017,7 +1119,11 @@ impl Editor {
         let Some(o) = &mut self.open else {
             return;
         };
-        let (row, before) = (o.active, o.work.segments().len());
+        let (row, before) = (o.active, o.work.len());
+        if before == 0 {
+            return;
+        }
+        let place = o.work.place(row);
         let done = o.work.confirm(row, &text);
         if done.is_ok() {
             o.typed = None;
@@ -1031,22 +1137,33 @@ impl Editor {
         o.progress = o.work.progress();
         o.last_step = o.last_step.max(o.work.last_step());
         let check = o.work.tags(row);
+        let found = self.check_row(row, cx);
+        let Some(o) = &mut self.open else {
+            return;
+        };
         let next = if to_unconfirmed {
             o.work.next_unconfirmed(row).unwrap_or(row)
         } else {
-            (row + 1).min(o.work.segments().len().saturating_sub(1))
+            (row + 1).min(o.work.len().saturating_sub(1))
         };
-        if o.work.segments().len() != before {
+        if o.work.len() != before {
             self.rows_changed(Some(next), window, cx);
         } else if to_unconfirmed && next != row + 1 {
             self.jump(next, window, cx);
         } else {
             self.go(next, window, cx);
         }
-        if check.is_fine() {
+        if let Some(first) = found.first() {
+            let mut text = tw("done.confirmed_qa", &[&(place + 1), &first.message]);
+            if found.len() > 1 {
+                text.push(' ');
+                text += &tw("done.confirmed_more", &[&(found.len() - 1)]);
+            }
+            self.say_bad(text, cx);
+        } else if check.is_fine() {
             self.say(t("done.confirmed"), cx);
         } else {
-            self.say_bad(tw("done.confirmed_tags", &[&(row + 1)]), cx);
+            self.say_bad(tw("done.confirmed_tags", &[&(place + 1)]), cx);
         }
     }
 
@@ -1205,6 +1322,29 @@ impl Editor {
             ),
             Command::Concordance => self.open_finder(window, cx),
             Command::Memories => self.enter_page(Page::Memories, window, cx),
+            Command::NewTerm => self.new_term(window, cx),
+            Command::QuickTerm => self.quick_term(cx),
+            Command::TermBases => self.enter_page(Page::Terms, window, cx),
+            Command::Quality => self.toggle_quality(window, cx),
+            Command::Checks => self.enter_page(Page::Checks, window, cx),
+            Command::Limits => self.enter_page(Page::Limits, window, cx),
+            Command::Find => self.open_replacer(false, window, cx),
+            Command::Replace => self.open_replacer(true, window, cx),
+            Command::FindNext => self.find_next(window, cx),
+            Command::Pick => self.open_picker(window, cx),
+            Command::Spelling => {
+                self.settings.spelling = !self.settings.spelling;
+                self.save_settings(cx);
+                self.load_spelling(true, cx);
+            }
+            Command::Filter => self.go_to_filter(window, cx),
+            Command::FilterBar => {
+                self.settings.filter = !self.settings.filter;
+                self.save_settings(cx);
+                if !self.settings.filter && !self.filter.is_empty() {
+                    self.clear_filter(window, cx);
+                }
+            }
             Command::Pretranslate => self.enter_page(Page::Fill, window, cx),
             Command::Analyse => self.enter_page(Page::Analysis, window, cx),
             Command::MarkTags => self.enter_page(Page::Marks, window, cx),
@@ -1312,11 +1452,16 @@ impl Editor {
         };
         let done = o.work.undo();
         match self.tell(done, cx) {
-            Some(Some(row)) => {
+            Some(Undone::Row(row)) => {
+                let place = self.open.as_ref().map_or(0, |o| o.work.place(row));
                 self.rows_changed(Some(row), window, cx);
-                self.say(tw("done.undone", &[&(row + 1)]), cx);
+                self.say(tw("done.undone", &[&(place + 1)]), cx);
             }
-            Some(None) => self.say(t("done.nothing_to_undo"), cx),
+            Some(Undone::Elsewhere) => {
+                self.rows_changed(None, window, cx);
+                self.say(t("done.undone_elsewhere"), cx);
+            }
+            Some(Undone::Nothing) => self.say(t("done.nothing_to_undo"), cx),
             None => {}
         }
     }
@@ -1330,9 +1475,18 @@ impl Editor {
                 InputEvent::PressEnter { .. } => {
                     let n = this.open.as_ref().map_or(0, |o| o.work.segments().len());
                     this.go_to = None;
+                    let row = row.filter(|row| (1..=n).contains(row));
+                    let row = row.and_then(|r| {
+                        let o = this.open.as_mut()?;
+                        let id = o.work.segments().get(r - 1)?.id;
+                        o.work.reveal(id)
+                    });
                     match row {
-                        Some(row) if (1..=n).contains(&row) => this.jump(row - 1, window, cx),
-                        _ => {
+                        Some(row) => {
+                            this.view_changed();
+                            this.jump(row, window, cx);
+                        }
+                        None => {
                             this.say_bad(tw("go_to.wrong", &[&n]), cx);
                             let row = this.open.as_ref().map_or(0, |o| o.active);
                             this.go(row, window, cx);
@@ -1381,8 +1535,17 @@ impl Editor {
                 o.matches.other_rows();
             }
             self.rows_changed(Some(0), window, cx);
+            if !self.filter.is_empty() {
+                self.apply_filter(window, cx);
+            }
             if other {
                 self.load_matches(cx);
+                self.load_rules(cx);
+                self.load_terms(cx);
+                self.quality = None;
+                if let Some(r) = &mut self.replacer {
+                    r.drop_list();
+                }
             } else {
                 self.rate_rows(cx);
             }
@@ -1551,6 +1714,11 @@ impl Render for Editor {
             Page::Memories => self.memories_page(cx),
             Page::Fill => self.fill_page(cx),
             Page::Analysis => self.analysis_page(cx),
+            Page::Terms => self.terms_page(cx),
+            Page::Entries => self.entries_page(cx),
+            Page::Entry => self.entry_page(cx),
+            Page::Checks => self.checks_page(cx),
+            Page::Limits => self.limits_page(cx),
         };
         div()
             .id("editor")
@@ -1562,8 +1730,14 @@ impl Render for Editor {
                 this.insert_match(action.0, window, cx);
             }))
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
-                if this.finder.is_some() {
+                if this.picker.is_some() {
+                    this.close_picker(window, cx);
+                } else if this.finder.is_some() {
                     this.close_finder(window, cx);
+                } else if this.page == Page::Entry {
+                    this.leave_entry(window, cx);
+                } else if this.page == Page::Grid && this.replacer.is_some() {
+                    this.close_replacer(window, cx);
                 } else {
                     cx.propagate();
                 }
@@ -1586,6 +1760,7 @@ impl Render for Editor {
             .text_size(px(12.))
             .child(page)
             .children(self.finder_box(cx))
+            .children(self.picker_box(cx))
             .children(self.note(cx))
             // painted last: here the picture is complete
             .child(

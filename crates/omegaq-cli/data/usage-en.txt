@@ -12,9 +12,10 @@ A project is one file (.omegaq). Documents go in, get translated, and come out.
         --breaks-as-tags   a line break in a text is a tag, <n1/>, and starts no new segment
         --rules        cut them by these sentence rules
         --no-header    leave the header of PO files out
-        --tags         what stays as it is in the texts: any of icu, double-braces, named-percent, percent-names,
-                       printf, dollar, braces, html, brackets, entities, escapes; or all
+        --tags         what stays as it is in the texts, by ready-made rules: names like braces,html,printf that "tags"
+                       shows; or all those that hardly ever find text
         --tag          the same, by a regular expression of your own
+        --tag-rules    the same, by a file of rules, also one of the Java version
         --encoding     of a file that does not say it, like windows-1252
         --lines        plain text: each line is a paragraph, and not what is between empty lines
         --as-document  Excel: all its texts, and not a table with a column for each language; --as-table: that
@@ -22,11 +23,13 @@ A project is one file (.omegaq). Documents go in, get translated, and come out.
                        sheet: "Texts: A=source,B=es-AR; Old: none". A language without a column gets a new one
         --no-headings  the first row of the table is a text too
         --fields       what the fields of a JSON or XML are: "text=translate,name=id,note=comment,max=maxlength"
+                       maxwidth is the width in pixels, style the name of the text style (see "limits"); in columns too
         --record       what is one record in it: its path as "look" shows it, or none
   omegaq look FILE [--from en] [--to es-AR,fr]
         how a file would be read: its columns or fields, and the first texts. Takes the same options as import
-  omegaq tags PROJECT [DOCUMENT] [--tags braces,html] [--tag "REGEX"]
-        shows what could be a tag in the documents, and with --tags or --tag marks it; --tags none takes it back
+  omegaq tags PROJECT [DOCUMENT] [--tags braces,html] [--tag "REGEX"] [--tag-rules FILE]
+        shows the rules of the documents and what else could be a tag; with --tags, --tag or --tag-rules marks it by
+        those rules and no others; --tags none takes it back
   omegaq info PROJECT
         the documents and how far they are
   omegaq list PROJECT [DOCUMENT] [--to es-AR] [--all]
@@ -67,6 +70,19 @@ A project is one file (.omegaq). Documents go in, get translated, and come out.
         fills segments with their best match, from --lowest on (50 to 102)
         --overwrite    nothing: only empty segments; filled: also what was pre-translated before; unconfirmed: all others
         --confirm      confirms those from this rate on, if no other match is as good; --lock locks them too
+
+  omegaq terms-use PROJECT TERMBASE [--to es-AR] [--read-only | --off]
+        uses a term base in a project: a .tsv, .txt or .csv file, or a .tbx
+  omegaq terms PROJECT NUMBER [--to es-AR]
+        the terms of a segment
+  omegaq qa PROJECT [DOCUMENT] [--to es-AR] [--profile FILE.json] [--all] [--csv FILE.csv] [--languagetool WHERE]
+        looks for mistakes in the translations: numbers, tags, terms, punctuation, consistency...
+        --profile      with these checks and not the project's; the qa-profile.json of the Java version will do
+        --languagetool grammar too: the address of a LanguageTool server, or its languagetool-server.jar
+
+  omegaq limits PROJECT [FILE.json | --none] [--out FILE.json]
+        how long translations may be: shows the text styles (a font, its size, a box) and the rules, takes them from a
+        file, also the text-styles.json of the Java version, or writes them to one; qa measures with them
 
   omegaq check PROJECT
         looks for damage in the project file

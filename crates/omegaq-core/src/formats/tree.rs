@@ -8,7 +8,7 @@ use crate::Result;
 
 /// An element, or characters if it has no name.
 #[derive(Debug, Default)]
-pub(super) struct Node<'a> {
+pub(crate) struct Node<'a> {
     pub name: &'a str,
     /// All of it.
     pub place: Range<usize>,
@@ -21,7 +21,7 @@ pub(super) struct Node<'a> {
 }
 
 /// The nodes, in the order of the file; the first one is the file itself.
-pub(super) struct Tree<'a> {
+pub(crate) struct Tree<'a> {
     pub text: &'a str,
     pub nodes: Vec<Node<'a>>,
 }

@@ -17,3 +17,4 @@ workspace = true
 
 [dependencies]
 omegaq-core = { version = "0.0.1", path = "../omegaq-core" }
+omegaq-net = { version = "0.0.1", path = "../omegaq-net" }

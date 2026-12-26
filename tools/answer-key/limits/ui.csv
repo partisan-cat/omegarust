@@ -1,0 +1,6 @@
+ID,English,es-AR,Max width (px),Text style
+btn_start,Start game,Iniciar partida,90,Button
+btn_quit,Quit,Salir del juego ahora mismo,120,Button
+btn_load,Load,Cargar,,Button
+desc_sword,"A heavy sword. It takes two hands, but nothing stands after it.","Una espada pesada. Se usa a dos manos, pero nada queda en pie después de su golpe.",,Description
+title,Chapter 1,Capítulo 1,,Title

@@ -124,7 +124,7 @@ impl Editor {
         let before = coming.files.len();
         for file in files {
             let stem = file.file_stem().map(|n| n.to_string_lossy().into_owned());
-            let Some(facts) = coming.add(file, &known_source, &known_targets) else {
+            let Some(facts) = coming.add(file, &known_source, &known_targets, cx) else {
                 continue;
             };
             let (source, target) = (facts.source.clone(), facts.target.clone());
@@ -186,7 +186,7 @@ impl Editor {
         let source = languages(&new.source.read(cx).value());
         let targets = languages(&new.targets.read(cx).value());
         let path = self.project_path(cx);
-        let files = self.coming.as_ref().map(|c| c.ready(cx));
+        let files = self.coming.as_ref().map(|c| c.ready());
         let Some(files) = files.and_then(|f| self.tell(f, cx)) else {
             return;
         };

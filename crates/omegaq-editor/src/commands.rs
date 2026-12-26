@@ -50,6 +50,19 @@ pub enum Command {
     Underline,
     Faces,
     Pseudo,
+    NewTerm,
+    QuickTerm,
+    TermBases,
+    Quality,
+    Checks,
+    Limits,
+    Find,
+    Replace,
+    FindNext,
+    Filter,
+    FilterBar,
+    Pick,
+    Spelling,
 }
 
 /// The action that every key and menu item sends.
@@ -84,7 +97,7 @@ const fn about(
     }
 }
 
-const ALL: [About; 38] = [
+const ALL: [About; 51] = [
     about(Command::Confirm, "confirm", "ctrl-enter", "circle-check"),
     about(
         Command::TakeBack,
@@ -154,6 +167,19 @@ const ALL: [About; 38] = [
     about(Command::Underline, "underline", "ctrl-shift-u", "underline"),
     about(Command::Faces, "faces", "", "type"),
     about(Command::Pseudo, "pseudo", "", "flask-conical"),
+    about(Command::NewTerm, "new_term", "ctrl-e", "book-plus"),
+    about(Command::QuickTerm, "quick_term", "ctrl-g", "book-marked"),
+    about(Command::TermBases, "term_bases", "", "book-a"),
+    about(Command::Quality, "quality", "f8", "shield-check"),
+    about(Command::Checks, "checks", "", "list-checks"),
+    about(Command::Limits, "limits", "", "ruler"),
+    about(Command::Find, "find", "ctrl-f", "search"),
+    about(Command::Replace, "replace", "ctrl-h", "replace"),
+    about(Command::FindNext, "find_next", "f3", "search-check"),
+    about(Command::Filter, "filter", "ctrl-shift-f", "funnel"),
+    about(Command::FilterBar, "filter_bar", "", "list-filter"),
+    about(Command::Pick, "pick", "ctrl-shift-q", "list-plus"),
+    about(Command::Spelling, "spelling", "", "spell-check"),
 ];
 
 impl Command {

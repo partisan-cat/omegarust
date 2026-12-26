@@ -25,6 +25,8 @@ const IDS: &str = "id ids key keys identifier stringid string_id context ctx res
 const LIMITS: &str = "max limit length len chars maxlength maxlen maxchars charlimit máx máximo maximo longitud límite \
                       limite longueur länge maximallänge zeichen zeichenlimit zeichenbegrenzung lunghezza massimo massima \
                       comprimento máxima";
+/// Of a limit: it is one in pixels.
+const PIXELS: &str = "px pixel pixels píxel píxeles width ancho largeur breite larghezza largura";
 const NOTHING: &str = "characters screenshot screenshots image img link url path file audio sound voice status date \
                        version required priority count size width platform row no number num index speaker character \
                        labels tags estado fecha versión imagen captura archivo ruta enlace prioridad personaje statut \
@@ -330,7 +332,14 @@ fn by_heading(heading: &str, source: &str, all: &[String], targets: &[String]) -
         return role(Role::Comment);
     }
     if any(&words, LIMITS) {
-        return role(Role::MaxLength);
+        return role(if any(&words, PIXELS) {
+            Role::MaxWidth
+        } else {
+            Role::MaxLength
+        });
+    }
+    if ["text style", "textstyle", "font style"].contains(&heading.trim().to_lowercase().as_str()) {
+        return role(Role::Style);
     }
     if any(&words, IDS) {
         return role(Role::Id);

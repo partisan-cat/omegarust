@@ -39,6 +39,8 @@ impl Editor {
                 .child(div().text_color(look.text).child(value))
         };
         let offers = self.offers(cx);
+        let terms = self.terms_found(cx);
+        let findings = self.findings_here(cx);
         let mut about: Vec<AnyElement> = Vec::new();
         let mut comments: Vec<AnyElement> = Vec::new();
         let mut history: Vec<AnyElement> = Vec::new();
@@ -61,6 +63,12 @@ impl Editor {
             }
             if let Some(limit) = s.max_length {
                 add("side.limit", tw("side.limit.number", &[&limit]));
+            }
+            if let Some(style) = &s.room.style {
+                add("side.style", style.clone());
+            }
+            if let Some(width) = s.room.width {
+                add("side.width", tw("side.width.number", &[&width]));
             }
             for note in s.notes.iter() {
                 let name = match note.kind {
@@ -136,6 +144,10 @@ impl Editor {
                     .pb_4()
                     .child(title(t("side.matches")))
                     .children(offers)
+                    .child(title(t("side.terms")))
+                    .children(terms)
+                    .when(!findings.is_empty(), |d| d.child(title(t("qa.title"))))
+                    .children(findings)
                     .child(title(t("side.segment")))
                     .when(about.is_empty(), |d| {
                         d.child(div().text_color(look.text3).child(t("side.nothing")))

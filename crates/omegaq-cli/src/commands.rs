@@ -13,7 +13,8 @@ use omegaq_core::{
     Language, Text,
     formats::{
         Format, Mark, Options,
-        marks::{READY, found},
+        detect::detect,
+        marks::{Found, READY, add_rule, count, read_rules},
         read_file,
     },
     project::{Cutting, Document, Origin, Project, Segment, Unconfirmed},
@@ -24,7 +25,7 @@ use omegaq_core::{
 
 use crate::{
     args::Args,
-    memories,
+    memories, quality,
     reading::{self, Reading},
     text,
 };
@@ -76,7 +77,7 @@ pub fn run(words: impl Iterator<Item = OsString>) -> Done {
         "tm-export" => return memories::export(&mut args),
         "tags" | "tm-use" | "matches" | "concordance" | "analyse" | "pretranslate" | "import"
         | "info" | "list" | "confirm" | "join" | "split" | "lock" | "unlock" | "history"
-        | "pseudo" | "export" | "check" => {}
+        | "pseudo" | "export" | "check" | "terms-use" | "terms" | "qa" | "limits" => {}
         _ => return fail("unknown", &[&command]),
     }
     let person = person(&mut args);
@@ -90,6 +91,10 @@ pub fn run(words: impl Iterator<Item = OsString>) -> Done {
         "concordance" => memories::concordance(&project, &path, &mut args),
         "analyse" => memories::analyse(&project, &path, &mut args),
         "pretranslate" => memories::pretranslate(&mut project, &path, &mut args),
+        "terms-use" => quality::attach(&mut project, &path, &mut args),
+        "terms" => quality::terms(&project, &path, &mut args),
+        "qa" => quality::qa(&project, &path, &mut args),
+        "limits" => quality::limits(&mut project, &path, &mut args),
         "info" => info(&project, &args),
         "list" => list(&project, &mut args),
         "pseudo" => pseudo(&project, &path, &mut args),
@@ -223,21 +228,28 @@ fn import(project: &mut Project, args: &mut Args) -> Done {
     Ok(code)
 }
 
-/// The rules of `--tags` and `--tag`; `None` if neither is there.
+/// The rules of `--tags`, `--tag` and `--tag-rules`; `None` if none of them is there.
 fn marks(args: &mut Args) -> Result<Option<Vec<Mark>>, Failure> {
     let (ready, own) = (args.value("tags"), args.value("tag"));
-    if ready.is_none() && own.is_none() {
+    let file = args.value("tag-rules");
+    if ready.is_none() && own.is_none() && file.is_none() {
         return Ok(None);
     }
-    let mut out = Vec::new();
-    // in the order that suits them, however they are written
-    let wanted: Vec<&str> = ready.as_deref().unwrap_or("none").split(',').collect();
-    for name in wanted.iter().filter(|n| !matches!(**n, "all" | "none")) {
-        Mark::ready(name)?;
-    }
-    for r in READY {
-        if wanted.contains(&r.name) || wanted.contains(&"all") {
-            out.push(Mark::ready(r.name)?);
+    let mut out = match file {
+        Some(file) => read_rules(&read_file(Path::new(&file))?)?,
+        None => Vec::new(),
+    };
+    for name in ready.as_deref().unwrap_or("none").split(',') {
+        match name {
+            "none" => {}
+            "all" => {
+                for r in READY.iter().filter(|r| r.sure) {
+                    add_rule(&mut out, r.into());
+                }
+            }
+            name => {
+                add_rule(&mut out, Mark::ready(name)?);
+            }
         }
     }
     if let Some(own) = own {
@@ -249,6 +261,11 @@ fn marks(args: &mut Args) -> Result<Option<Vec<Mark>>, Failure> {
 fn tags(project: &mut Project, args: &mut Args) -> Done {
     let marks = marks(args)?;
     args.end()?;
+    let line = |on: bool, found: &Found, name: &str| {
+        let on = if on { "*" } else { " " };
+        let examples = found.examples.join("  ").replace('\n', "\\n");
+        say(&format!("  {on} {name:<18} {:>6}   {examples}", found.tags));
+    };
     for document in documents(project, args)? {
         if let Some(marks) = &marks {
             project.set_marks(document.id, marks)?;
@@ -258,17 +275,23 @@ fn tags(project: &mut Project, args: &mut Args) -> Done {
         };
         let segments = project.segments(document.id, &language)?;
         let texts = || segments.iter().filter(|s| !s.header).map(|s| &s.source);
-        let count = texts().map(|t| t.tags().len()).sum::<usize>();
-        say(&text("tags.done", &[&document.name, &count]));
+        let all = texts().map(|t| t.tags().len()).sum::<usize>();
+        say(&text("tags.done", &[&document.name, &all]));
         let used = project.options(document.id)?.marks;
-        for (rule, found) in READY.iter().zip(found(texts())) {
-            if found > 0 {
-                let on = used.iter().any(|m| m.name == rule.name);
-                let on = if on { "*" } else { " " };
-                say(&format!(
-                    "  {on} {:<15} {found:>6}   {}",
-                    rule.name, rule.example
-                ));
+        for (rule, found) in used.iter().zip(count(&used, texts())) {
+            let name = if rule.name.is_empty() {
+                &rule.pattern
+            } else {
+                &rule.name
+            };
+            line(rule.on, &found, name);
+        }
+        for s in detect(texts()) {
+            if !used.iter().any(|m| m.pattern == s.mark.pattern) {
+                line(false, &s.found, &s.mark.name);
+                if !s.known {
+                    say(&format!("      {}", s.mark.pattern));
+                }
             }
         }
     }

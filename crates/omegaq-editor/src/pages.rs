@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Pages over the whole window that belong to a project: documents to add, tags to mark, TMs, pre-translation and
+//! Pages over the whole window that belong to a project: documents to add, TMs, pre-translation and
 //! analysis.
 
 use std::{
@@ -16,7 +16,6 @@ use gpui_kit::{
         Disableable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
-        input::{Input, InputState},
         radio::{Radio, RadioGroup},
         switch::Switch,
     },
@@ -25,7 +24,7 @@ use gpui_kit::{
 };
 use omegaq_core::{
     Error, Language,
-    formats::{Mark, Options, marks::READY},
+    formats::Options,
     project::{Cutting, Document, Overwrite, TooLong},
     pseudo::{LONGEST, Pseudo},
     tm::{
@@ -37,51 +36,12 @@ use omegaq_core::{
 
 use crate::{
     editor::{Editor, Page},
+    marking::Marking,
     matches::{Stop, apply, lock},
     reading::{Reading, has_settings},
     texts::{language, t, tw},
     work::{Facts, Incoming, facts},
 };
-
-/// The rules by which tags are marked, being chosen.
-pub struct Marking {
-    on: [bool; READY.len()],
-    /// How often each finds something.
-    found: [usize; READY.len()],
-    own: Entity<InputState>,
-}
-
-impl Marking {
-    pub fn new(window: &mut Window, cx: &mut Context<Editor>) -> Self {
-        Self {
-            on: [false; READY.len()],
-            found: [0; READY.len()],
-            own: cx.new(|cx| InputState::new(window, cx).placeholder(t("marks.own.example"))),
-        }
-    }
-
-    fn rules(&self, cx: &App) -> Result<Vec<Mark>, Error> {
-        let ready = READY.iter().zip(self.on).filter(|(_, on)| *on);
-        let mut out: Vec<Mark> = ready
-            .map(|(r, _)| Mark::ready(r.name))
-            .collect::<Result<_, _>>()?;
-        let own = self.own.read(cx).value();
-        if !own.trim().is_empty() {
-            out.push(Mark::own(own.trim())?);
-        }
-        Ok(out)
-    }
-
-    /// Rules that a document has already.
-    fn set(&mut self, rules: &[Mark], window: &mut Window, cx: &mut Context<Editor>) {
-        for (on, r) in self.on.iter_mut().zip(&READY) {
-            *on = rules.iter().any(|m| m.name == r.name);
-        }
-        let own = rules.iter().find(|m| m.name.is_empty());
-        let own = own.map(|m| m.pattern.clone()).unwrap_or_default();
-        self.own.update(cx, |s, cx| s.set_value(own, window, cx));
-    }
-}
 
 /// Files on their way into a project, and the tags to mark in them.
 pub struct Coming {
@@ -111,17 +71,16 @@ impl Coming {
         file: PathBuf,
         source: &Language,
         targets: &[Language],
+        cx: &App,
     ) -> Option<&Facts> {
         if self.files.iter().any(|(f, _)| *f == file) {
             return None;
         }
         let known = facts(&file, source, targets);
-        if let Some(f) = &known {
-            let m = &mut self.marking;
-            for (i, r) in READY.iter().enumerate() {
-                m.found[i] += f.found[i];
-                m.on[i] |= r.sure && f.found[i] > 0;
-            }
+        let mut known = known;
+        if let Some(f) = &mut known {
+            let texts = std::mem::take(&mut f.texts);
+            self.marking.add_texts(texts, true, cx);
         }
         self.files.push((file, known));
         self.files.last()?.1.as_ref()
@@ -143,8 +102,8 @@ impl Coming {
             .map(|(i, _)| i)
     }
 
-    pub fn ready(&self, cx: &App) -> Result<Vec<Incoming>, Error> {
-        let marks = self.marking.rules(cx)?;
+    pub fn ready(&self) -> Result<Vec<Incoming>, Error> {
+        let marks = self.marking.rules()?;
         let files = self.files.iter().map(|(path, facts)| {
             let mut options = facts
                 .as_ref()
@@ -211,7 +170,7 @@ const RATES: [u8; 7] = [102, 101, 100, 95, 85, 75, 60];
 
 impl Editor {
     /// A page with a title, and "Done" to go back to the segments.
-    fn framed_page(
+    pub fn framed_page(
         &self,
         title: String,
         help: String,
@@ -219,6 +178,10 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let look = self.look;
+        let back = t(match self.page {
+            Page::Entries | Page::Entry => "page.back.one",
+            _ => "page.back",
+        });
         div()
             .size_full()
             .flex()
@@ -243,7 +206,7 @@ impl Editor {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(title),
                             )
-                            .child(Button::new("back").small().label(t("page.back")).on_click(
+                            .child(Button::new("back").small().label(back).on_click(
                                 cx.listener(|this, _, window, cx| this.leave_page(window, cx)),
                             )),
                     )
@@ -253,6 +216,21 @@ impl Editor {
     }
 
     pub fn leave_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Checks && !self.keep_checks(cx) {
+            return;
+        }
+        if self.page == Page::Limits && !self.keep_limits(cx) {
+            return;
+        }
+        match self.page {
+            Page::Entry => return self.leave_entry(window, cx),
+            Page::Entries => {
+                self.browser = None;
+                self.page = Page::Terms;
+                return cx.notify();
+            }
+            _ => {}
+        }
         self.busy = None;
         self.coming = None;
         self.marking = None;
@@ -275,27 +253,17 @@ impl Editor {
         self.page = page;
         self.focus.focus(window, cx);
         match page {
-            Page::Marks => {
-                let mut marking = Marking::new(window, cx);
-                let known = self.open.as_ref().and_then(|o| {
-                    let rules = o.work.marks(o.work.document()?);
-                    Some((rules, o.work.found()))
-                });
-                if let Some((rules, found)) = known {
-                    marking.found = found;
-                    if let Some(rules) = self.tell(rules, cx) {
-                        marking.set(&rules, window, cx);
-                    }
-                }
-                self.marking = Some(marking);
-            }
+            Page::Marks => self.begin_marking(window, cx),
             Page::Analysis => self.analyse(cx),
+            Page::Checks => self.begin_checks(window, cx),
+            Page::Limits => self.begin_limits(window, cx),
+            Page::Terms => self.renew_terms(cx),
             _ => {}
         }
         cx.notify();
     }
 
-    fn heading(&self, text: String) -> Div {
+    pub fn heading(&self, text: String) -> Div {
         div()
             .pt(px(18.))
             .pb_1()
@@ -305,7 +273,7 @@ impl Editor {
             .child(text)
     }
 
-    fn hint(&self, text: String) -> Div {
+    pub fn hint(&self, text: String) -> Div {
         div()
             .text_size(px(11.))
             .text_color(self.look.text3)
@@ -328,7 +296,7 @@ impl Editor {
         if let Some(coming) = &mut self.coming {
             let before = coming.files.len();
             for file in files {
-                coming.add(file, &source, &targets);
+                coming.add(file, &source, &targets, cx);
             }
             if let Some(table) = coming.first_table(before) {
                 self.look_at(table, cx);
@@ -349,7 +317,7 @@ impl Editor {
         let Some(coming) = &self.coming else {
             return;
         };
-        let ready = coming.ready(cx);
+        let ready = coming.ready();
         let Some(files) = self.tell(ready, cx) else {
             return;
         };
@@ -532,121 +500,6 @@ impl Editor {
                 .child(part("cut.breaks", breaks))
                 .into_any_element(),
         ]
-    }
-
-    /// The rules to choose from.
-    fn marking_form(&self, marking: &Marking, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let look = self.look;
-        let rules = READY.iter().enumerate().map(|(i, r)| {
-            let on = marking.on[i];
-            let n = marking.found[i];
-            let label = t(&format!("marks.{}", r.name));
-            div()
-                .id(("rule", i))
-                .role(gpui_kit::Role::CheckBox)
-                .aria_label(format!("{label}: {n}"))
-                .aria_selected(on)
-                .flex()
-                .items_center()
-                .gap_2()
-                .w(px(316.))
-                .px_2()
-                .py(px(3.))
-                .rounded(px(4.))
-                .border_1()
-                .border_color(if on { look.accent } else { look.border })
-                .when(on, |d| d.bg(look.selected))
-                .cursor_pointer()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(label)
-                        .child(div().text_color(look.tag).child(r.example)),
-                )
-                .child(
-                    div()
-                        .text_color(if n > 0 { look.text } else { look.text3 })
-                        .child(n.to_string()),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let coming = this.coming.as_mut().map(|c| &mut c.marking);
-                    if let Some(m) = this.marking.as_mut().or(coming) {
-                        m.on[i] = !m.on[i];
-                    }
-                    cx.notify();
-                }))
-        });
-        let rules: Vec<_> = rules.collect();
-        vec![
-            div()
-                .pt_1()
-                .flex()
-                .flex_wrap()
-                .gap(px(6.))
-                .children(rules)
-                .into_any_element(),
-            div()
-                .pt_2()
-                .child(Input::new(&marking.own).small().aria_label(t("marks.own")))
-                .child(self.hint(t("marks.own")))
-                .into_any_element(),
-        ]
-    }
-
-    // ------------------------------------------------------------------ tags
-
-    pub fn marks_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(marking) = &self.marking else {
-            return div().into_any_element();
-        };
-        let mut parts = self.marking_form(marking, cx);
-        parts.push(
-            div()
-                .pt_4()
-                .flex()
-                .gap_2()
-                .child(
-                    Button::new("mark-one")
-                        .primary()
-                        .label(t("marks.document"))
-                        .on_click(cx.listener(|this, _, window, cx| this.mark(false, window, cx))),
-                )
-                .child(
-                    Button::new("mark-all")
-                        .label(t("marks.all"))
-                        .on_click(cx.listener(|this, _, window, cx| this.mark(true, window, cx))),
-                )
-                .into_any_element(),
-        );
-        parts.push(self.hint(t("marks.undo")).pt_2().into_any_element());
-        self.framed_page(t("command.mark_tags"), t("marks.help"), parts, cx)
-            .into_any_element()
-    }
-
-    fn mark(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(rules) = self.marking.as_ref().map(|m| m.rules(cx)) else {
-            return;
-        };
-        let Some(rules) = self.tell(rules, cx) else {
-            return;
-        };
-        let Some(o) = &mut self.open else {
-            return;
-        };
-        let documents: Vec<Document> = if all {
-            o.work.documents().to_vec()
-        } else {
-            o.work.document().cloned().into_iter().collect()
-        };
-        let done = o.work.set_marks(&documents, &rules);
-        if self.tell(done, cx).is_some() {
-            let row = self.open.as_ref().map(|o| o.active);
-            self.leave_page(window, cx);
-            self.rows_changed(row, window, cx);
-            self.load_matches(cx);
-            self.say(t("done.marked"), cx);
-        }
     }
 
     // ------------------------------------------------------------------ pseudo-translation

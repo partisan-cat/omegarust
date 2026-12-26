@@ -1,0 +1,12 @@
+msgid ""
+msgstr "Language: es\nContent-Type: text/plain; charset=UTF-8\n"
+
+#. Max length: 12
+msgctxt "btn_ok"
+msgid "Accept"
+msgstr "Aceptar todo ya"
+
+#. 150 px
+msgctxt "label_name"
+msgid "Player name"
+msgstr "Nombre del jugador"

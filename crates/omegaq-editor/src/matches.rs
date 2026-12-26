@@ -209,7 +209,7 @@ impl Editor {
             .filter_map(|(id, _)| known.get(id))
             .collect();
         let mut near = Vec::new();
-        for (row, s) in o.work.segments().iter().enumerate() {
+        for (row, s) in o.work.rows().enumerate() {
             let itself = c.segments.iter().any(|(id, _)| *id == s.id);
             let words = known.get(&s.id);
             // 50% is the least that is shown
@@ -237,7 +237,7 @@ impl Editor {
         };
         // those in sight first
         let top = o.list.logical_scroll_top().item_ix;
-        let n = o.work.segments().len();
+        let n = o.work.len();
         let rates = &o.matches.rates;
         let missing = |row: &usize| {
             let s = o.work.get(*row);
@@ -347,6 +347,12 @@ impl Editor {
             .get(number)
             .filter(|_| o.matches.offers_for == Some(s.id));
         let Some(offer) = offer else {
+            // the terms are numbered after the matches
+            let before = o.matches.offers.len();
+            let term = number.checked_sub(before);
+            if term.is_some_and(|n| self.insert_term(n, window, cx)) {
+                return;
+            }
             return self.say(tw("match.no_number", &[&(number + 1)]), cx);
         };
         if let Some(why) = o.work.why_not(o.active) {

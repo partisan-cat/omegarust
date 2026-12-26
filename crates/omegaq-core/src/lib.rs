@@ -2,12 +2,21 @@
 //! OmegaQ's core. Everything here works without a window and without a network.
 
 pub mod face;
+pub mod files;
+pub mod filter;
 pub mod formats;
+pub mod grammar;
 pub mod language;
+pub mod limits;
 pub mod message;
+pub mod pick;
 pub mod project;
 pub mod pseudo;
+pub mod qa;
+pub mod search;
 pub mod segmentation;
+pub mod spelling;
+pub mod terms;
 pub mod text;
 pub mod tm;
 pub mod workflow;

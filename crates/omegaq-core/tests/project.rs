@@ -11,6 +11,7 @@ use std::{
 use omegaq_core::{
     Language, Text,
     formats::{Mark, Options},
+    limits::{From, Gives, LimitRule, Limits},
     project::{Cutting, Origin, Overwrite, Project, Severity, Unconfirmed},
     pseudo::Pseudo,
     tm::Fill,
@@ -617,6 +618,52 @@ fn tags_are_marked_in_a_document_that_is_there() {
 }
 
 #[test]
+fn what_is_marked_can_be_taken_out_of_the_translations() {
+    let f = Folder::new("take-out");
+    let mut p = new(&f.project(), &["es-AR", "de"]);
+    let po = "msgid \"Hi {name}!\"\nmsgstr \"\"\n\nmsgid \"[b]Go[/b] now\"\nmsgstr \"\"\n\n\
+              msgid \"{n} left\"\nmsgstr \"\"\n";
+    add(&mut p, "a.po", po);
+    let rules = ["braces", "square-open", "square-close"].map(|n| Mark::ready(n).unwrap());
+    p.set_marks(1, &rules).unwrap();
+    let (es, de) = (lang("es-AR"), lang("de"));
+    let of = |p: &Project, text: &str, to: &str, language: &Language| {
+        let all = p.segments(1, language).unwrap();
+        let s = all.iter().find(|s| s.source.spelled() == text).unwrap();
+        (s.id, Text::from_spelled(to, &s.source))
+    };
+    let (hi, text) = of(&p, "Hi {name}!", "¡Hola {name}!", &es);
+    p.register(hi, &es, T, Some(&text), Origin::Typed).unwrap();
+    p.confirm(hi, &es, T, Order::SameTime, None).unwrap();
+    let (go, text) = of(&p, "[b]Go[/b] now", "[b]Ve[/b] ya", &es);
+    p.keep_draft(go, &es, T, &text).unwrap();
+    let (left, text) = of(&p, "{n} left", "{n} übrig", &de);
+    p.register(left, &de, T, Some(&text), Origin::Typed)
+        .unwrap();
+    p.set_locked(left, &de, true).unwrap();
+    let before = list(&p, "es-AR");
+    let would = p.take_out_marks(1, true).unwrap();
+    assert_eq!((would.tags, would.segments, would.locked), (3, 2, 1));
+    assert_eq!(list(&p, "es-AR"), before);
+    assert_eq!(p.take_out_marks(1, false).unwrap(), would);
+    let s = p.segments(1, &es).unwrap();
+    assert_eq!(s[0].translation.as_ref().unwrap().spelled(), "¡Hola!");
+    assert!(s[0].confirmed[0].is_some());
+    assert_eq!(s[1].draft.as_ref().unwrap().spelled(), "Ve ya");
+    assert!(s.iter().all(|s| s.source.tags().is_empty()));
+    let german = p.segments(1, &de).unwrap();
+    assert_eq!(german[2].target().unwrap().spelled(), "{n} übrig");
+    assert!(exported(&p, "es-AR").contains("msgstr \"¡Hola!\""));
+    // the rules are there still, and the tags come back
+    let mut rules = p.options(1).unwrap().marks;
+    assert!(rules.len() == 3 && rules.iter().all(|r| !r.on));
+    rules.iter_mut().for_each(|r| r.on = true);
+    p.set_marks(1, &rules).unwrap();
+    assert_eq!(p.segments(1, &es).unwrap()[1].source.tags().len(), 2);
+    assert_eq!(p.take_out_marks(1, true).unwrap().segments, 0);
+}
+
+#[test]
 fn pre_translation_is_one_change() {
     let f = Folder::new("fill");
     let mut p = new(&f.project(), &["es-AR"]);
@@ -699,7 +746,8 @@ fn a_project_and_its_tms() {
     // a project of version 1 had no TMs; it gets the place for them when it is opened
     let db = rusqlite::Connection::open(f.project()).unwrap();
     db.execute_batch(
-        "DROP TABLE memories; ALTER TABLE units DROP COLUMN look; PRAGMA user_version = 1;",
+        "DROP TABLE memories; DROP TABLE term_bases; DROP TABLE qa_ignored; \
+         ALTER TABLE units DROP COLUMN look; ALTER TABLE units DROP COLUMN room; PRAGMA user_version = 1;",
     )
     .unwrap();
     drop(db);
@@ -711,6 +759,69 @@ fn a_project_and_its_tms() {
     let p = Project::open(&f.project(), "Ana").unwrap();
     assert_eq!(p.memories(&es).unwrap().len(), 1);
     p.check().unwrap();
+}
+
+#[test]
+fn limits_come_from_the_file_and_from_rules() {
+    let f = Folder::new("limits");
+    let mut p = new(&f.project(), &["es"]);
+    let es = lang("es");
+    let csv = "ID,English,Max width (px),Text style\nbtn_a,Start,90,Title\nbtn_b,Quit,,\n";
+    let mut add = |name: &str, text: &str| {
+        let usual = Options::default();
+        p.add_document(name, text.as_bytes(), &usual, &Cutting::Sentences)
+            .unwrap();
+    };
+    add("a.csv", csv);
+    add(
+        "b.po",
+        "#. Max length: 9\nmsgctxt \"btn_c\"\nmsgid \"Go\"\nmsgstr \"\"\n",
+    );
+    let xliff = r#"<xliff version="1.2"><file original="x" source-language="en" target-language="es" datatype="x"><body>
+        <trans-unit id="1" maxwidth="70"><source>A</source></trans-unit>
+        <trans-unit id="2" maxwidth="8" size-unit="char"><source>B</source></trans-unit></body></file></xliff>"#;
+    add("c.xlf", xliff);
+    let of = |p: &Project, document| -> Vec<(Option<u32>, Option<String>, Option<u32>)> {
+        let all = p.segments(document, &es).unwrap().into_iter();
+        all.map(|s| (s.max_length, s.room.style, s.room.width))
+            .collect()
+    };
+    let style = |name: &str| Some(name.to_owned());
+    let before = [(None, style("Title"), Some(90)), (None, None, None)];
+    assert_eq!(of(&p, 1), before);
+    assert_eq!(of(&p, 2), [(None, None, None)]);
+    let xliff = [(None, None, Some(70)), (Some(8), None, None)];
+    assert_eq!(of(&p, 3), xliff);
+
+    let button = LimitRule {
+        style: "Button".into(),
+        pattern: "^btn_".into(),
+        ..LimitRule::default()
+    };
+    let length = LimitRule {
+        gives: Gives::Characters,
+        from: From::Comment,
+        ..LimitRule::default()
+    };
+    let limits = Limits {
+        styles: Vec::new(),
+        rules: vec![button, length],
+    };
+    p.set_limits(&limits).unwrap();
+    // the file's own go first
+    let after = [
+        (None, style("Title"), Some(90)),
+        (None, style("Button"), None),
+    ];
+    assert_eq!(of(&p, 1), after);
+    assert_eq!(of(&p, 2), [(Some(9), style("Button"), None)]);
+    drop(p);
+    let mut p = Project::open(&f.project(), "Ana").unwrap();
+    assert_eq!(p.limits().unwrap(), limits);
+    assert_eq!(of(&p, 1), after);
+    p.set_limits(&Limits::default()).unwrap();
+    assert_eq!(of(&p, 1), before);
+    assert_eq!(of(&p, 3), xliff);
 }
 
 #[test]
@@ -783,4 +894,81 @@ fn made_up_translations() {
         out.contains("msgstr \"[Öñé.~~] [Ţŵö.~~] [Ţĥŕéé.~~]\""),
         "{out}"
     );
+}
+
+#[test]
+fn terms_and_what_qa_finds() {
+    use omegaq_core::{
+        qa::{Check, Checker, Profiles, Severity},
+        terms::Glossary,
+    };
+    let f = Folder::new("qa");
+    let mut p = new(&f.project(), &["es-AR", "fr"]);
+    let es = lang("es-AR");
+    add(
+        &mut p,
+        "a.po",
+        "msgid \"\"\nmsgstr \"Language: es\\n\"\n\nmsgid \"Save 2 files\"\nmsgstr \"Guardar  3 files\"\n\nmsgid \"Exit\"\nmsgstr \"\"\n",
+    );
+    let terms = f.0.join("t.tsv");
+    std::fs::write(&terms, "file\tarchivo\n").unwrap();
+    p.attach_terms(&es, Path::new("x.tsv"), true).unwrap();
+    p.attach_terms(&es, Path::new("t.tsv"), true).unwrap();
+    let bases = p.term_bases(&es).unwrap();
+    // new terms go into one of them only
+    assert_eq!(
+        bases.iter().map(|b| b.writes).collect::<Vec<_>>(),
+        [false, true]
+    );
+    p.detach_terms(bases[0].id).unwrap();
+    assert_eq!(p.term_bases(&es).unwrap().len(), 1);
+    assert!(p.term_bases(&lang("fr")).unwrap().is_empty());
+
+    let mut profiles = p.profiles().unwrap();
+    assert_eq!(profiles, Profiles::default());
+    profiles
+        .all
+        .set(Check::SameAsSource, false, Severity::Warning);
+    p.set_profiles(&profiles).unwrap();
+    let profiles = p.profiles().unwrap();
+    assert!(!profiles.all.is_on(Check::SameAsSource));
+
+    let (glossary, _) = Glossary::open(&lang("en"), &es, &[(terms, true)]);
+    let items = p.to_check(1, 0, &es).unwrap();
+    let found = Checker::new(profiles.of(&es), &es)
+        .all(&items, &glossary, |_| true)
+        .unwrap();
+    let kinds: Vec<Check> = found.iter().map(|f| f.check).collect();
+    let all = [Check::DoubleSpaces, Check::Numbers, Check::TermNotUsed];
+    assert_eq!(kinds, [&all[..], &[Check::Empty]].concat());
+    let target = p.segment(found[1].segment, &es).unwrap().target().cloned();
+    p.ignore(&es, &[(&found[1], target.as_ref())], true)
+        .unwrap();
+    p.ignore_kind(&es, &found[2].kind(), true).unwrap();
+    // an error is not ignored by its kind
+    p.ignore_kind(&es, &found[3].kind(), true).unwrap();
+    let ignored = p.ignored(&es).unwrap();
+    let open: Vec<Check> = found
+        .iter()
+        .filter(|f| {
+            !ignored.has(
+                f,
+                if f.check == Check::Empty {
+                    None
+                } else {
+                    target.as_ref()
+                },
+            )
+        })
+        .map(|f| f.check)
+        .collect();
+    assert_eq!(open, [Check::DoubleSpaces, Check::Empty]);
+    // another translation is looked at again
+    assert!(!ignored.has(&found[1], Some(&"Guardar 4 files".into())));
+    p.ignore(&es, &[(&found[1], target.as_ref())], false)
+        .unwrap();
+    p.ignore_kind(&es, &found[2].kind(), false).unwrap();
+    assert!(!p.ignored(&es).unwrap().has(&found[1], target.as_ref()));
+    p.set_locked(found[0].segment, &es, true).unwrap();
+    assert_eq!(p.to_check(1, 0, &es).unwrap().len(), items.len() - 1);
 }

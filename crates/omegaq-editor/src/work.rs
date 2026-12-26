@@ -3,22 +3,23 @@
 //! here, so that it can be tested.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
 use omegaq_core::{
     Error, Language, Result, TagCheck, Text,
-    formats::{
-        Format, Mark, Options,
-        marks::{READY, found},
-        read_file,
-    },
+    files::write_whole,
+    filter::{Filter, Known},
+    formats::{Format, Mark, Options, read_file},
+    limits::Limits,
     project::{
-        Attached, Cutting, Document, Origin, Overwrite, Own, Project, Segment, SegmentId, TooLong,
-        Unconfirmed, context, entry,
+        Attached, Cutting, Document, Ignored, Origin, Overwrite, Own, Project, Segment, SegmentId,
+        TakenOut, TooLong, Unconfirmed, context, entry,
     },
     pseudo::Pseudo,
+    qa::{Finding, Item, Profiles},
+    terms::bases_of,
     tm::{Entry, Fill, Wanted, shelf::memories_of},
     workflow::{Order, Role, Step},
 };
@@ -39,8 +40,8 @@ pub struct Facts {
     pub options: Options,
     pub source: Option<Language>,
     pub target: Option<Language>,
-    /// How often each ready-made rule finds something in its texts.
-    pub found: [usize; READY.len()],
+    /// What there is to translate in it.
+    pub texts: Vec<Text>,
     /// It is a table with a column for each language.
     pub is_table: bool,
 }
@@ -70,7 +71,10 @@ pub struct Work {
     document: usize,
     language: Language,
     pub role: Role,
+    /// All of the open document, in its order.
     segments: Vec<Segment>,
+    /// The ones that the filter shows, in its order; `None`: all. A row is a place in this list.
+    shown: Option<Vec<usize>>,
     faces: bool,
     pending: Pending,
 }
@@ -140,6 +144,7 @@ impl Work {
             language,
             role: Role::Works(Step::Translator),
             segments: Vec::new(),
+            shown: None,
             faces: false,
             pending: Pending::default(),
         };
@@ -152,6 +157,7 @@ impl Work {
         add(&mut self.project, files)?;
         self.documents = self.project.documents()?;
         self.document = self.documents.len().saturating_sub(files.len());
+        self.shown = None;
         self.reload()
     }
 
@@ -193,6 +199,7 @@ impl Work {
             self.document = document;
         }
         self.language = language;
+        self.shown = None;
         self.reload()?;
         self.pending = Pending::default();
         Ok(())
@@ -204,10 +211,30 @@ impl Work {
 
     fn reload(&mut self) -> Result<()> {
         self.pending.whole = true;
-        self.segments = match self.documents.get(self.document) {
+        let new = match self.documents.get(self.document) {
             Some(d) => self.project.segments(d.id, &self.language)?,
             None => Vec::new(),
         };
+        let old = std::mem::replace(&mut self.segments, new);
+        if let Some(shown) = self.shown.take() {
+            // what was joined or split is where its first part was
+            let known: HashSet<SegmentId> = old.iter().map(|s| s.id).collect();
+            let places: HashMap<SegmentId, usize> =
+                (self.segments.iter().enumerate().map(|(i, s)| (s.id, i))).collect();
+            let fresh = self.segments.iter().enumerate();
+            let fresh = fresh
+                .filter(|(_, s)| !known.contains(&s.id))
+                .map(|(i, _)| i);
+            let mut fresh: Vec<usize> = fresh.collect();
+            let mut now = Vec::with_capacity(shown.len());
+            for i in shown {
+                match old.get(i).and_then(|s| places.get(&s.id)) {
+                    Some(&place) => now.push(place),
+                    None => now.append(&mut fresh),
+                }
+            }
+            self.shown = Some(now);
+        }
         self.faces = match self.documents.get(self.document) {
             Some(d) => d.format.has_faces(&self.project.options(d.id)?),
             None => false,
@@ -220,16 +247,68 @@ impl Work {
         self.faces
     }
 
+    /// All segments of the document, also those that the filter does not show.
     pub fn segments(&self) -> &[Segment] {
         &self.segments
     }
 
+    /// How many rows there are.
+    pub fn len(&self) -> usize {
+        self.shown.as_ref().map_or(self.segments.len(), Vec::len)
+    }
+
+    /// The segments of the rows.
+    pub fn rows(&self) -> impl Iterator<Item = &Segment> {
+        (0..self.len()).filter_map(|row| self.get(row))
+    }
+
+    /// The place of a row in the document.
+    pub fn place(&self, row: usize) -> usize {
+        let shown = self.shown.as_ref();
+        shown.map_or(row, |s| s.get(row).copied().unwrap_or(usize::MAX))
+    }
+
+    /// The row that shows this place of the document.
+    pub fn row_at(&self, place: usize) -> Option<usize> {
+        match &self.shown {
+            Some(shown) => shown.iter().position(|&p| p == place),
+            None => (place < self.segments.len()).then_some(place),
+        }
+    }
+
     pub fn get(&self, row: usize) -> Option<&Segment> {
-        self.segments.get(row)
+        self.segments.get(self.place(row))
     }
 
     pub fn row_of(&self, id: SegmentId) -> Option<usize> {
-        self.segments.iter().position(|s| s.id == id)
+        self.row_at(self.segments.iter().position(|s| s.id == id)?)
+    }
+
+    /// The row of a segment; one that the filter does not show gets a row where it would be in the document.
+    pub fn reveal(&mut self, id: SegmentId) -> Option<usize> {
+        let place = self.segments.iter().position(|s| s.id == id)?;
+        if let Some(shown) = &mut self.shown
+            && !shown.contains(&place)
+        {
+            let at = shown.iter().position(|&p| p > place);
+            shown.insert(at.unwrap_or(shown.len()), place);
+        }
+        self.row_at(place)
+    }
+
+    /// Shows only what a filter lets through, in its order.
+    pub fn filter(&mut self, filter: &Filter, known: &Known<'_>) -> Result<()> {
+        self.shown = if filter.is_empty() {
+            None
+        } else {
+            Some(filter.apply(&self.segments, known)?)
+        };
+        Ok(())
+    }
+
+    /// The segments with a comment, and with an LQA error.
+    pub fn remarked(&self) -> Result<[HashSet<SegmentId>; 2]> {
+        self.project.remarked(&self.language)
     }
 
     /// Reads some rows again. When there may be more or fewer rows than before, all.
@@ -239,7 +318,8 @@ impl Work {
             return self.reload();
         }
         for &row in rows {
-            if let Some(s) = self.segments.get_mut(row) {
+            let place = self.place(row);
+            if let Some(s) = self.segments.get_mut(place) {
                 self.pending.segments.insert(s.id);
                 *s = self.project.segment(s.id, &self.language)?;
             }
@@ -321,9 +401,10 @@ impl Work {
         }
         done.changed = todo.len();
         let (role, language) = (self.role, self.language.clone());
+        let places: Vec<usize> = todo.iter().map(|&r| self.place(r)).collect();
         let segments = &self.segments;
         self.project.together(|p| {
-            for s in todo.iter().filter_map(|&r| segments.get(r)) {
+            for s in places.iter().filter_map(|&r| segments.get(r)) {
                 change(p, s, &language, role)?;
             }
             Ok(())
@@ -435,12 +516,12 @@ impl Work {
     }
 
     /// Takes the last change back. Gives the row to show; `None` when there was nothing to take back.
-    pub fn undo(&mut self) -> Result<Option<usize>> {
+    pub fn undo(&mut self) -> Result<Undone> {
         let Some(id) = self.project.undo()? else {
-            return Ok(None);
+            return Ok(Undone::Nothing);
         };
         self.reload()?;
-        Ok(Some(self.row_of(id).unwrap_or_default()))
+        Ok(self.reveal(id).map_or(Undone::Elsewhere, Undone::Row))
     }
 
     /// The next row that still waits for the role's confirmation, round the document. The open one if there is none.
@@ -452,7 +533,7 @@ impl Work {
                     None => s.confirmed.iter().all(Option::is_none),
                 }
         };
-        let n = self.segments.len();
+        let n = self.len();
         (1..=n)
             .map(|i| (from + i) % n)
             .find(|&r| self.get(r).is_some_and(waits))
@@ -515,9 +596,45 @@ impl Work {
         self.project.file_translation(s.unit, &self.language).ok()?
     }
 
+    /// How many translations of the document have something wrong with their tags.
+    pub fn wrong_tags(&self) -> usize {
+        let wrong = |s: &&Segment| {
+            let target = s.target().filter(|t| !t.is_empty());
+            target.is_some_and(|t| !t.check_tags_in(&s.source, self.faces).is_fine())
+        };
+        self.segments.iter().filter(wrong).count()
+    }
+
+    /// The segments in which words can be looked for: of the open document's rows, or of all documents. For each, the
+    /// document's number and the place in it.
+    pub fn searched(&self, all: bool) -> Result<Vec<(usize, usize, Segment)>> {
+        if !all {
+            let rows = (0..self.len()).filter_map(|r| Some((self.place(r), self.get(r)?.clone())));
+            return Ok(rows.map(|(p, s)| (self.document, p, s)).collect());
+        }
+        let mut out = Vec::new();
+        for (i, d) in self.documents.iter().enumerate() {
+            let segments = self.project.segments(d.id, &self.language)?;
+            out.extend(segments.into_iter().enumerate().map(|(p, s)| (i, p, s)));
+        }
+        Ok(out)
+    }
+
+    /// Whether the role may change a segment now.
+    pub fn may_change(&self, segment: &Segment) -> bool {
+        Self::open_to(self.role)(segment)
+    }
+
+    /// Puts new translations in segments of any document, as drafts and as one change.
+    pub fn put(&mut self, texts: &[(SegmentId, Text)]) -> Result<()> {
+        let texts = texts.iter().map(|(id, t)| (*id, t));
+        self.project.keep_drafts(&self.language, self.role, texts)?;
+        self.reload()
+    }
+
     /// How many segments have no translation at all.
     pub fn empty(&self) -> usize {
-        let none = |s: &&Segment| s.target().is_none_or(Text::is_empty);
+        let none = |s: &&Segment| !s.header && s.target().is_none_or(Text::is_empty);
         self.segments.iter().filter(none).count()
     }
 
@@ -612,18 +729,6 @@ impl Work {
     }
 }
 
-/// Writes a file whole or not at all.
-fn write_whole(to: &Path, bytes: &[u8]) -> Result<()> {
-    let wrong = |e: std::io::Error| Error::new("file.not_written", &[&to.display(), &e]);
-    if let Some(folder) = to.parent() {
-        std::fs::create_dir_all(folder).map_err(wrong)?;
-    }
-    let mut other = to.as_os_str().to_owned();
-    other.push(".new");
-    std::fs::write(&other, bytes).map_err(wrong)?;
-    std::fs::rename(&other, to).map_err(wrong)
-}
-
 impl Work {
     // ------------------------------------------------------------------ matches
 
@@ -686,13 +791,87 @@ impl Work {
         self.project.detach(id)
     }
 
+    // ------------------------------------------------------------------ terms and QA
+
+    pub fn term_bases(&self) -> Result<Vec<Attached>> {
+        self.project.term_bases(&self.language)
+    }
+
+    pub fn term_files(&self) -> Result<Vec<(PathBuf, bool)>> {
+        bases_of(&self.project, &self.path, &self.language)
+    }
+
+    /// The term base that new terms go into.
+    pub fn terms_to(&self) -> Option<PathBuf> {
+        let files = self.term_files().ok()?;
+        files
+            .into_iter()
+            .find_map(|(path, writes)| writes.then_some(path))
+    }
+
+    pub fn attach_terms(&mut self, base: &Path, writes: bool) -> Result<()> {
+        self.project.attach_terms(&self.language, base, writes)
+    }
+
+    pub fn detach_terms(&mut self, id: i64) -> Result<()> {
+        self.project.detach_terms(id)
+    }
+
+    /// The segments that QA looks at: of the open document or of all, and the names of the documents.
+    pub fn to_check(&self, all: bool) -> Result<(Vec<Item>, Vec<String>)> {
+        let names = self.documents.iter().map(|d| d.name.clone()).collect();
+        let mut items = Vec::new();
+        for (i, d) in self.documents.iter().enumerate() {
+            if all || i == self.document {
+                items.extend(self.project.to_check(d.id, i, &self.language)?);
+            }
+        }
+        Ok((items, names))
+    }
+
+    pub fn item(&self, row: usize) -> Option<Item> {
+        let s = self.get(row).filter(|s| !s.locked && !s.header)?;
+        let place = self.place(row);
+        Some(Item::of(s, self.document, place, self.has_faces()))
+    }
+
+    pub fn profiles(&self) -> Result<Profiles> {
+        self.project.profiles()
+    }
+
+    pub fn set_profiles(&mut self, profiles: &Profiles) -> Result<()> {
+        self.project.set_profiles(profiles)
+    }
+
+    pub fn limits(&self) -> Result<Limits> {
+        self.project.limits()
+    }
+
+    /// The segments have their new limits at once.
+    pub fn set_limits(&mut self, limits: &Limits) -> Result<()> {
+        self.project.set_limits(limits)?;
+        self.reload()
+    }
+
+    pub fn ignored(&self) -> Result<Ignored> {
+        self.project.ignored(&self.language)
+    }
+
+    pub fn ignore(&mut self, findings: &[(&Finding, Option<&Text>)], ignored: bool) -> Result<()> {
+        self.project.ignore(&self.language, findings, ignored)
+    }
+
+    pub fn ignore_kind(&mut self, kind: &str, ignored: bool) -> Result<()> {
+        self.project.ignore_kind(&self.language, kind, ignored)
+    }
+
     /// A row as something to find matches for.
     pub fn wanted(&self, row: usize) -> Option<Wanted> {
         let s = self.get(row).filter(|s| !s.header)?;
         Some(Wanted {
             segment: s.id,
             source: s.source.clone(),
-            context: context(&self.segments, row),
+            context: context(&self.segments, self.place(row)),
         })
     }
 
@@ -739,14 +918,28 @@ impl Work {
         self.reload()
     }
 
-    /// How often each ready-made rule finds something in the document in sight.
-    pub fn found(&self) -> [usize; READY.len()] {
-        found(
-            self.segments
-                .iter()
-                .filter(|s| !s.header)
-                .map(|s| &s.source),
-        )
+    /// Takes what rules have marked out of the documents' translations, or only counts it.
+    pub fn take_out_marks(&mut self, documents: &[Document], count: bool) -> Result<TakenOut> {
+        let mut all = TakenOut::default();
+        self.project.together(|p| {
+            for d in documents {
+                let one = p.take_out_marks(d.id, count)?;
+                all.tags += one.tags;
+                all.segments += one.segments;
+                all.locked += one.locked;
+            }
+            Ok(())
+        })?;
+        if !count {
+            self.reload()?;
+        }
+        Ok(all)
+    }
+
+    /// The source texts of the document in sight.
+    pub fn texts(&self) -> Vec<Text> {
+        let texts = self.segments.iter().filter(|s| !s.header);
+        texts.map(|s| s.source.clone()).collect()
     }
 }
 
@@ -778,13 +971,12 @@ pub fn facts(file: &Path, source: &Language, targets: &[Language]) -> Option<Fac
     let units = contents.units.iter();
     Some(Facts {
         format,
-        found: found(
-            units
-                // the reader gives as many plural forms as any language has
-                .filter(|u| u.form.is_none_or(|f| f < 2))
-                .filter(|u| !omegaq_core::formats::is_header(&u.key))
-                .map(|u| &u.source),
-        ),
+        texts: units
+            // the reader gives as many plural forms as any language has
+            .filter(|u| u.form.is_none_or(|f| f < 2))
+            .filter(|u| !omegaq_core::formats::is_header(&u.key))
+            .map(|u| u.source.clone())
+            .collect(),
         options,
         is_table: settled.table.is_some(),
         source: contents.source_language,
@@ -792,8 +984,19 @@ pub fn facts(file: &Path, source: &Language, targets: &[Language]) -> Option<Fac
     })
 }
 
+/// Where a change was taken back.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Undone {
+    Nothing,
+    Row(usize),
+    /// In another document.
+    Elsewhere,
+}
+
 #[cfg(test)]
 mod tests {
+    use omegaq_core::filter::{Order, State};
+
     use super::*;
 
     struct Folder(PathBuf);
@@ -838,6 +1041,67 @@ mod tests {
             &[plain(file)],
         )
         .unwrap()
+    }
+
+    fn show(w: &mut Work, filter: &Filter) {
+        let known = Known {
+            role: w.role,
+            rates: &HashMap::new(),
+            commented: &HashSet::new(),
+            lqa: &HashSet::new(),
+            found: &HashSet::new(),
+            measurer: None,
+        };
+        w.filter(filter, &known).unwrap();
+    }
+
+    fn places(w: &Work) -> Vec<usize> {
+        (0..w.len()).map(|r| w.place(r)).collect()
+    }
+
+    #[test]
+    fn rows_of_a_filter_are_worked_on_as_any_others() {
+        let folder = Folder::new("filter");
+        let mut w = work(&folder);
+        let empty = Filter {
+            states: vec![State::Empty],
+            order: Order::SourceZa,
+            ..Filter::default()
+        };
+        show(&mut w, &empty);
+        let shown = places(&w);
+        assert!(!shown.contains(&3), "{shown:?}");
+        let one = w.rows().position(|s| s.source.spelled() == "One.").unwrap();
+        w.confirm(one, &"Uno.".into()).unwrap();
+        assert_eq!(
+            places(&w),
+            shown,
+            "a row does not go away under one's hands"
+        );
+        assert_eq!(w.segments()[1].target().unwrap().spelled(), "Uno.");
+        show(&mut w, &empty);
+        assert_eq!(w.len(), shown.len() - 1);
+        // the undone one is shown again
+        assert_eq!(w.undo().unwrap(), Undone::Row(w.row_at(1).unwrap()));
+        assert_eq!(w.len(), shown.len());
+        show(&mut w, &Filter::default());
+        assert_eq!(places(&w), [0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn many_new_translations_are_one_change() {
+        let folder = Folder::new("put");
+        let mut w = work(&folder);
+        w.confirm(1, &"Uno.".into()).unwrap();
+        let ids = [w.segments()[1].id, w.segments()[2].id];
+        w.put(&[(ids[0], "UNO.".into()), (ids[1], "DOS.".into())])
+            .unwrap();
+        let text = |w: &Work, i: usize| w.segments()[i].target().map(Text::spelled);
+        assert_eq!(text(&w, 1).as_deref(), Some("UNO."));
+        assert_eq!(text(&w, 2).as_deref(), Some("DOS."));
+        assert!(matches!(w.undo().unwrap(), Undone::Row(1 | 2)));
+        assert_eq!(text(&w, 1).as_deref(), Some("Uno."));
+        assert_eq!(text(&w, 2), None);
     }
 
     #[test]
@@ -928,7 +1192,7 @@ mod tests {
         w.split(1, 5).unwrap();
         assert_eq!(w.get(1).unwrap().source.chars(), "One.");
         w.undo().unwrap();
-        assert_eq!(w.undo().unwrap(), Some(1));
+        assert_eq!(w.undo().unwrap(), Undone::Row(1));
         assert_eq!(w.segments().len(), 6);
     }
 
@@ -993,7 +1257,7 @@ mod tests {
         )
         .unwrap();
         let facts = facts(&file, &"en".parse().unwrap(), &[]).unwrap();
-        assert_eq!(facts.found.iter().sum::<usize>(), 3);
+        assert_eq!(facts.texts.len(), 2);
         let path = folder.0.join("p.omegaq");
         let (en, es) = ("en".parse().unwrap(), "es".parse().unwrap());
         let files = [Incoming {
@@ -1009,6 +1273,13 @@ mod tests {
         let rules = ["braces", "html"].map(|n| Mark::ready(n).unwrap());
         w.set_marks(&documents, &rules).unwrap();
         assert_eq!(w.tags(1).missing.len(), 2);
-        assert_eq!(w.found().iter().sum::<usize>(), 3);
+        assert_eq!(w.texts()[1].tags().len(), 2);
+        w.keep_draft(1, &Text::from_spelled("<b>Cerrar</b>", &w.texts()[1]))
+            .unwrap();
+        let would = w.take_out_marks(&documents, true).unwrap();
+        assert_eq!((would.tags, would.segments), (2, 1));
+        w.take_out_marks(&documents, false).unwrap();
+        assert_eq!(w.segments()[1].target().unwrap().spelled(), "Cerrar");
+        assert!(w.texts().iter().all(|t| t.tags().is_empty()));
     }
 }

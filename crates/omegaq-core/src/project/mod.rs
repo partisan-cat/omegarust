@@ -10,6 +10,7 @@ mod edit;
 mod export;
 mod marks;
 mod memories;
+mod quality;
 mod read;
 mod undo;
 
@@ -28,20 +29,25 @@ use cuts::own_cut;
 pub use documents::{Added, Cutting, Document};
 pub use edit::{Origin, Severity};
 pub use export::{TooLong, Unconfirmed};
+pub use marks::TakenOut;
 pub use memories::{Attached, Overwrite, Own, context, contexts, entry};
+pub use quality::Ignored;
 pub use read::{Comment, Confirmed, Event, LqaError, Segment};
 
 use crate::{
     Error, Language, Result, Tag, Text,
+    limits::Finder,
     segmentation::{Rules, RulesFile, srx},
 };
 
 /// "OmQ1": says that an `SQLite` file is one of ours.
 const APPLICATION: i32 = 0x4F6D_5131;
 /// The version of `schema.sql`. A file with a higher one was made by a newer program.
-const SCHEMA: i32 = 3;
+const SCHEMA: i32 = 5;
 /// What version 3 has more than 2.
 const LOOK: &str = "ALTER TABLE units ADD COLUMN look TEXT;";
+/// What version 5 has more: a column. Its limits are among the values of `project`.
+const ROOM: &str = "ALTER TABLE units ADD COLUMN room TEXT;";
 
 /// The ids of the database. They are never used again for something else.
 pub type DocumentId = i64;
@@ -62,6 +68,8 @@ pub struct Project {
     undo: Vec<Vec<undo::Before>>,
     /// Inside [`Self::together`].
     together: bool,
+    /// What says how long the translations may be, ready for use.
+    finder: Finder,
 }
 
 impl std::fmt::Debug for Project {
@@ -181,17 +189,29 @@ impl Project {
             }
         })?;
         if version < SCHEMA {
-            // the table as it is in schema.sql
+            // the tables as they are in schema.sql
             let schema = include_str!("schema.sql");
-            let table = schema
-                .find("CREATE TABLE memories")
-                .and_then(|from| Some(from..from + schema[from..].find(");")? + 2))
-                .unwrap_or_default();
-            let memories = &schema[table];
-            let steps = match version {
-                ..2 => [memories, LOOK].concat(),
-                _ => LOOK.to_owned(),
+            let table = |name: &str| {
+                let start = format!("CREATE TABLE {name} (");
+                let place = schema.find(&start).and_then(|from| {
+                    let end = schema[from..].find("\n)")?;
+                    let end = schema[from + end..].find(';')? + end + 1;
+                    Some(from..from + end)
+                });
+                &schema[place.unwrap_or_default()]
             };
+            let mut steps = String::new();
+            if version < 2 {
+                steps += table("memories");
+            }
+            if version < 3 {
+                steps += LOOK;
+            }
+            if version < 4 {
+                steps += table("term_bases");
+                steps += table("qa_ignored");
+            }
+            steps += ROOM;
             db.execute_batch(&format!(
                 "BEGIN; {steps} PRAGMA user_version = {SCHEMA}; COMMIT;"
             ))?;
@@ -247,7 +267,7 @@ impl Project {
                 }
             }
         }
-        Ok(Self {
+        let mut project = Self {
             name,
             source: source.ok_or_else(|| Error::new("project.not_one", &[&"languages"]))?,
             targets,
@@ -255,8 +275,11 @@ impl Project {
             rules: HashMap::new(),
             undo: Vec::new(),
             together: false,
+            finder: Finder::default(),
             db,
-        })
+        };
+        project.finder = project.limits()?.finder();
+        Ok(project)
     }
 
     #[must_use]

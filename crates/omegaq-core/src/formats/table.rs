@@ -18,7 +18,7 @@ use super::{
     plain, sheets,
     sheets::clean,
 };
-use crate::{Error, Language, Result, Text};
+use crate::{Error, Language, Result, Text, limits::Room};
 
 /// What a column holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -33,18 +33,24 @@ pub enum Role {
     Id,
     Comment,
     MaxLength,
+    /// The most pixels that the translation may be wide.
+    MaxWidth,
+    /// The name of the text style that it is shown in.
+    Style,
     #[default]
     Ignore,
 }
 
 impl Role {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::Source,
         Self::Target,
         Self::Replace,
         Self::Id,
         Self::Comment,
         Self::MaxLength,
+        Self::MaxWidth,
+        Self::Style,
         Self::Ignore,
     ];
 
@@ -57,6 +63,8 @@ impl Role {
             Self::Id => "id",
             Self::Comment => "comment",
             Self::MaxLength => "maxlength",
+            Self::MaxWidth => "maxwidth",
+            Self::Style => "style",
             Self::Ignore => "ignore",
         }
     }
@@ -376,11 +384,16 @@ pub(super) fn read(grid: &Grid, table: &Table) -> Contents {
             })
             .filter(|(_, t)| !t.is_blank())
             .collect();
-        let max_length = how
-            .columns
-            .iter()
-            .filter(|c| c.role == Role::MaxLength)
-            .find_map(|c| limit(row.value(c.index)));
+        let most = |role: Role| {
+            let mut all = how.columns.iter().filter(|c| c.role == role);
+            all.find_map(|c| limit(row.value(c.index)))
+        };
+        let max_length = most(Role::MaxLength);
+        let style = clean(&how.joined(row, Role::Style, " "));
+        let room = Room {
+            style: (!style.is_empty()).then_some(style),
+            width: most(Role::MaxWidth),
+        };
         let comment = how.joined(row, Role::Comment, "\n");
         out.units.push(Unit {
             key: key(sheet, column, row),
@@ -395,8 +408,9 @@ pub(super) fn read(grid: &Grid, table: &Table) -> Contents {
                 .into_iter()
                 .collect(),
             // a limit is for all of the cell, and so is the translation that is there
-            whole: max_length.is_some() || !targets.is_empty(),
+            whole: max_length.is_some() || !room.is_empty() || !targets.is_empty(),
             max_length,
+            room,
             targets,
             ..Unit::default()
         });
