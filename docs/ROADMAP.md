@@ -227,11 +227,12 @@ after module 2: tags marked by ready-made rules or one of your own (the rest of 
 
 **Done when** each format passes the same round-trip test you have today, and ten of your own real documents open correctly in Word, Excel, PowerPoint, memoQ or Phrase afterwards.
 
-**Built on 25 December 2026**; Guido has not used it yet. Fourteen formats: Word, Excel, PowerPoint, HTML, JSON, XML,
+**Built on 25 December 2026.** Guido checked PO, DOCX, XLSX, JSON, MQXLZ, HTML, XML and CSV on Windows the same day; then
+XLIFF 2, bold and italics as they look, line breaks as tags, pseudo-translation and the choice of what is exported came
+with it. Fourteen formats: Word, Excel, PowerPoint, HTML, JSON, XML,
 Android, RESX, properties, YAML, plain text, CSV/TSV, MQXLIFF, MXLIFF, beside PO and XLIFF. The samples give the texts of
 Java, every difference being explained in the tests; the column guesser gives the same answer for 1,500 tables and 2,620
-headings. The translated Office files were opened in LibreOffice, not yet in Office, memoQ or Phrase: that, and ten of
-Guido's own documents, is what is left.
+headings. Left for Guido: XLIFF 2 and PowerPoint.
 
 ### 5. Terms, tags and QA
 
@@ -257,7 +258,8 @@ Guido's own documents, is what is left.
 
 - The new-project wizard, templates, project home, languages added later.
 - The library: TMs, term bases, rules, their history, safe rename and delete; TM and term base editors.
-- Statistics, weighted counts, pre-translation, pseudo-translation, export, the unfinished-work check.
+- Statistics, weighted counts, pre-translation, export, the unfinished-work check. (Pseudo-translation came with module 4.)
+- **Segmentation when documents come in**, as in your Java version: ready-made rules (after a line break, at empty lines, after `\n` as written, a tab, a semicolon...), “split after” and “never split after” whatever you type (P.A.N.I.C., e.g.), saved sets, and a box to try them. Per document. (Whole paragraphs or cells, and line breaks as tags, came with module 4.)
 - Dashboard, timeline and “Needs attention”.
 
 **memoQ:** [Resources](https://docs.memoq.com/current/en/Concepts/concepts-resources.html), [Project home](https://docs.memoq.com/current/en/Workspace/project-home-translations-pm.html), [Pre-translate and statistics](https://docs.memoq.com/current/en/Workspace/pre-translate-and-statistics.html).

@@ -9,10 +9,11 @@ use super::{
     edited,
     inline::{Sound, for_each_tag, sound},
     normal,
+    styles::Styles,
     tree::Tree,
     xml::{escape, local, value},
 };
-use crate::{Language, TagKind, Text};
+use crate::{Face, Language, TagKind, Text, Turn};
 
 /// The names of the elements, which are not the same in each program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,8 +65,24 @@ impl Dialect {
 struct Look {
     /// `<w:rPr>...</w:rPr>`, or nothing.
     raw: String,
-    /// What of it people see, by name.
+    /// What of it people see, by name, besides its [`Face`].
     seen: Vec<(String, String)>,
+    face: Face,
+}
+
+impl Look {
+    fn is_like(&self, other: &Self) -> bool {
+        self.face == other.face && self.seen == other.seen
+    }
+}
+
+/// What the text around says about how a paragraph looks.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Around<'s> {
+    /// The styles of a Word document.
+    pub styles: Option<&'s Styles>,
+    /// The look of the cell.
+    pub cell: Face,
 }
 
 /// A place of the file; with the look of a run if it has to be put in one.
@@ -168,6 +185,9 @@ struct Reader<'t, 'a> {
     by_raw: HashMap<&'a str, usize>,
     items: Vec<Item>,
     pairs: usize,
+    styles: Option<&'t Styles>,
+    /// The look of a run that says nothing.
+    face: Face,
 }
 
 impl<'a> Reader<'_, 'a> {
@@ -177,12 +197,31 @@ impl<'a> Reader<'_, 'a> {
         if let Some(&i) = self.by_raw.get(raw) {
             return i;
         }
-        self.looks.push(Look {
+        let mut new = Look {
             raw: raw.to_owned(),
-            seen: look
-                .map(|l| seen(self.tree, l, self.dialect))
-                .unwrap_or_default(),
-        });
+            seen: Vec::new(),
+            face: self.face,
+        };
+        if let Some(look) = look {
+            new.seen = seen(self.tree, look, self.dialect);
+            if self.dialect == Dialect::Sheet {
+                // it says all of its look
+                new.face = Face::PLAIN;
+            }
+            let style = new.seen.iter().position(|(n, _)| n == "rStyle");
+            if let (Some(styles), Some(at)) = (self.styles, style) {
+                let name = value(&new.seen[at].1, "w:val").unwrap_or_default();
+                let (face, more) = styles.in_run(&name, self.face);
+                new.face = face;
+                if !more {
+                    new.seen.remove(at);
+                }
+            }
+            let rtl = is_rtl(self.tree, look);
+            let (on, off) = set_of(self.tree, look, self.dialect, rtl);
+            new.face = new.face.and(on).without(off);
+        }
+        self.looks.push(new);
         self.by_raw.insert(raw, self.looks.len() - 1);
         self.looks.len() - 1
     }
@@ -482,13 +521,65 @@ fn field_name(keyword: &str) -> &str {
     }
 }
 
-/// What of a look people see: name and value. What only programs need is left out, so that runs that look the same are
-/// one.
-fn seen(tree: &Tree<'_>, look: usize, dialect: Dialect) -> Vec<(String, String)> {
+fn is_on(tree: &Tree<'_>, id: usize) -> bool {
+    let v = tree
+        .attribute(id, "w:val")
+        .or_else(|| tree.attribute(id, "val"));
+    !matches!(v.as_deref(), Some("0" | "false" | "none" | "auto" | "off"))
+}
+
+fn is_rtl(tree: &Tree<'_>, look: usize) -> bool {
+    tree.child(look, "w:rtl").is_some_and(|id| is_on(tree, id))
+}
+
+/// Which faces a look says are on, and which off. Arabic and Hebrew have their own bold and italics.
+pub(super) fn set_of(tree: &Tree<'_>, look: usize, dialect: Dialect, rtl: bool) -> (Face, Face) {
+    let (mut on, mut off) = (Face::PLAIN, Face::PLAIN);
+    let mut say = |face: Face, is: bool| {
+        if is {
+            on = on.and(face);
+        } else {
+            off = off.and(face);
+        }
+    };
+    if dialect == Dialect::Drawing {
+        let tag = tree.raw(tree.node(look).open.clone());
+        for (name, face) in [
+            ("b", Face::BOLD),
+            ("i", Face::ITALIC),
+            ("u", Face::UNDERLINED),
+            ("strike", Face::STRUCK),
+        ] {
+            if let Some(v) = value(tag, name) {
+                let no = matches!(v.as_str(), "0" | "false" | "none" | "noStrike");
+                say(face, !no);
+            }
+        }
+        return (on, off);
+    }
+    for &child in &tree.node(look).children {
+        let face = match (local(tree.node(child).name), rtl) {
+            ("b", false) | ("bCs", true) => Face::BOLD,
+            ("i", false) | ("iCs", true) => Face::ITALIC,
+            ("u", _) => Face::UNDERLINED,
+            ("strike", _) => Face::STRUCK,
+            _ => continue,
+        };
+        say(face, is_on(tree, child));
+    }
+    (on, off)
+}
+
+/// What of a look people see besides its [`Face`]: name and value. What only programs need is left out, so that runs
+/// that look the same are one.
+pub(super) fn seen(tree: &Tree<'_>, look: usize, dialect: Dialect) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let tag = tree.raw(tree.node(look).open.clone());
     if dialect == Dialect::Drawing {
-        for name in ["b", "i", "u", "strike", "sz", "cap", "baseline"] {
+        if let Some(v) = value(tag, "u").filter(|v| v != "none" && v != "sng") {
+            out.push(("underline".into(), v));
+        }
+        for name in ["sz", "cap", "baseline"] {
             if let Some(v) = value(tag, name)
                 && !matches!(v.as_str(), "0" | "false" | "none" | "noStrike")
             {
@@ -496,25 +587,26 @@ fn seen(tree: &Tree<'_>, look: usize, dialect: Dialect) -> Vec<(String, String)>
             }
         }
     }
-    let on = |id: usize| {
-        let v = tree
-            .attribute(id, "w:val")
-            .or_else(|| tree.attribute(id, "val"));
-        !matches!(v.as_deref(), Some("0" | "false" | "none" | "auto" | "off"))
-    };
-    let rtl = tree.child(look, "w:rtl").is_some_and(on);
+    let on = |id: usize| is_on(tree, id);
+    let rtl = is_rtl(tree, look);
     for &child in &tree.node(look).children {
         let node = tree.node(child);
         let name = local(node.name);
-        // Arabic and Hebrew have their own bold, italics and size
+        // Arabic and Hebrew have their own size
         let name = match (name, rtl) {
-            ("bCs" | "iCs" | "szCs", false) | ("b" | "i" | "sz", true) => continue,
-            ("bCs", true) => "b",
-            ("iCs", true) => "i",
+            ("szCs", false) | ("sz", true) => continue,
             ("szCs", true) => "sz",
             (n, _) => n,
         };
         match name {
+            "b" | "bCs" | "i" | "iCs" | "strike" => {}
+            "u" => {
+                let how = tree.attribute(child, "w:val");
+                let how = how.or_else(|| tree.attribute(child, "val"));
+                if let Some(how) = how.filter(|h| on(child) && h != "single") {
+                    out.push(("underline".into(), how));
+                }
+            }
             "" | "lang" | "noProof" | "webHidden" | "rtl" | "cs" | "spacing" | "kern" | "w"
             | "rPrChange" | "ins" | "del" | "moveFrom" | "moveTo" | "snapToGrid" | "family"
             | "charset" | "scheme" | "ea" | "sym" | "specVanish" | "fitText"
@@ -546,12 +638,12 @@ fn seen(tree: &Tree<'_>, look: usize, dialect: Dialect) -> Vec<(String, String)>
     out
 }
 
-/// What makes a look different from the text around it, in a word or two.
-fn name_of(look: &Look, base: &Look) -> String {
+/// The names of the tags around a look that differs from the text around it: what it does, in a word or two.
+fn names_of(look: &Look, base: &Look) -> (String, String) {
     let word = |(name, raw): &(String, String)| -> String {
         match name.as_str() {
             "sz" => "size".into(),
-            "strike" | "dstrike" => "s".into(),
+            "dstrike" => "strike".into(),
             "baseline" if raw.starts_with('-') => "sub".into(),
             "baseline" => "sup".into(),
             "vertAlign" if raw.contains("subscript") => "sub".into(),
@@ -563,6 +655,10 @@ fn name_of(look: &Look, base: &Look) -> String {
             other => other.to_owned(),
         }
     };
+    let turn = Turn::between(base.face, look.face);
+    if look.seen == base.seen {
+        return (turn.code(false), turn.code(true));
+    }
     let mut out: Vec<String> = look
         .seen
         .iter()
@@ -570,7 +666,7 @@ fn name_of(look: &Look, base: &Look) -> String {
         .map(word)
         .collect();
     if out.is_empty() {
-        // only less than the others: not bold among bold
+        // only less than the others
         out = base
             .seen
             .iter()
@@ -580,18 +676,25 @@ fn name_of(look: &Look, base: &Look) -> String {
     }
     out.dedup();
     out.truncate(3);
-    if out.is_empty() {
-        "format".into()
-    } else {
-        out.join(" ")
-    }
+    let face = turn.code(false);
+    let name = format!("{} {}", out.join(" "), face.trim_matches(['<', '>']));
+    let name = name.trim();
+    (format!("<{name}>"), format!("</{name}>"))
 }
 
 impl Paragraph {
     /// Reads a paragraph; `None` if it has no text.
-    pub fn read(tree: &Tree<'_>, node: usize, dialect: Dialect) -> Option<Self> {
+    pub fn read(
+        tree: &Tree<'_>,
+        node: usize,
+        dialect: Dialect,
+        around: Around<'_>,
+    ) -> Option<Self> {
+        let of_style = around.styles.map(|s| s.of_paragraph(tree, node));
         let mut reader = Reader {
             tree,
+            styles: around.styles,
+            face: of_style.unwrap_or(around.cell),
             dialect,
             looks: Vec::new(),
             by_raw: HashMap::new(),
@@ -612,6 +715,14 @@ impl Paragraph {
         p.build();
         p.source = std::mem::take(&mut p.source).composed();
         Some(p)
+    }
+
+    /// How its text looks, where no tag says something else.
+    pub fn face(&self) -> Face {
+        self.looks
+            .get(self.base)
+            .map(|l| l.face)
+            .unwrap_or_default()
     }
 
     /// The items from the first text to the last one, without the links that go around all of it.
@@ -648,7 +759,9 @@ impl Paragraph {
     /// The look that most characters have, not counting those inside a link or the like.
     fn most(&self, range: Range<usize>) -> usize {
         let mut depth = 0;
-        let mut own: HashMap<&[(String, String)], (usize, usize)> = HashMap::new();
+        // how many characters look like this, and the first look of them
+        type Seen<'s> = (Face, &'s [(String, String)]);
+        let mut own: HashMap<Seen<'_>, (usize, usize)> = HashMap::new();
         let mut all = own.clone();
         for item in &self.items[range] {
             match item {
@@ -656,7 +769,7 @@ impl Paragraph {
                 Item::Close { .. } => depth -= 1,
                 Item::Text { text, look, .. } => {
                     let n = text.chars().filter(|c| !c.is_whitespace()).count();
-                    let seen = self.looks[*look].seen.as_slice();
+                    let seen = (self.looks[*look].face, self.looks[*look].seen.as_slice());
                     if depth == 0 {
                         own.entry(seen).or_insert((0, *look)).0 += n;
                     }
@@ -682,23 +795,30 @@ impl Paragraph {
         // the look of the text in each link, and the number of its tags
         let mut around: Vec<(usize, u32)> = vec![(self.base, 0)];
         // the look that differs, if one is open
-        let mut open: Option<(usize, u32, String)> = None;
+        let mut open: Option<(usize, u32, String)> = None; // with the code of its end
         let body = self.body.clone();
         // spaces at the ends of a pair go outside it, where nobody has to think of them
         let mut spaces = String::new();
-        let shows = |look: usize| {
-            self.looks[look].seen.iter().any(|(n, _)| {
-                matches!(n.as_str(), "u" | "strike" | "dstrike" | "highlight" | "shd")
-            })
+        // a space shows that it is underlined, where the text around it is not
+        let shows = |look: usize, base: usize| {
+            let (look, base) = (&self.looks[look], &self.looks[base]);
+            let turn = Turn::between(base.face, look.face);
+            let line = Face::UNDERLINED.and(Face::STRUCK);
+            let changed = turn.on.and(turn.off);
+            changed.without(changed.without(line)) != Face::PLAIN
+                || look
+                    .seen
+                    .iter()
+                    .any(|(n, _)| matches!(n.as_str(), "dstrike" | "highlight" | "shd"))
         };
         for i in body.clone() {
             let base = around.last().map_or(self.base, |b| b.0);
-            let same = |a: usize, b: usize| self.looks[a].seen == self.looks[b].seen;
+            let same = |a: usize, b: usize| self.looks[a].is_like(&self.looks[b]);
             let current = open.as_ref().map_or(base, |o| o.0);
             // what the next text looks like
             let next = match &self.items[i] {
                 Item::Text { text, look, .. } => {
-                    if text.trim().is_empty() && !shows(*look) {
+                    if text.trim().is_empty() && !shows(*look, base) {
                         current
                     } else {
                         *look
@@ -716,27 +836,27 @@ impl Paragraph {
                 _ => base,
             };
             if !same(next, current) {
-                if let Some((look, n, name)) = open.take() {
-                    if shows(look) {
+                if let Some((look, n, end)) = open.take() {
+                    if shows(look, base) {
                         source.push_str(&std::mem::take(&mut spaces));
                     }
-                    source.push_numbered(TagKind::Close, &format!("</{name}>"), n);
+                    source.push_numbered(TagKind::Close, &end, n);
                     actions.push(Action::LookEnd);
                 }
                 source.push_str(&std::mem::take(&mut spaces));
                 if !same(next, base) {
                     if let Item::Text { text, .. } = &self.items[i]
-                        && !shows(next)
+                        && !shows(next, base)
                     {
                         let text = normal(text);
                         let lead = text.len() - text.trim_start_matches(' ').len();
                         source.push_str(&text[..lead]);
                     }
                     number += 1;
-                    let name = name_of(&self.looks[next], &self.looks[base]);
-                    source.push_numbered(TagKind::Open, &format!("<{name}>"), number);
+                    let (code, end) = names_of(&self.looks[next], &self.looks[base]);
+                    source.push_numbered(TagKind::Open, &code, number);
                     actions.push(Action::Look(next));
-                    open = Some((next, number, name));
+                    open = Some((next, number, end));
                 }
             }
             match &self.items[i] {
@@ -744,7 +864,7 @@ impl Paragraph {
                     source.push_str(&std::mem::take(&mut spaces));
                     let text = normal(text);
                     let opened = open.as_ref().is_some_and(|o| !same(o.0, current));
-                    let text = if opened && !shows(next) {
+                    let text = if opened && !shows(next, base) {
                         text.trim_start_matches(' ')
                     } else {
                         &text
@@ -787,8 +907,8 @@ impl Paragraph {
                 }
             }
         }
-        if let Some((_, n, name)) = open {
-            source.push_numbered(TagKind::Close, &format!("</{name}>"), n);
+        if let Some((_, n, end)) = open {
+            source.push_numbered(TagKind::Close, &end, n);
             actions.push(Action::LookEnd);
         }
         source.push_str(&spaces);
@@ -821,7 +941,8 @@ impl Paragraph {
             inside,
             out: String::new(),
             waiting: String::new(),
-            look: self.base,
+            look: self.looks[self.base].clone(),
+            runs: self.looks.iter().any(|l| !l.raw.is_empty()),
         };
         w.settings();
         for item in &self.items[..self.body.start] {
@@ -833,11 +954,23 @@ impl Paragraph {
                 w.item(item);
             }
         }
-        let mut looks = vec![self.base];
-        for piece in sound(new, self.source.tags()) {
+        let mut looks = vec![self.looks[self.base].clone()];
+        let pieces = sound(new, self.source.tags(), true);
+        w.runs |= pieces.iter().any(|p| matches!(p, Sound::Face(..)));
+        for piece in pieces {
             let i = match piece {
                 Sound::Chars(s) | Sound::Literal(s) => {
                     w.waiting.push_str(&s);
+                    continue;
+                }
+                Sound::Face(turn, starts) => {
+                    w.flush();
+                    if starts {
+                        looks.push(w.look.turned(turn, dialect));
+                    } else {
+                        looks.pop();
+                    }
+                    w.look = looks.last().unwrap_or(&self.looks[self.base]).clone();
                     continue;
                 }
                 Sound::Tag(i) => i,
@@ -845,19 +978,19 @@ impl Paragraph {
             w.flush();
             match &self.actions[i] {
                 Action::Nothing => {}
-                Action::Look(look) => looks.push(*look),
+                Action::Look(look) => looks.push(self.looks[*look].clone()),
                 Action::LookEnd => drop(looks.pop()),
                 Action::Item(i) => w.item(&self.items[*i]),
                 Action::Open(i, look) => {
                     w.item(&self.items[*i]);
-                    looks.push(*look);
+                    looks.push(self.looks[*look].clone());
                 }
                 Action::Close(i) => {
                     looks.pop();
                     w.item(&self.items[*i]);
                 }
             }
-            w.look = looks.last().copied().unwrap_or(self.base);
+            w.look = looks.last().unwrap_or(&self.looks[self.base]).clone();
         }
         w.flush();
         for item in &self.items[self.body.end..] {
@@ -877,7 +1010,9 @@ struct Writer<'w, 'a> {
     out: String,
     /// Characters that share a run.
     waiting: String,
-    look: usize,
+    look: Look,
+    /// Not only characters, as Excel writes a text with one look.
+    runs: bool,
 }
 
 impl Writer<'_, '_> {
@@ -894,12 +1029,11 @@ impl Writer<'_, '_> {
         });
     }
 
-    fn look_of(&self, look: usize) -> String {
-        let raw = &self.p.looks[look].raw;
+    fn look_of(&self, raw: &str) -> String {
         match self.dialect {
             Dialect::Word => word_look(raw, self.target.is_rtl()),
             Dialect::Drawing => drawing_look(raw, self.target),
-            Dialect::Sheet => raw.clone(),
+            Dialect::Sheet => raw.to_owned(),
         }
     }
 
@@ -919,7 +1053,7 @@ impl Writer<'_, '_> {
                     let raw = edited(self.tree.raw(range.clone()), inside);
                     match look {
                         Some(look) => {
-                            let look = self.look_of(*look);
+                            let look = self.look_of(&self.p.looks[*look].raw);
                             let run = self.dialect.run();
                             self.out.push_str(&format!("<{run}>{look}{raw}</{run}>"));
                         }
@@ -937,7 +1071,7 @@ impl Writer<'_, '_> {
         if text.is_empty() {
             return;
         }
-        let look = self.look_of(self.look);
+        let look = self.look_of(&self.look.raw);
         let run = self.dialect.run();
         let escaped = |s: &str| {
             let mut out = String::new();
@@ -948,10 +1082,10 @@ impl Writer<'_, '_> {
             Dialect::Sheet => {
                 let t = format!("<t xml:space=\"preserve\">{}</t>", escaped(&text));
                 // one look only: without runs, as Excel writes it
-                if self.p.looks.iter().all(|l| l.raw.is_empty()) {
-                    self.out.push_str(&t);
-                } else {
+                if self.runs {
                     self.out.push_str(&format!("<{run}>{look}{t}</{run}>"));
+                } else {
+                    self.out.push_str(&t);
                 }
             }
             Dialect::Drawing => {
@@ -987,6 +1121,140 @@ impl Writer<'_, '_> {
         }
     }
 }
+
+impl Look {
+    /// This look with something on or off that the source did not have.
+    fn turned(&self, turn: Turn, dialect: Dialect) -> Self {
+        let mut raw = self.raw.clone();
+        for (face, name) in Face::ALL {
+            let on = turn.on.has(face);
+            if !on && !turn.off.has(face) {
+                continue;
+            }
+            raw = match dialect {
+                Dialect::Word => word_face(&raw, name, on),
+                Dialect::Drawing => {
+                    let mut raw = if raw.is_empty() {
+                        "<a:rPr/>".to_owned()
+                    } else {
+                        raw
+                    };
+                    let end = raw.find('>').map_or(raw.len(), |i| i + 1);
+                    let mut tag = raw[..end].to_owned();
+                    let (attribute, value) = match (name, on) {
+                        ("s", true) => ("strike", "sngStrike"),
+                        ("s", false) => ("strike", "noStrike"),
+                        ("u", true) => ("u", "sng"),
+                        ("u", false) => ("u", "none"),
+                        (n, true) => (n, "1"),
+                        (n, false) => (n, "0"),
+                    };
+                    super::memoq::set(&mut tag, attribute, value);
+                    raw.replace_range(..end, &tag);
+                    raw
+                }
+                Dialect::Sheet => {
+                    let name = if name == "s" { "strike" } else { name };
+                    let raw = without(&raw, &[name]);
+                    if on {
+                        put_in_order(&raw, "rPr", &format!("<{name}/>"), &AFTER_SHEET_FACE)
+                    } else if raw.is_empty() {
+                        // or it would be the look of the cell
+                        "<rPr><sz val=\"11\"/></rPr>".to_owned()
+                    } else {
+                        raw
+                    }
+                }
+            };
+        }
+        Self {
+            raw,
+            seen: self.seen.clone(),
+            face: turn.turned(self.face),
+        }
+    }
+}
+
+/// Everything that a font of a workbook can have.
+const AFTER_SHEET_FACE: [&str; 15] = [
+    "b",
+    "i",
+    "strike",
+    "condense",
+    "extend",
+    "outline",
+    "shadow",
+    "u",
+    "vertAlign",
+    "sz",
+    "color",
+    "rFont",
+    "family",
+    "charset",
+    "scheme",
+];
+
+fn word_face(raw: &str, name: &str, on: bool) -> String {
+    let (names, code): (&[&str], &str) = match (name, on) {
+        ("b", true) => (&["w:b", "w:bCs"], "<w:b/><w:bCs/>"),
+        ("b", false) => (&["w:b", "w:bCs"], "<w:b w:val=\"0\"/><w:bCs w:val=\"0\"/>"),
+        ("i", true) => (&["w:i", "w:iCs"], "<w:i/><w:iCs/>"),
+        ("i", false) => (&["w:i", "w:iCs"], "<w:i w:val=\"0\"/><w:iCs w:val=\"0\"/>"),
+        ("u", true) => (&["w:u"], "<w:u w:val=\"single\"/>"),
+        ("u", false) => (&["w:u"], "<w:u w:val=\"none\"/>"),
+        (_, true) => (&["w:strike"], "<w:strike/>"),
+        (_, false) => (&["w:strike"], "<w:strike w:val=\"0\"/>"),
+    };
+    let raw = without(raw, names);
+    let at = WORD_LOOK
+        .iter()
+        .position(|n| names.contains(n))
+        .unwrap_or(0);
+    put_in_order(&raw, "w:rPr", code, &WORD_LOOK[at..])
+}
+
+/// What a look of Word has, in its order.
+const WORD_LOOK: [&str; 39] = [
+    "w:rStyle",
+    "w:rFonts",
+    "w:b",
+    "w:bCs",
+    "w:i",
+    "w:iCs",
+    "w:caps",
+    "w:smallCaps",
+    "w:strike",
+    "w:dstrike",
+    "w:outline",
+    "w:shadow",
+    "w:emboss",
+    "w:imprint",
+    "w:noProof",
+    "w:snapToGrid",
+    "w:vanish",
+    "w:webHidden",
+    "w:color",
+    "w:spacing",
+    "w:w",
+    "w:kern",
+    "w:position",
+    "w:sz",
+    "w:szCs",
+    "w:highlight",
+    "w:u",
+    "w:effect",
+    "w:bdr",
+    "w:shd",
+    "w:fitText",
+    "w:vertAlign",
+    "w:rtl",
+    "w:cs",
+    "w:em",
+    "w:lang",
+    "w:eastAsianLayout",
+    "w:specVanish",
+    "w:rPrChange",
+];
 
 /// Puts an element in another one, before the first of `before` that is there: Word wants them in its order.
 fn put_in_order(raw: &str, parent: &str, new: &str, before: &[&str]) -> String {
@@ -1149,7 +1417,7 @@ mod tests {
     fn read(inside: &str) -> (String, Paragraph) {
         let xml = format!("<w:p>{inside}</w:p>");
         let tree = Tree::new(&xml).unwrap();
-        let p = Paragraph::read(&tree, 1, Dialect::Word).unwrap();
+        let p = Paragraph::read(&tree, 1, Dialect::Word, Around::default()).unwrap();
         (xml.clone(), p)
     }
 
@@ -1247,7 +1515,7 @@ mod tests {
                    <a:r><a:rPr lang=\"en-GB\" dirty=\"0\" b=\"1\"/><a:t>two</a:t></a:r><a:fld type=\"slidenum\"><a:t>3</a:t></a:fld>\
                    <a:endParaRPr lang=\"en-US\"/></a:p>";
         let tree = Tree::new(xml).unwrap();
-        let p = Paragraph::read(&tree, 1, Dialect::Drawing).unwrap();
+        let p = Paragraph::read(&tree, 1, Dialect::Drawing, Around::default()).unwrap();
         assert_eq!(p.source.spelled(), "One<x1/>two");
         let new = Text::from("a & b\nc");
         let out = p.write(&tree, &new, &"he".parse().unwrap(), &|_| true, &[]);
@@ -1259,8 +1527,119 @@ mod tests {
         );
         let xml = "<si><t>One</t><rPh sb=\"0\"><t>x</t></rPh></si>";
         let tree = Tree::new(xml).unwrap();
-        let p = Paragraph::read(&tree, 1, Dialect::Sheet).unwrap();
+        let p = Paragraph::read(&tree, 1, Dialect::Sheet, Around::default()).unwrap();
         let out = p.write(&tree, &" ñ".into(), &"es".parse().unwrap(), &|_| true, &[]);
         assert_eq!(out, "<t xml:space=\"preserve\"> ñ</t>");
+    }
+
+    /// Reads a paragraph, puts bold and the like where the source has none, and gives the runs.
+    fn with_faces(
+        xml: &str,
+        dialect: Dialect,
+        around: Around<'_>,
+        to: &str,
+    ) -> (Paragraph, String) {
+        let tree = Tree::new(xml).unwrap();
+        let p = Paragraph::read(&tree, 1, dialect, around).unwrap();
+        let mut known = p.source.clone();
+        for (n, turn) in [
+            (7, Turn::between(Face::PLAIN, Face::BOLD)),
+            (8, Turn::between(p.face(), Face::PLAIN)),
+            (
+                9,
+                Turn::between(Face::PLAIN, Face::UNDERLINED.and(Face::STRUCK)),
+            ),
+        ] {
+            known.push_numbered(TagKind::Open, &turn.code(false), n);
+            known.push_numbered(TagKind::Close, &turn.code(true), n);
+        }
+        let new = Text::from_spelled(to, &known);
+        let out = p.write(&tree, &new, &"es".parse().unwrap(), &|_| true, &[]);
+        (p, out)
+    }
+
+    #[test]
+    fn looks_that_the_source_does_not_have() {
+        let xml = "<w:p><w:r><w:rPr><w:rFonts w:ascii=\"A\"/><w:sz w:val=\"20\"/></w:rPr><w:t>Save it</w:t></w:r></w:p>";
+        let (_, out) = with_faces(
+            xml,
+            Dialect::Word,
+            Around::default(),
+            "a <g7>b</g7> <g9>c</g9> </g7><g7>d",
+        );
+        assert!(out.contains("<w:rFonts w:ascii=\"A\"/><w:b/><w:bCs/><w:sz w:val=\"20\"/></w:rPr><w:t xml:space=\"preserve\">b<"), "{out}");
+        assert!(out.contains("<w:strike/><w:sz w:val=\"20\"/><w:u w:val=\"single\"/></w:rPr><w:t xml:space=\"preserve\">c<"), "{out}");
+        assert!(
+            out.ends_with("<w:sz w:val=\"20\"/></w:rPr><w:t xml:space=\"preserve\"> d</w:t></w:r>"),
+            "{out}"
+        );
+
+        let xml = "<a:p><a:r><a:t>Save</a:t></a:r></a:p>";
+        let (_, out) = with_faces(
+            xml,
+            Dialect::Drawing,
+            Around::default(),
+            "a<g7>b</g7><g9>c</g9>",
+        );
+        assert!(out.contains("<a:rPr b=\"1\" lang=\"es\"/><a:t>b<"), "{out}");
+        assert!(
+            out.contains("<a:rPr u=\"sng\" strike=\"sngStrike\" lang=\"es\"/><a:t>c<"),
+            "{out}"
+        );
+
+        // the look of the cell is that of what says nothing
+        let xml = "<si><t>Save</t></si>";
+        let bold = Around {
+            cell: Face::BOLD,
+            ..Around::default()
+        };
+        let (p, out) = with_faces(xml, Dialect::Sheet, bold, "a <g8>b</g8>");
+        assert_eq!(p.face(), Face::BOLD);
+        assert_eq!(
+            out,
+            "<r><t xml:space=\"preserve\">a </t></r><r><rPr><sz val=\"11\"/></rPr><t xml:space=\"preserve\">b</t></r>"
+        );
+        let xml = "<si><r><t>All </t></r><r><rPr><b/><sz val=\"9\"/></rPr><t>b</t></r><r><rPr><sz val=\"9\"/></rPr><t> no</t></r></si>";
+        let (p, out) = with_faces(xml, Dialect::Sheet, bold, "<g9>x</g9>");
+        let codes: Vec<_> = p.source.tags().iter().map(|t| t.code.as_str()).collect();
+        assert_eq!(codes, ["<size>", "</size>", "<size no-b>", "</size no-b>"]);
+        assert_eq!(
+            out,
+            "<r><rPr><strike/><u/></rPr><t xml:space=\"preserve\">x</t></r>"
+        );
+    }
+
+    #[test]
+    fn looks_of_the_styles() {
+        let styles = "<w:styles><w:style w:styleId=\"H\"><w:rPr><w:b/><w:sz w:val=\"40\"/></w:rPr></w:style>\
+                      <w:style w:styleId=\"Strong\"><w:rPr><w:b/></w:rPr></w:style><w:style w:styleId=\"Nothing\"/>\
+                      <w:style w:styleId=\"Red\"><w:rPr><w:color w:val=\"FF0000\"/><w:i/></w:rPr></w:style></w:styles>";
+        let styles = Styles::read(&Tree::new(styles).unwrap());
+        let read = |settings: &str| {
+            let run = |style: &str, text: &str| {
+                format!(
+                    "<w:r><w:rPr><w:rStyle w:val=\"{style}\"/></w:rPr><w:t xml:space=\"preserve\">{text}</w:t></w:r>"
+                )
+            };
+            let xml = format!(
+                "<w:p>{settings}<w:r><w:t xml:space=\"preserve\">Some long text </w:t></w:r>{}{}{}</w:p>",
+                run("Nothing", "and more "),
+                run("Strong", "strong "),
+                run("Red", "red")
+            );
+            let around = Around {
+                styles: Some(&styles),
+                ..Around::default()
+            };
+            let p = Paragraph::read(&Tree::new(&xml).unwrap(), 1, Dialect::Word, around).unwrap();
+            let codes = p.source.tags().iter().map(|t| t.code.clone());
+            (p.face().names(), codes.collect::<Vec<_>>())
+        };
+        let (face, codes) = read("");
+        assert_eq!((face.as_str(), codes.len()), ("", 4));
+        assert_eq!((codes[0].as_str(), codes[2].as_str()), ("<b>", "<Red i>"));
+        let (face, codes) = read("<w:pPr><w:pStyle w:val=\"H\"/></w:pPr>");
+        // strong in bold is not bold, as Word does it
+        assert_eq!((face.as_str(), codes[0].as_str()), ("b", "<no-b>"));
     }
 }

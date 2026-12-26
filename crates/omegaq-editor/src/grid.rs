@@ -15,7 +15,7 @@ use gpui_kit::{
     *,
 };
 use omegaq_core::{
-    TagProblem, Text,
+    Face, TagKind, TagProblem, Text, Turn,
     project::Segment,
     workflow::{Role as Works, Step},
 };
@@ -23,6 +23,7 @@ use omegaq_core::{
 use crate::{
     commands::{Command, Do},
     editor::{Editor, Side},
+    faces::{style, view},
     heights::{Measures, WholeList, time_for},
     look::Look,
     matches::rate_colour,
@@ -57,6 +58,7 @@ struct Row {
     locked: bool,
     done: [bool; 3],
     limit: Option<u32>,
+    face: Face,
     starts: bool,
     id: i64,
 }
@@ -74,6 +76,7 @@ impl Row {
             locked: s.locked,
             done: s.confirmed.each_ref().map(Option::is_some),
             limit: s.max_length,
+            face: s.face,
             starts: s.starts,
             id: s.id,
         }
@@ -443,7 +446,7 @@ impl Editor {
         let check = if row.target.is_empty() {
             omegaq_core::TagCheck::default()
         } else {
-            row.target.check_tags(&row.source)
+            row.target.check_tags_in(&row.source, o.work.has_faces())
         };
         let cell = || {
             div()
@@ -463,19 +466,33 @@ impl Editor {
         );
         let (source, target) = if open {
             (
-                self.text_box(&self.source, &row.source, rtl.0, &[], source_name)
+                self.text_box(&self.source, &row, Side::Source, rtl.0, &[], source_name)
                     .readonly(!fixing),
-                self.text_box(&self.target, &row.target, rtl.1, &check.wrong, target_name)
-                    .readonly(!writable),
+                self.text_box(
+                    &self.target,
+                    &row,
+                    Side::Target,
+                    rtl.1,
+                    &check.wrong,
+                    target_name,
+                )
+                .readonly(!writable),
             )
         } else {
             let source = self.closed_box(&row, Side::Source, window, cx);
             let target = self.closed_box(&row, Side::Target, window, cx);
             (
-                self.text_box(&source, &row.source, rtl.0, &[], source_name)
+                self.text_box(&source, &row, Side::Source, rtl.0, &[], source_name)
                     .readonly(true),
-                self.text_box(&target, &row.target, rtl.1, &check.wrong, target_name)
-                    .readonly(true),
+                self.text_box(
+                    &target,
+                    &row,
+                    Side::Target,
+                    rtl.1,
+                    &check.wrong,
+                    target_name,
+                )
+                .readonly(true),
             )
         };
         let (source, target) = if open {
@@ -761,7 +778,7 @@ impl Editor {
         let look = self.look;
         let short = self.settings.short_tags;
         let counter = row.limit.map(|limit| {
-            let n = u32::try_from(row.target.spelled().chars().count()).unwrap_or(u32::MAX);
+            let n = u32::try_from(row.target.length()).unwrap_or(u32::MAX);
             let (colour, text) = if n > limit {
                 (look.error_text, format!("{n}/{limit} (+{})", n - limit))
             } else if u64::from(n) * 5 >= u64::from(limit) * 4 {
@@ -788,8 +805,22 @@ impl Editor {
             let name = tags::facing(&tags::label(tag, short), rtl);
             Some(small(tw(what, &[&name]), look.error_text))
         });
-        let missing = check.missing.iter().enumerate().map(|(n, tag)| {
-            let name = tags::facing(&tags::label(tag, short), rtl);
+        let seen = |tag: &omegaq_core::Tag| tag.turn().filter(|t| t.whole && self.settings.faces);
+        // both halves of a pair that nobody sees are one button
+        let second = |tag: &omegaq_core::Tag| {
+            let mut all = check.missing.iter();
+            tag.kind == TagKind::Close
+                && all
+                    .any(|t| t.kind == TagKind::Open && t.number == tag.number && seen(t).is_some())
+        };
+        let missing = check.missing.iter().filter(|t| !second(t));
+        let missing = missing.enumerate().map(|(n, tag)| {
+            let look_of = seen(tag);
+            let name = match look_of {
+                Some(turn) => face_name(turn).into(),
+                None => tags::facing(&tags::label(tag, short), rtl),
+            };
+            let drawn = style(look_of.map(|t| t.on).unwrap_or_default());
             let tag = tag.clone();
             div()
                 .id(("missing", ix * 1000 + n))
@@ -802,7 +833,7 @@ impl Editor {
                 .bg(look.error_fill)
                 .text_color(look.error_text)
                 .text_size(px(11.))
-                .child(name)
+                .child(StyledText::new(name.clone()).with_highlights([(0..name.len(), drawn)]))
                 .when(writable, |d| {
                     d.cursor_pointer()
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -839,7 +870,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Entity<TextareaState> {
         let picture = self.picture;
-        let short = self.settings.short_tags;
+        let show = self.settings.show();
         let text = match side {
             Side::Source => &row.source,
             Side::Target => &row.target,
@@ -849,7 +880,9 @@ impl Editor {
                 let mut s = TextareaState::new(window, cx)
                     .auto_grow(1, 200)
                     .context_menu(false);
-                s.set_value(tags::content(text, short), window, cx);
+                let seen = view(text, &row.source, show);
+                s.set_value(seen.content.clone(), window, cx);
+                s.set_decorations(seen.decorations(row.face), cx);
                 s
             })
         };
@@ -912,7 +945,8 @@ impl Editor {
     fn text_box(
         &self,
         state: &Entity<TextareaState>,
-        text: &Text,
+        row: &Row,
+        side: Side,
         rtl: bool,
         wrong: &[(usize, TagProblem)],
         name: String,
@@ -920,10 +954,18 @@ impl Editor {
         let look = self.look;
         // where the wrong ones are in the box
         let wrong: Vec<usize> = {
-            let places = starts(text);
+            let text = match side {
+                Side::Source => &row.source,
+                Side::Target => &row.target,
+            };
+            let places = if wrong.is_empty() {
+                Vec::new()
+            } else {
+                view(text, &row.source, self.settings.show()).places
+            };
+            let wrong = wrong.iter();
             wrong
-                .iter()
-                .filter_map(|(i, _)| places.get(*i).copied())
+                .filter_map(|(i, _)| places.get(*i).copied().flatten())
                 .collect()
         };
         let size = self.settings.text_size;
@@ -953,22 +995,6 @@ impl Editor {
     }
 }
 
-/// Where each tag starts in the text as the box has it.
-fn starts(text: &Text) -> Vec<usize> {
-    let mut at = 0;
-    let mut out = Vec::new();
-    for piece in text.pieces() {
-        at += match piece {
-            omegaq_core::text::Piece::Chars(s) => s.len(),
-            omegaq_core::text::Piece::Tag(tag) => {
-                out.push(at);
-                tags::name(tag).len()
-            }
-        };
-    }
-    out
-}
-
 #[allow(clippy::cast_precision_loss)]
 fn ratio(part: usize, all: usize) -> f32 {
     if all == 0 {
@@ -976,6 +1002,19 @@ fn ratio(part: usize, all: usize) -> f32 {
     } else {
         part as f32 / all as f32
     }
+}
+
+/// "Bold, italics", "not bold".
+fn face_name(turn: Turn) -> String {
+    let names = |face: Face, not: bool| {
+        let all = Face::ALL.iter().filter(move |(f, _)| face.has(*f));
+        all.map(move |(_, name)| {
+            let name = t(&format!("face.{name}"));
+            if not { tw("face.not", &[&name]) } else { name }
+        })
+    };
+    let all: Vec<String> = names(turn.on, false).chain(names(turn.off, true)).collect();
+    all.join(", ")
 }
 
 /// The toolkit's own space around the text, taken back.
@@ -1009,22 +1048,4 @@ pub fn chip(
         })
         .when(selected, |d| d.border_1().border_color(look.accent))
         .child(label)
-}
-
-#[cfg(test)]
-mod tests {
-    // not the toolkit's macro of that name
-    use core::prelude::v1::test;
-
-    use super::*;
-    use omegaq_core::TagKind;
-
-    #[test]
-    fn where_tags_are_in_the_box() {
-        let mut t = Text::from("ab");
-        t.push_numbered(TagKind::Open, "<b>", 1);
-        t.push_str("ñ");
-        t.push_numbered(TagKind::Close, "</b>", 1);
-        assert_eq!(starts(&t), [2, 8]);
-    }
 }

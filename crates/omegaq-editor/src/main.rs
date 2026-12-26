@@ -5,6 +5,7 @@
 mod commands;
 mod concordance;
 mod editor;
+mod faces;
 mod grid;
 mod heights;
 mod look;

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use omegaq_core::{
     Language, TagKind, Text,
     formats::{Format, NoteKind, Options, Unit},
-    project::{Cutting, Origin, Project},
+    project::{Cutting, Origin, Project, Unconfirmed},
     segmentation::{self, RulesFile, srx},
     workflow::{Role, Step},
 };
@@ -311,7 +311,11 @@ fn files_come_back_as_they_were_and_translated_as_in_java() {
             .add_document(name, &bytes, &options, &Cutting::Sentences)
             .unwrap()
             .id;
-        assert_eq!(p.export(id, &language), Ok(bytes.clone()), "{name}");
+        assert_eq!(
+            p.export(id, &language, Unconfirmed::Translation),
+            Ok(bytes.clone()),
+            "{name}"
+        );
 
         // Java writes the header itself
         let header =
@@ -326,7 +330,7 @@ fn files_come_back_as_they_were_and_translated_as_in_java() {
         p.register_all(&language, T, Origin::Program, texts)
             .unwrap();
         let format = Format::of(&path, &bytes).unwrap();
-        let mine = p.export(id, &language).unwrap();
+        let mine = p.export(id, &language, Unconfirmed::Translation).unwrap();
         let java =
             std::fs::read(key.join(format!("written/{project}/marked/{name}/{name}"))).unwrap();
         // Java wrote this one in UTF-8 and left "ISO8859-1" in its header

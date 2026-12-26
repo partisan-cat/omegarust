@@ -16,7 +16,8 @@ use omegaq_core::{
         marks::{READY, found},
         read_file,
     },
-    project::{Cutting, Document, Origin, Project, Segment},
+    project::{Cutting, Document, Origin, Project, Segment, Unconfirmed},
+    pseudo::Pseudo,
     tm::tmx::date,
     workflow::{Order, Role, Step},
 };
@@ -91,7 +92,7 @@ pub fn run(words: impl Iterator<Item = OsString>) -> Done {
         "pretranslate" => memories::pretranslate(&mut project, &path, &mut args),
         "info" => info(&project, &args),
         "list" => list(&project, &mut args),
-        "pseudo" => pseudo(&mut project, &mut args),
+        "pseudo" => pseudo(&project, &path, &mut args),
         "export" => export(&project, &path, &mut args),
         "check" => {
             args.end()?;
@@ -195,6 +196,7 @@ fn import(project: &mut Project, args: &mut Args) -> Done {
     };
     let marks = marks(args)?.unwrap_or_default();
     let header = !args.flag("no-header");
+    let breaks_as_tags = args.flag("breaks-as-tags");
     let reading = Reading::new(args)?;
     args.end()?;
     let mut code = ExitCode::SUCCESS;
@@ -204,6 +206,7 @@ fn import(project: &mut Project, args: &mut Args) -> Done {
         let done = read_file(&path).map_err(Failure::from).and_then(|bytes| {
             let options = Options {
                 po_header: header,
+                breaks_as_tags,
                 marks: marks.clone(),
                 ..Options::default()
             };
@@ -470,16 +473,44 @@ fn fill(
     Ok(count)
 }
 
-fn pseudo(project: &mut Project, args: &mut Args) -> Done {
+/// Files with made-up translations. The project stays as it is.
+fn pseudo(project: &Project, path: &Path, args: &mut Args) -> Done {
     let languages = chosen(project, args)?;
+    let beside = path.parent().unwrap_or(Path::new("")).join("pseudo");
+    let out = args.value("out").map_or(beside, PathBuf::from);
+    let mut how = Pseudo {
+        accents: !args.flag("no-accents"),
+        brackets: !args.flag("no-brackets"),
+        ..Pseudo::default()
+    };
+    if let Some(longer) = args.value("longer") {
+        let Ok(longer) = longer.trim_end_matches('%').parse() else {
+            return fail("pseudo.longer", &[&longer]);
+        };
+        how.longer = longer;
+    }
     args.end()?;
     for document in documents(project, args)? {
-        for language in &languages {
-            let count = fill(project, &document, language, false)?;
-            say(&text(
-                "pseudo.done",
-                &[&format!("{} [{language}]", document.name), &count],
-            ));
+        // a table takes all languages at once
+        let together = languages.len() > 1 && project.holds_all(document.id)?;
+        let size = if together { languages.len() } else { 1 };
+        for set in languages.chunks(size) {
+            let (bytes, too_long) = project.pseudo(document.id, set, how)?;
+            let folder = match set {
+                [one] => out.join(one.code()),
+                _ => out.clone(),
+            };
+            std::fs::create_dir_all(&folder)?;
+            let file = folder.join(&document.name);
+            write(&file, &bytes)?;
+            say(&text("export.done", &[&file.display()]));
+            for l in too_long {
+                let source = line(&l.source);
+                say(&text(
+                    "pseudo.too_long",
+                    &[&l.number, &l.language, &l.length, &l.most, &source],
+                ));
+            }
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -504,6 +535,11 @@ fn export(project: &Project, path: &Path, args: &mut Args) -> Done {
     let out = args.value("out").map_or(beside, PathBuf::from);
     let replace = args.flag("replace");
     let together = args.flag("together");
+    let unconfirmed = if args.flag("only-confirmed") {
+        Unconfirmed::Source
+    } else {
+        Unconfirmed::Translation
+    };
     args.end()?;
     for document in documents(project, args)? {
         // one file with all languages, beside the project
@@ -519,7 +555,7 @@ fn export(project: &Project, path: &Path, args: &mut Args) -> Done {
             if file.exists() && !replace {
                 return fail("export.exists", &[&file.display()]);
             }
-            let bytes = project.export_together(document.id, &languages)?;
+            let bytes = project.export_together(document.id, &languages, unconfirmed)?;
             std::fs::create_dir_all(&out)?;
             write(&file, &bytes)?;
             say(&text("export.done", &[&file.display()]));
@@ -531,7 +567,7 @@ fn export(project: &Project, path: &Path, args: &mut Args) -> Done {
             if file.exists() && !replace {
                 return fail("export.exists", &[&file.display()]);
             }
-            let bytes = project.export(document.id, language)?;
+            let bytes = project.export(document.id, language, unconfirmed)?;
             std::fs::create_dir_all(&folder)?;
             write(&file, &bytes)?;
             say(&text("export.done", &[&file.display()]));
@@ -574,11 +610,12 @@ fn try_file(args: &mut Args) -> Done {
     let Some(document) = project.document(&name)? else {
         return fail("which.document", &[&name]);
     };
-    let same = project.export(document.id, &language)? == bytes;
+    let as_it_is = Unconfirmed::Translation;
+    let same = project.export(document.id, &language, as_it_is)? == bytes;
     say(&text(if same { "try.same" } else { "try.different" }, &[]));
 
     let count = fill(&mut project, &document, &language, true)?;
-    let copy = project.export(document.id, &language)?;
+    let copy = project.export(document.id, &language, as_it_is)?;
     let extension = path.extension().unwrap_or_default().to_string_lossy();
     let copy_name = format!("{} - {language} marked.{extension}", stem(&path));
     let folder = out.unwrap_or_else(|| path.with_file_name(""));

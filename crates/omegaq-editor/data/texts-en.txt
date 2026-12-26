@@ -36,6 +36,11 @@ command.pretranslate = Pre-translate
 command.analyse = Analysis
 command.mark_tags = Tags in the texts
 command.match_column = Match rate of each row
+command.bold = Bold
+command.italic = Italics
+command.underline = Underlined
+command.faces = Show bold and italics as they look, not as tags
+command.pseudo = Pseudo-translate
 
 # Shorter words for the ribbon, where the whole name is too long.
 ribbon.confirm = Confirm
@@ -66,6 +71,8 @@ ribbon.pretranslate = Pre-translate...
 ribbon.analyse = Analysis...
 ribbon.mark_tags = Tags in the texts...
 ribbon.match_column = Match rates
+ribbon.faces = Bold as it looks
+ribbon.pseudo = Pseudo-translate...
 
 edit.cut = Cut
 edit.copy = Copy
@@ -84,6 +91,7 @@ group.window = Window
 group.project = Project
 group.documents = Documents
 group.matches = TMs
+group.face = Formatting
 
 start.open = Open
 start.files.add = Add documents...
@@ -139,6 +147,13 @@ state.locked = locked
 tags.missing = Missing in the translation:
 tags.insert = Insert the missing tag {0}
 tags.none_missing = No tag is missing.
+face.b = Bold
+face.i = Italics
+face.u = Underlined
+face.s = Struck through
+face.not = {0} off
+face.none = The source has no more text that looks like this, and this file format cannot have it anywhere else.
+face.as_tags = Bold and italics are shown as tags now. View > "Bold as it looks" changes that.
 tags.not_in_source = {0} is not in the source.
 tags.too_many = {0} is there too often.
 tags.wrong_order = {0}: this pair ends before it starts.
@@ -172,7 +187,9 @@ go_to.wrong = Type a number from 1 to {0}.
 export.not_a_table = This document has no column for each language, so each language is a file of its own.
 export.done = Written: {0}
 export.empty = {0} segments have no translation.
-export.tags = {0} have wrong tags.
+export.tags = {0} have missing or wrong tags.
+export.unconfirmed = {0} translations that nobody has confirmed are in it.
+export.left_out = {0} translations that nobody has confirmed are not in it.
 export.show = Show in folder
 
 side.matches = Matches
@@ -271,6 +288,15 @@ read.no_source = Nothing here is text to translate yet. Say which column or fiel
 add.help = Look at how each document is read before it goes in.
 add.now = Add to the project
 
+cut.title = Segments
+cut.help = This cannot be changed once the documents are in the project.
+cut.segments = A segment is
+cut.sentences = A sentence
+cut.whole = A whole paragraph, entry or cell
+cut.breaks = A line break inside a text
+cut.breaks.text = Is a line break; a new segment may start after it
+cut.breaks.tags = Is a tag (\n); no new segment starts there
+
 marks.title = Tags in the texts
 marks.help = What these rules find stays as it is: it becomes a tag that must be in the translation too. The number says how often it is there.
 marks.own = A rule of your own, as a regular expression
@@ -302,6 +328,19 @@ tms.add = Add a TM or a TMX file...
 tms.add.help = A TMX file becomes a new TM beside the project.
 tms.imported = {0} entries imported, {1} left out (no text in one of the two languages).
 tms.exported = Written: {0}, {1} entries
+
+pseudo.help = Makes files with made-up translations, to see before anybody translates whether they are built well, whether they show accented letters, and where a longer text has no room. Tags, numbers, placeholders and addresses stay. Nothing in the project changes.
+pseudo.languages = Language
+pseudo.languages.all = All languages of the project
+pseudo.how = Made-up text
+pseudo.accents = Accented letters (tries the encoding and the fonts)
+pseudo.brackets = Brackets around each segment (shows text that was cut or joined)
+pseudo.longer = Longer by
+pseudo.less = Less
+pseudo.more = More
+pseudo.now = Make the files
+pseudo.done = {0} files written in {1}
+pseudo.too_long = Longer than their limit: {0}
 
 fill.help = Puts the best match in each segment. Locked and confirmed segments stay as they are.
 fill.where = Where
@@ -354,6 +393,13 @@ settings.to_unconfirmed.help = Otherwise it goes to the next segment, whatever i
 settings.tab = Tab
 settings.tab.side = Goes between source and translation
 settings.tab.segment = Goes to the next segment, with Shift to the previous one
+settings.faces.help = In Word, PowerPoint, Excel and HTML, and where a bilingual file says what a tag does.
+settings.export = Export
+settings.unconfirmed = Translations that nobody has confirmed
+settings.unconfirmed.help = Translations that came with the file and that nobody changed stay in it either way.
+settings.unconfirmed.translation = Go in the exported file
+settings.unconfirmed.source = Stay out: the exported file has the source there
+
 settings.rtl = Right-to-left languages
 settings.arrows = Left and Right arrows
 settings.arrows.help = It matters where Hebrew or Arabic has English words or numbers in it.

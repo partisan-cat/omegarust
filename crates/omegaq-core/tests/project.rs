@@ -11,7 +11,8 @@ use std::{
 use omegaq_core::{
     Language, Text,
     formats::{Mark, Options},
-    project::{Cutting, Origin, Overwrite, Project, Severity},
+    project::{Cutting, Origin, Overwrite, Project, Severity, Unconfirmed},
+    pseudo::Pseudo,
     tm::Fill,
     workflow::{Order, Role, Step},
 };
@@ -72,7 +73,12 @@ fn id(p: &Project, language: &str, source: &str) -> i64 {
 }
 
 fn exported(p: &Project, language: &str) -> String {
-    String::from_utf8(p.export(1, &lang(language)).unwrap()).unwrap()
+    exported_as(p, language, Unconfirmed::Translation)
+}
+
+fn exported_as(p: &Project, language: &str, unconfirmed: Unconfirmed) -> String {
+    let bytes = p.export(1, &lang(language), unconfirmed).unwrap();
+    String::from_utf8(bytes).unwrap()
 }
 
 fn add(p: &mut Project, name: &str, text: &str) {
@@ -143,13 +149,17 @@ fn a_changed_paragraph_is_written_whole() {
         );
     assert_eq!(exported(&p, "es-AR"), expected);
 
-    // a draft is not exported
+    // a draft goes out as it is seen, or not at all
     p.keep_draft(two, &es, T, &"Borrador".into()).unwrap();
     assert_eq!(
         p.segment(two, &es).unwrap().target().unwrap().chars(),
         "Borrador"
     );
-    assert_eq!(exported(&p, "es-AR"), expected);
+    assert_eq!(
+        exported(&p, "es-AR"),
+        expected.replace("Son dos.", "Borrador")
+    );
+    assert_eq!(exported_as(&p, "es-AR", Unconfirmed::Source), expected);
     // the same text again takes the draft away
     p.keep_draft(two, &es, T, &"Son dos.".into()).unwrap();
     assert_eq!(p.segment(two, &es).unwrap().draft, None);
@@ -587,7 +597,7 @@ fn tags_are_marked_in_a_document_that_is_there() {
     assert!(s[1].confirmed[0].is_some() && !p.can_undo());
     let wrong = Text::from_spelled("Hola", &s[1].source);
     assert_eq!(wrong.check_tags(&s[1].source).missing[0].code, "{name}");
-    assert_eq!(exported(&p, "es-AR"), po);
+    assert_eq!(exported_as(&p, "es-AR", Unconfirmed::Source), po);
     p.confirm(left, &es, T, Order::SameTime, None).unwrap();
     assert!(exported(&p, "es-AR").ends_with("msgstr \"Quedan {n}\"\n"));
     // as if the rules had been there from the beginning
@@ -688,8 +698,10 @@ fn a_project_and_its_tms() {
 
     // a project of version 1 had no TMs; it gets the place for them when it is opened
     let db = rusqlite::Connection::open(f.project()).unwrap();
-    db.execute_batch("DROP TABLE memories; PRAGMA user_version = 1;")
-        .unwrap();
+    db.execute_batch(
+        "DROP TABLE memories; ALTER TABLE units DROP COLUMN look; PRAGMA user_version = 1;",
+    )
+    .unwrap();
     drop(db);
     let mut p = Project::open(&f.project(), "Ana").unwrap();
     assert_eq!(list(&p, "es-AR"), before);
@@ -699,4 +711,76 @@ fn a_project_and_its_tms() {
     let p = Project::open(&f.project(), "Ana").unwrap();
     assert_eq!(p.memories(&es).unwrap().len(), 1);
     p.check().unwrap();
+}
+
+#[test]
+fn line_breaks_as_tags() {
+    let f = Folder::new("breaks");
+    let mut p = new(&f.project(), &["es"]);
+    let json = r#"{"a": "One.\nTwo {x\ny}.\n\n", "b": "C:\\new"}"#;
+    let mut count = |name: &str, options: &Options| {
+        let added = p.add_document(name, json.as_bytes(), options, &Cutting::Sentences);
+        added.unwrap().segments
+    };
+    assert_eq!(count("cut.json", &Options::default()), 3);
+    let tags = Options {
+        breaks_as_tags: true,
+        marks: vec![Mark::own(r"\{[^}]*\}").unwrap()],
+        ..Options::default()
+    };
+    assert_eq!(count("tags.json", &tags), 2);
+    let es = lang("es");
+    let s = &p.segments(2, &es).unwrap()[0];
+    assert_eq!(s.source.spelled(), "One.<n1/>Two {x\ny}.<n3/><n4/>");
+    assert_eq!(s.source.length(), 12);
+    let new = Text::from_spelled("Uno.<n1/>Dos {x\ny}.<n3/>", &s.source);
+    assert_eq!(new.check_tags(&s.source).missing.len(), 1);
+    p.confirm(s.id, &es, T, Order::SameTime, Some(&new))
+        .unwrap();
+    let out = p.export(2, &es, Unconfirmed::Source).unwrap();
+    let expected = json
+        .replace("One.\\nTwo", "Uno.\\nDos")
+        .replace(".\\n\\n", ".\\n");
+    assert_eq!(String::from_utf8(out).unwrap(), expected);
+    // other rules later keep them
+    p.set_marks(2, &[]).unwrap();
+    let s = &p.segments(2, &es).unwrap()[0];
+    assert_eq!(s.source.spelled(), "One.<n1/>Two {x<n2/>y}.<n3/><n4/>");
+    assert_eq!(
+        s.target().unwrap().spelled(),
+        "Uno.<n1/>Dos {x<n2/>y}.<n3/>"
+    );
+}
+
+#[test]
+fn made_up_translations() {
+    let f = Folder::new("pseudo");
+    let mut p = new(&f.project(), &["es", "fr"]);
+    let csv = "id,en,es,fr,maxlength\n1,Save,,,5\n2,Go {0},,,\n";
+    p.add_document(
+        "a.csv",
+        csv.as_bytes(),
+        &Options::default(),
+        &Cutting::Sentences,
+    )
+    .unwrap();
+    let before = list(&p, "es");
+    let both = [lang("es"), lang("fr")];
+    let (out, long) = p.pseudo(1, &both, Pseudo::default()).unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "id,en,es,fr,maxlength\n1,Save,[Šåṽé~~],[Šåṽé~~],5\n2,Go {0},[Ĝö {0}~],[Ĝö {0}~],\n"
+    );
+    assert_eq!(long.len(), 2);
+    assert_eq!((long[0].number, long[0].length, long[0].most), (1, 8, 5));
+    assert_eq!(list(&p, "es"), before);
+    // the header of a PO file says how many plural forms there are
+    add(&mut p, "a.po", PO);
+    let (out, _) = p.pseudo(2, &both[..1], Pseudo::default()).unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.starts_with("msgid \"\"\nmsgstr \"") && out.contains("Language: es\\n"));
+    assert!(
+        out.contains("msgstr \"[Öñé.~~] [Ţŵö.~~] [Ţĥŕéé.~~]\""),
+        "{out}"
+    );
 }

@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeSet, HashMap},
+    ops::Range,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -13,7 +14,7 @@ use gpui_kit::{
     *,
 };
 use omegaq_core::{
-    Error, Language, Text,
+    Error, Face, Language, Text,
     project::{Comment, Event as Past, SegmentId},
     tm::analysis::Bands,
     workflow::{Role, Step},
@@ -22,11 +23,12 @@ use omegaq_core::{
 use crate::{
     commands::{self, Command, Do, InsertMatch},
     concordance::Finder,
+    faces::{Show, Typing, View, text_of, view},
     heights::{Heights, Key},
     look::Look,
     matches::Matches,
     pace::Pace,
-    pages::{Busy, Coming, Filler, Marking},
+    pages::{Busy, Coming, Filler, Making, Marking},
     settings::{Arrows, Settings, TabKey},
     start::NewProject,
     tags,
@@ -59,6 +61,7 @@ pub enum Page {
     Memories,
     /// Pre-translation.
     Fill,
+    Pseudo,
     Analysis,
 }
 
@@ -126,6 +129,10 @@ pub struct Editor {
     pub name_box: Entity<InputState>,
     pub sample: Entity<TextareaState>,
     pub picture: u64,
+    /// What is typed in the translation's box, with its bold and italics.
+    typing: Typing,
+    /// How pseudo-translations are made.
+    pub making: Making,
     pub pace: Pace,
     pub focus: FocusHandle,
     subscriptions: Vec<Subscription>,
@@ -133,7 +140,8 @@ pub struct Editor {
 
 impl Open {
     /// What the heights of the rows depend on.
-    fn measure(&self, short: bool) {
+    fn measure(&self, show: Show) {
+        let faces = self.work.has_faces();
         let size = |t: &Text| (t.chars().len(), t.tags().len());
         self.heights.set(self.work.segments().iter().map(|s| {
             let target = s.target();
@@ -141,13 +149,13 @@ impl Open {
                 id: s.id,
                 source: size(&s.source),
                 target: target.map(size).unwrap_or_default(),
-                short,
+                show,
             };
             // the length, and tags that are missing or wrong, stand under the translation
             let foot = s.max_length.is_some()
                 || target.is_some_and(|t| {
                     let none = t.is_empty() || (t.tags().is_empty() && s.source.tags().is_empty());
-                    !none && !t.check_tags(&s.source).is_fine()
+                    !none && !t.check_tags_in(&s.source, faces).is_fine()
                 });
             (key, &s.source, target, foot)
         }));
@@ -258,6 +266,8 @@ impl Editor {
             name_box,
             sample,
             picture: 0,
+            typing: Typing::default(),
+            making: Making::default(),
             pace: Pace::default(),
             focus: cx.focus_handle(),
             subscriptions,
@@ -377,7 +387,7 @@ impl Editor {
             closed: HashMap::new(),
         });
         if let Some(o) = &self.open {
-            o.measure(self.settings.short_tags);
+            o.measure(self.settings.show());
         }
         self.new_project = None;
         self.coming = None;
@@ -482,11 +492,13 @@ impl Editor {
         let Some(o) = &self.open else {
             return;
         };
-        let empty = o.progress.segments - o.progress.translated;
+        let empty = o.work.empty();
         let wrong = (0..o.work.segments().len())
             .filter(|&r| !o.work.tags(r).is_fine())
             .count();
-        let done = o.work.export(to);
+        let unconfirmed = self.settings.unconfirmed();
+        let not = o.work.not_confirmed();
+        let done = o.work.export(to, unconfirmed);
         if self.tell(done, cx).is_none() {
             return;
         }
@@ -494,6 +506,15 @@ impl Editor {
         if empty > 0 {
             text.push('\n');
             text.push_str(&tw("export.empty", &[&empty]));
+        }
+        if not > 0 {
+            text.push('\n');
+            let key = if self.settings.only_confirmed {
+                "export.left_out"
+            } else {
+                "export.unconfirmed"
+            };
+            text.push_str(&tw(key, &[&not]));
         }
         if wrong > 0 {
             text.push(' ');
@@ -528,7 +549,7 @@ impl Editor {
         }
         o.closed.clear();
         o.chosen.clear();
-        o.measure(self.settings.short_tags);
+        o.measure(self.settings.show());
         o.progress = o.work.progress();
         o.last_step = o.work.last_step();
         let row = row.unwrap_or(o.active);
@@ -586,15 +607,16 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.save_typed(cx);
-        let short = self.settings.short_tags;
+        let show = self.settings.show();
         let Some(o) = &mut self.open else {
             return;
         };
         let Some(s) = o.work.get(row) else {
             return;
         };
-        let (id, source, target) = (
+        let (id, face, source, target) = (
             s.id,
+            s.face,
             s.source.clone(),
             s.target().cloned().unwrap_or_default(),
         );
@@ -611,17 +633,21 @@ impl Editor {
             .retain(|(seg, _), _| *seg != id && Some(*seg) != old);
         o.list.remeasure_items(before..before + 1);
         o.list.remeasure_items(row..row + 1);
-        for (state, text) in [(&self.source, &source), (&self.target, &target)] {
-            let content = tags::content(text, short);
-            state.update(cx, |s, cx| s.set_value(content, window, cx));
+        let views = [view(&source, &source, show), view(&target, &source, show)];
+        for (state, view) in [&self.source, &self.target].into_iter().zip(&views) {
+            state.update(cx, |s, cx| {
+                s.set_value(view.content.clone(), window, cx);
+                s.set_decorations(view.decorations(face), cx);
+            });
         }
+        self.typing = Typing::begin(&views[1]);
         // setting a text says that it changed
         if let Some(o) = &mut self.open {
             o.typed = None;
         }
         let (focused, len) = match side {
-            Side::Source => (&self.source, source.spelled().len()),
-            Side::Target => (&self.target, target.spelled().len()),
+            Side::Source => (&self.source, views[0].value.len()),
+            Side::Target => (&self.target, views[1].value.len()),
         };
         let (at, after) = at.unwrap_or((len, true));
         focused.update(cx, |s, cx| {
@@ -655,6 +681,160 @@ impl Editor {
         self.open_row(row, Side::Target, None, window, cx);
     }
 
+    /// The box of the translation has another text than before.
+    fn typed(
+        &mut self,
+        target: &Entity<TextareaState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let show = self.settings.show();
+        let (value, caret, composing) = {
+            let s = target.read(cx);
+            (s.value().to_string(), s.cursor(), s.is_composing())
+        };
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        let free = o.work.has_faces();
+        let Some(s) = o.work.get(o.active) else {
+            return;
+        };
+        let known: Vec<&Text> = [&s.source].into_iter().chain(s.target()).collect();
+        let (spans, new) = self.typing.follow(&value, caret);
+        let mut text = text_of(&value, &spans, &known);
+        if composing {
+            // not finished: only the places are kept
+            (self.typing.value, self.typing.spans) = (value, spans);
+        } else {
+            let mut seen = view(&text, &s.source, show);
+            if let Some((at, look)) = self.typing.next.take()
+                && !new.is_empty()
+                && at == new.start
+                && seen.value == value
+                && let Some(spans) = seen.with_look(&new, &s.source, s.face, free, |_| look)
+            {
+                text = text_of(&value, &spans, &known);
+                seen = view(&text, &s.source, show);
+            }
+            let same = seen.value == value;
+            let decorations = seen.decorations(s.face);
+            target.update(cx, |s, cx| {
+                // a tag typed or pasted as text becomes a block
+                if same {
+                    s.set_tokens(seen.content.clone(), cx).ok();
+                } else {
+                    s.set_value(seen.content.clone(), window, cx);
+                    s.place_caret(seen.value.len(), true, cx);
+                }
+                s.set_decorations(decorations, cx);
+            });
+            self.typing.now(seen.value, seen.spans);
+        }
+        self.pace.typed();
+        o.typed = Some(text);
+        o.typed_at = Instant::now();
+        o.list.remeasure_items(o.active..o.active + 1);
+        cx.notify();
+    }
+
+    /// The translation as the box shows it, what is chosen in it, and the source.
+    fn in_box(&self, cx: &App) -> Option<(View, Range<usize>, Text, Face)> {
+        let o = self.open.as_ref()?;
+        let s = o.work.get(o.active)?;
+        let known: Vec<&Text> = [&s.source].into_iter().chain(s.target()).collect();
+        let text = text_of(&self.typing.value, &self.typing.spans, &known);
+        let seen = view(&text, &s.source, self.settings.show());
+        let chosen = self.target.read(cx).selected_range();
+        Some((seen, chosen, s.source.clone(), s.face))
+    }
+
+    /// Gives what is chosen in the translation another look, or what is typed next when nothing is.
+    fn change_look(
+        &mut self,
+        look: impl Fn(Face) -> Face,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((seen, chosen, source, base)) = self.in_box(cx) else {
+            return;
+        };
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        if let Some(why) = o.work.why_not(o.active) {
+            return self.say_bad(why.to_string(), cx);
+        }
+        if !self.settings.faces {
+            return self.say(t("face.as_tags"), cx);
+        }
+        o.side = Side::Target;
+        self.target.update(cx, |s, cx| s.focus(window, cx));
+        if chosen.is_empty() {
+            let now = match self.typing.next {
+                Some((at, face)) if at == chosen.start => face,
+                _ => seen.face_of(&chosen, base),
+            };
+            self.typing.next = Some((chosen.start, look(now)));
+            return cx.notify();
+        }
+        let free = o.work.has_faces();
+        let Some(spans) = seen.with_look(&chosen, &source, base, free, look) else {
+            return self.say_bad(t("face.none"), cx);
+        };
+        let known = o.work.get(o.active).and_then(|s| s.target());
+        let known: Vec<&Text> = [&source].into_iter().chain(known).collect();
+        let text = text_of(&seen.value, &spans, &known);
+        let seen = view(&text, &source, self.settings.show());
+        self.target
+            .update(cx, |s, cx| s.set_decorations(seen.decorations(base), cx));
+        self.typing.now(seen.value, seen.spans);
+        o.typed = Some(text);
+        o.typed_at = Instant::now();
+        o.list.remeasure_items(o.active..o.active + 1);
+        cx.notify();
+    }
+
+    /// Bold or not, italics or not...
+    fn toggle_face(&mut self, face: Face, window: &mut Window, cx: &mut Context<Self>) {
+        let on = self.face_now(cx).has(face);
+        let look = move |f: Face| if on { f.without(face) } else { f.and(face) };
+        self.change_look(look, window, cx);
+    }
+
+    /// The look of what is chosen in the translation, or of what is typed next.
+    pub fn face_now(&self, cx: &App) -> Face {
+        let Some((seen, chosen, _, base)) = self.in_box(cx) else {
+            return Face::PLAIN;
+        };
+        match self.typing.next {
+            Some((at, face)) if chosen.is_empty() && at == chosen.start => face,
+            _ => seen.face_of(&chosen, base),
+        }
+    }
+
+    /// Another text in the open segment's box; the box can take it back.
+    pub fn set_translation(&mut self, text: &Text, window: &mut Window, cx: &mut Context<Self>) {
+        let show = self.settings.show();
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        o.side = Side::Target;
+        let Some(s) = o.work.get(o.active) else {
+            return;
+        };
+        let new = view(text, &s.source, show);
+        // the box says that it changed, and then its bold and italics are known
+        let now = (self.typing.value.clone(), self.typing.spans.clone());
+        self.typing.now(new.value.clone(), new.spans);
+        (self.typing.value, self.typing.spans) = now;
+        self.target.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.select_all(window, cx);
+            s.replace(new.value, window, cx);
+        });
+    }
+
     fn on_target(
         &mut self,
         target: &Entity<TextareaState>,
@@ -663,28 +843,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         match e {
-            InputEvent::Change => {
-                let value = target.read(cx).value().to_string();
-                let Some(o) = &mut self.open else {
-                    return;
-                };
-                let Some(s) = o.work.get(o.active) else {
-                    return;
-                };
-                let text = tags::read(&value, &s.source, s.target());
-                // a tag typed or pasted as text becomes a block; not while an input method is composing
-                if !target.read(cx).is_composing() {
-                    let content = tags::content(&text, self.settings.short_tags);
-                    target.update(cx, |s, cx| {
-                        s.set_tokens(content, cx).ok();
-                    });
-                }
-                self.pace.typed();
-                o.typed = Some(text);
-                o.typed_at = Instant::now();
-                o.list.remeasure_items(o.active..o.active + 1);
-                cx.notify();
-            }
+            InputEvent::Change => self.typed(target, window, cx),
             InputEvent::PressEnter { secondary, shift } => {
                 if !*secondary && !*shift {
                     self.run(Command::Next, window, cx);
@@ -706,8 +865,13 @@ impl Editor {
             InputEvent::Change => {
                 let value = source.read(cx).value().to_string();
                 if let Some(s) = self.open.as_ref().and_then(|o| o.work.get(o.active)) {
-                    let text = tags::read(&value, &s.source, None);
-                    let content = tags::content(&text, self.settings.short_tags);
+                    // it is never saved: its bold and italics go where the box takes them
+                    let show = Show {
+                        faces: false,
+                        ..self.settings.show()
+                    };
+                    let content =
+                        view(&text_of(&value, &[], &[&s.source]), &s.source, show).content;
                     source.update(cx, |s, cx| {
                         s.set_tokens(content, cx).ok();
                     });
@@ -759,6 +923,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(turn) = tag.turn().filter(|t| t.whole && self.settings.faces) {
+            return self.change_look(move |f| turn.turned(f), window, cx);
+        }
         let token = tags::token(tag, self.settings.short_tags);
         self.target.update(cx, |s, cx| {
             s.focus(window, cx);
@@ -770,11 +937,7 @@ impl Editor {
         let Some(text) = self.open.as_ref().and_then(|o| o.from_file.clone()) else {
             return;
         };
-        self.target.update(cx, |s, cx| {
-            s.focus(window, cx);
-            s.select_all(window, cx);
-            s.replace(text.spelled(), window, cx);
-        });
+        self.set_translation(&text, window, cx);
     }
 
     fn add_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -949,7 +1112,8 @@ impl Editor {
                 let typed = self.now_typed();
                 let missing = self.open.as_ref().and_then(|o| {
                     let s = o.work.get(o.active)?;
-                    typed.check_tags(&s.source).missing.into_iter().next()
+                    let check = typed.check_tags_in(&s.source, o.work.has_faces());
+                    check.missing.into_iter().next()
                 });
                 match missing {
                     Some(tag) => self.insert_tag(&tag, window, cx),
@@ -988,6 +1152,15 @@ impl Editor {
                         cx,
                     );
                 }
+            }
+            Command::Bold => self.toggle_face(Face::BOLD, window, cx),
+            Command::Italic => self.toggle_face(Face::ITALIC, window, cx),
+            Command::Underline => self.toggle_face(Face::UNDERLINED, window, cx),
+            Command::Faces => {
+                self.save_typed(cx);
+                self.settings.faces = !self.settings.faces;
+                self.save_settings(cx);
+                self.rows_changed(None, window, cx);
             }
             Command::ShortTags => {
                 self.settings.short_tags = !self.settings.short_tags;
@@ -1035,6 +1208,7 @@ impl Editor {
             Command::Pretranslate => self.enter_page(Page::Fill, window, cx),
             Command::Analyse => self.enter_page(Page::Analysis, window, cx),
             Command::MarkTags => self.enter_page(Page::Marks, window, cx),
+            Command::Pseudo => self.enter_page(Page::Pseudo, window, cx),
             Command::MatchColumn => {
                 self.settings.match_column = !self.settings.match_column;
                 self.save_settings(cx);
@@ -1075,7 +1249,7 @@ impl Editor {
                 let Some(to) = o.work.export_all_path() else {
                     return self.say_bad(t("export.not_a_table"), cx);
                 };
-                let done = o.work.export_all(&to);
+                let done = o.work.export_all(&to, self.settings.unconfirmed());
                 if self.tell(done, cx).is_some() {
                     self.say_with_file(tw("export.done", &[&to.display()]), &to, cx);
                 }
@@ -1117,8 +1291,8 @@ impl Editor {
         let Some(s) = o.work.get(o.active) else {
             return;
         };
-        // the box has the tags spelled out
-        let at = s.source.spelled_with_places().1.get(caret).copied();
+        let seen = view(&s.source, &s.source, self.settings.show());
+        let at = seen.place_in(&s.source, caret);
         let row = o.active;
         let done = o.work.split(row, at.unwrap_or_default());
         if self.tell(done, cx).is_some() {
@@ -1373,6 +1547,7 @@ impl Render for Editor {
             Page::Settings => self.settings_page(cx).into_any_element(),
             Page::Add => self.add_page(cx),
             Page::Marks => self.marks_page(cx),
+            Page::Pseudo => self.pseudo_page(cx),
             Page::Memories => self.memories_page(cx),
             Page::Fill => self.fill_page(cx),
             Page::Analysis => self.analysis_page(cx),

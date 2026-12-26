@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 use omegaq_core::{Text, project::SegmentId, text::Piece};
 
-use crate::tags;
+use crate::{faces::Show, tags};
 
 /// Below this a row is never.
 const LEAST: f32 = 30.;
@@ -32,7 +32,7 @@ pub struct Key {
     pub id: SegmentId,
     pub source: (usize, usize),
     pub target: (usize, usize),
-    pub short: bool,
+    pub show: Show,
 }
 
 /// How wide a text can be at most and how wide it is likely to be, in letter heights.
@@ -45,7 +45,7 @@ struct Extent {
 }
 
 impl Extent {
-    fn of(text: &Text, short: bool) -> Self {
+    fn of(text: &Text, show: Show) -> Self {
         let mut out = Self::default();
         let mut add = |s: &str| {
             for c in s.chars() {
@@ -61,8 +61,10 @@ impl Extent {
         for piece in text.pieces() {
             match piece {
                 Piece::Chars(s) => add(s),
+                // it is seen, but takes no place
+                Piece::Tag(tag) if show.faces && tag.turn().is_some_and(|t| t.whole) => {}
                 Piece::Tag(tag) => {
-                    add(&tags::label(tag, short));
+                    add(&tags::label(tag, show.short));
                     tags += 1.;
                 }
             }
@@ -180,8 +182,8 @@ impl Heights {
                 }
                 Row {
                     key,
-                    source: Extent::of(source, key.short),
-                    target: target.map(|t| Extent::of(t, key.short)).unwrap_or_default(),
+                    source: Extent::of(source, key.show),
+                    target: target.map(|t| Extent::of(t, key.show)).unwrap_or_default(),
                     foot,
                     height: 0.,
                     known: false,
@@ -351,12 +353,17 @@ mod tests {
 
     use super::*;
 
+    const SHOW: Show = Show {
+        short: true,
+        faces: true,
+    };
+
     fn key(id: SegmentId, text: &Text) -> Key {
         Key {
             id,
             source: (text.chars().len(), text.tags().len()),
             target: (0, 0),
-            short: true,
+            show: SHOW,
         }
     }
 
@@ -415,10 +422,10 @@ mod tests {
     fn a_line_that_may_be_too_long_is_not_taken_for_one() {
         for text in ["WWWWWWWWWW", "年年年年年年年年年年", "@@@@@@@@@@", "a\nb"] {
             assert!(
-                !Extent::of(&Text::from(text), true).is_one(99., 10.),
+                !Extent::of(&Text::from(text), SHOW).is_one(99., 10.),
                 "{text}"
             );
         }
-        assert!(Extent::of(&Text::from("Tornado"), true).is_one(99., 10.));
+        assert!(Extent::of(&Text::from("Tornado"), SHOW).is_one(99., 10.));
     }
 }

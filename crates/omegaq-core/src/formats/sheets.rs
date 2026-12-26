@@ -15,12 +15,13 @@ use super::{
     normal,
     office::{main_part, related},
     package::{self, Package},
-    runs::{Dialect, Paragraph},
+    runs::{Around, Dialect, Paragraph},
+    styles,
     table::{Cell, Grid, Row, Sheet, Write, letters},
     tree::Tree,
     xml::{self, attribute_place, escape, escape_attribute, unescaped},
 };
-use crate::{Error, Language, Result};
+use crate::{Error, Face, Language, Result};
 
 /// Excel has no more rows and columns than these.
 const ROWS: u32 = 1 << 20;
@@ -37,6 +38,19 @@ struct Book {
     workbook: String,
     sheets: Vec<Place>,
     strings: Option<String>,
+    /// The looks of the cells.
+    looks: Vec<Face>,
+}
+
+impl Book {
+    fn look(&self, tree: &Tree<'_>, cell: usize) -> Around<'static> {
+        let style = tree.attribute(cell, "s").and_then(|s| s.parse().ok());
+        let look = style.and_then(|s: usize| self.looks.get(s));
+        Around {
+            cell: look.copied().unwrap_or_default(),
+            ..Around::default()
+        }
+    }
 }
 
 fn book(package: &mut Package<'_>) -> Result<Book> {
@@ -71,7 +85,15 @@ fn book(package: &mut Package<'_>) -> Result<Book> {
             hidden: state == "hidden" || state == "veryHidden",
         });
     }
+    // without them the texts are the same, but no cell looks bold
+    let styles = of.iter().find(|r| r.kind == "styles");
+    let looks = |package: &mut Package<'_>| {
+        let bytes = package.part(&styles?.name).ok()??;
+        let file = xml::decode(&bytes).ok()?;
+        Some(styles::of_cells(&Tree::new(&file.text).ok()?))
+    };
     Ok(Book {
+        looks: looks(package).unwrap_or_default(),
         workbook,
         sheets,
         strings: of
@@ -370,7 +392,8 @@ fn recalculated(
 
 /// A text of a cell: one of the strings that the sheets share, or its own.
 enum Used {
-    Shared(usize),
+    /// With the look of its first cell.
+    Shared(usize, Around<'static>),
     /// Its sheet's part and its address.
     Own(String, String, Paragraph),
 }
@@ -388,7 +411,7 @@ fn used(package: &mut Package<'_>, book: &Book) -> Result<Vec<(Used, String)>> {
         for (at, id) in text_cells(&tree) {
             let whole = format!("{}!{at}", place.name);
             if let Some(is) = child(&tree, id, "is") {
-                if let Some(p) = Paragraph::read(&tree, is, Dialect::Sheet) {
+                if let Some(p) = Paragraph::read(&tree, is, Dialect::Sheet, book.look(&tree, id)) {
                     out.push((Used::Own(place.part.clone(), at, p), whole));
                 }
                 continue;
@@ -396,7 +419,7 @@ fn used(package: &mut Package<'_>, book: &Book) -> Result<Vec<(Used, String)>> {
             let string = child(&tree, id, "v").map(|v| tree.characters(v));
             let string = string.and_then(|s| s.trim().parse::<usize>().ok());
             if let Some(s) = string.filter(|s| seen.insert(*s)) {
-                out.push((Used::Shared(s), whole));
+                out.push((Used::Shared(s, book.look(&tree, id)), whole));
             }
         }
     }
@@ -434,6 +457,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Vec<Unit>> {
         if is_text(&p) {
             out.push(Unit {
                 key,
+                face: p.face(),
                 source: p.source,
                 notes: vec![Note {
                     kind: NoteKind::Reference,
@@ -453,10 +477,10 @@ pub(super) fn read(bytes: &[u8]) -> Result<Vec<Unit>> {
     for (used, place) in used(&mut package, &book)? {
         match used {
             Used::Own(part, at, p) => text(own_key(&part, &at), p, place),
-            Used::Shared(index) => {
+            Used::Shared(index, around) => {
                 let p = items
                     .get(index)
-                    .and_then(|&id| Paragraph::read(&tree, id, Dialect::Sheet));
+                    .and_then(|&id| Paragraph::read(&tree, id, Dialect::Sheet, around));
                 if let Some(p) = p {
                     text(format!("s{index}"), p, place);
                 }
@@ -481,7 +505,12 @@ fn paragraphs(tree: &Tree<'_>) -> Vec<(usize, Paragraph)> {
         .into_iter()
         .enumerate()
         .filter(|(_, id)| !tree.is_inside(*id, "mc:Fallback"))
-        .filter_map(|(i, id)| Some((i, Paragraph::read(tree, id, Dialect::Drawing)?)))
+        .filter_map(|(i, id)| {
+            Some((
+                i,
+                Paragraph::read(tree, id, Dialect::Drawing, Around::default())?,
+            ))
+        })
         .filter(|(_, p)| is_text(p))
         .collect()
 }
@@ -509,6 +538,14 @@ pub(super) fn write(bytes: &[u8], target: &Language, changes: &Changes) -> Resul
     let mut package = Package::open(bytes)?;
     let book = book(&mut package)?;
     let mut parts: HashMap<String, Vec<u8>> = HashMap::new();
+    // the same looks as when they were read, or their tags would have other names
+    let looks: HashMap<usize, Around<'_>> = used(&mut package, &book)?
+        .into_iter()
+        .filter_map(|(u, _)| match u {
+            Used::Shared(i, around) => Some((i, around)),
+            Used::Own(..) => None,
+        })
+        .collect();
     // what the strings were and are, for the names of the columns of tables
     let mut names: HashMap<String, String> = HashMap::new();
     let mut texts: Vec<(String, bool)> = book.strings.iter().map(|n| (n.clone(), true)).collect();
@@ -524,20 +561,26 @@ pub(super) fn write(bytes: &[u8], target: &Language, changes: &Changes) -> Resul
         };
         let file = xml::decode(&bytes)?;
         let tree = Tree::new(&file.text)?;
-        let items: Vec<(String, usize)> = if shared {
+        let items: Vec<(String, usize, Around<'_>)> = if shared {
             let items = tree.all("si").into_iter().enumerate();
-            items.map(|(i, id)| (format!("s{i}"), id)).collect()
+            let look = |i| looks.get(&i).copied().unwrap_or_default();
+            items
+                .map(|(i, id)| (format!("s{i}"), id, look(i)))
+                .collect()
         } else {
             let own = text_cells(&tree).into_iter();
-            own.filter_map(|(at, id)| Some((own_key(&part, &at), child(&tree, id, "is")?)))
-                .collect()
+            own.filter_map(|(at, id)| {
+                let is = child(&tree, id, "is")?;
+                Some((own_key(&part, &at), is, book.look(&tree, id)))
+            })
+            .collect()
         };
         let mut edits = Vec::new();
-        for (key, id) in items {
+        for (key, id, around) in items {
             if !changes.contains_key(&key) {
                 continue;
             }
-            let Some(p) = Paragraph::read(&tree, id, Dialect::Sheet) else {
+            let Some(p) = Paragraph::read(&tree, id, Dialect::Sheet, around) else {
                 continue;
             };
             let unit = Unit {

@@ -26,7 +26,8 @@ use gpui_kit::{
 use omegaq_core::{
     Error, Language,
     formats::{Mark, Options, marks::READY},
-    project::{Document, Overwrite},
+    project::{Cutting, Document, Overwrite, TooLong},
+    pseudo::{LONGEST, Pseudo},
     tm::{
         Fill, Filling, Memory, Wanted,
         analysis::{Analysis, Band, Bands, csv},
@@ -88,6 +89,9 @@ pub struct Coming {
     pub marking: Marking,
     /// The file whose settings are shown.
     pub reading: Option<Reading>,
+    /// A segment for each paragraph, entry or cell, and not for each sentence.
+    uncut: bool,
+    breaks_as_tags: bool,
 }
 
 impl Coming {
@@ -96,6 +100,8 @@ impl Coming {
             files: Vec::new(),
             marking: Marking::new(window, cx),
             reading: None,
+            uncut: false,
+            breaks_as_tags: false,
         }
     }
 
@@ -145,13 +151,30 @@ impl Coming {
                 .map(|f| f.options.clone())
                 .unwrap_or_default();
             options.marks.clone_from(&marks);
+            options.breaks_as_tags = self.breaks_as_tags;
             Incoming {
                 path: path.clone(),
+                cutting: if self.uncut {
+                    Cutting::Paragraphs
+                } else {
+                    Cutting::Sentences
+                },
                 options,
             }
         });
         Ok(files.collect())
     }
+}
+
+/// How pseudo-translations are to be made, and what the last ones showed.
+#[derive(Default)]
+pub struct Making {
+    how: Pseudo,
+    /// All documents, and not only the one in sight.
+    all: bool,
+    /// All languages.
+    languages: bool,
+    too_long: Vec<TooLong>,
 }
 
 /// How pre-translation is to be done.
@@ -442,6 +465,7 @@ impl Editor {
                 .into_any_element(),
         );
         if !coming.files.is_empty() {
+            out.extend(self.cutting_form(coming, cx));
             out.push(
                 div()
                     .pt_3()
@@ -453,6 +477,61 @@ impl Editor {
             out.extend(self.marking_form(&coming.marking, cx));
         }
         out
+    }
+
+    /// How the texts are cut into segments.
+    fn cutting_form(&self, coming: &Coming, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let this = cx.entity().downgrade();
+        let choice = |id: &'static str, labels: [&str; 2], on: bool, set: fn(&mut Coming, bool)| {
+            let this = this.clone();
+            let radios = labels.into_iter().enumerate();
+            RadioGroup::vertical(id)
+                .children(radios.map(|(i, l)| Radio::new((id, i)).label(t(l))))
+                .selected_index(Some(usize::from(on)))
+                .on_change(move |i, _, cx| {
+                    let on = *i == 1;
+                    this.update(cx, |this, cx| {
+                        if let Some(coming) = &mut this.coming {
+                            set(coming, on);
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                })
+        };
+        let part = |name: &str, choice: RadioGroup| {
+            div()
+                .flex_1()
+                .child(div().pb_1().child(t(name)))
+                .child(choice)
+        };
+        let segments = choice(
+            "cut",
+            ["cut.sentences", "cut.whole"],
+            coming.uncut,
+            |c, on| c.uncut = on,
+        );
+        let breaks = choice(
+            "breaks",
+            ["cut.breaks.text", "cut.breaks.tags"],
+            coming.breaks_as_tags,
+            |c, on| c.breaks_as_tags = on,
+        );
+        vec![
+            div()
+                .pt_3()
+                .text_color(self.look.text2)
+                .child(t("cut.title"))
+                .child(self.hint(t("cut.help")))
+                .into_any_element(),
+            div()
+                .pt_1()
+                .flex()
+                .gap_4()
+                .child(part("cut.segments", segments))
+                .child(part("cut.breaks", breaks))
+                .into_any_element(),
+        ]
     }
 
     /// The rules to choose from.
@@ -568,6 +647,157 @@ impl Editor {
             self.load_matches(cx);
             self.say(t("done.marked"), cx);
         }
+    }
+
+    // ------------------------------------------------------------------ pseudo-translation
+
+    pub fn pseudo_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
+        let making = &self.making;
+        let choice =
+            |id: &'static str, labels: Vec<String>, on: bool, set: fn(&mut Making, bool)| {
+                let this = this.clone();
+                let radios = labels.into_iter().enumerate();
+                let radios = RadioGroup::vertical(id)
+                    .children(radios.map(|(i, l)| Radio::new((id, i)).label(l)))
+                    .selected_index(Some(usize::from(on)))
+                    .on_change(move |i, _, cx| {
+                        let on = *i == 1;
+                        this.update(cx, |this, cx| {
+                            set(&mut this.making, on);
+                            cx.notify();
+                        })
+                        .ok();
+                    });
+                radios.into_any_element()
+            };
+        let check = |id: &'static str, on: bool, set: fn(&mut Making, bool)| {
+            let this = this.clone();
+            Checkbox::new(id)
+                .label(t(&format!("pseudo.{id}")))
+                .checked(on)
+                .on_change(move |on, _, cx| {
+                    let on = *on;
+                    this.update(cx, |this, cx| {
+                        set(&mut this.making, on);
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .into_any_element()
+        };
+        let step = |id: &'static str, label: &'static str, by: i32| {
+            Button::new(id)
+                .small()
+                .label(label)
+                .accessibility_label(t(&format!("pseudo.{id}")))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let longer = &mut this.making.how.longer;
+                    *longer = longer.saturating_add_signed(by).min(LONGEST);
+                    cx.notify();
+                }))
+        };
+        let language = self
+            .open
+            .as_ref()
+            .map(|o| language(o.work.language().code()));
+        let mut parts = vec![
+            self.heading(t("fill.where")).into_any_element(),
+            choice(
+                "pseudo-where",
+                vec![t("fill.where.document"), t("fill.where.all")],
+                making.all,
+                |m, on| m.all = on,
+            ),
+            self.heading(t("pseudo.languages")).into_any_element(),
+            choice(
+                "pseudo-languages",
+                vec![language.unwrap_or_default(), t("pseudo.languages.all")],
+                making.languages,
+                |m, on| m.languages = on,
+            ),
+            self.heading(t("pseudo.how")).into_any_element(),
+            check("accents", making.how.accents, |m, on| m.how.accents = on),
+            check("brackets", making.how.brackets, |m, on| {
+                m.how.brackets = on;
+            }),
+            div()
+                .pt_1()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(t("pseudo.longer"))
+                .child(step("less", "−", -10))
+                .child(format!("{}%", making.how.longer))
+                .child(step("more", "+", 10))
+                .into_any_element(),
+            div()
+                .pt_4()
+                .flex()
+                .child(
+                    Button::new("pseudo-now")
+                        .primary()
+                        .label(t("pseudo.now"))
+                        .on_click(cx.listener(|this, _, _, cx| this.make_pseudo(cx))),
+                )
+                .into_any_element(),
+        ];
+        if !making.too_long.is_empty() {
+            let title = tw("pseudo.too_long", &[&making.too_long.len()]);
+            parts.push(self.heading(title).into_any_element());
+            let several = making.languages;
+            for l in making.too_long.iter().take(200) {
+                let mut place = format!("{} {}", l.document, l.number);
+                if several {
+                    place = format!("{place}, {}", l.language);
+                }
+                let length = format!("{}/{}", l.length, l.most);
+                let source = l.source.written().replace('\n', " ");
+                parts.push(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .py(px(3.))
+                        .border_b_1()
+                        .border_color(self.look.border)
+                        .child(div().w(px(250.)).flex_none().child(place))
+                        .child(
+                            div()
+                                .w(px(70.))
+                                .flex_none()
+                                .text_color(self.look.error_text)
+                                .child(length),
+                        )
+                        .child(div().flex_1().min_w_0().child(source))
+                        .into_any_element(),
+                );
+            }
+        }
+        self.framed_page(t("command.pseudo"), t("pseudo.help"), parts, cx)
+            .into_any_element()
+    }
+
+    fn make_pseudo(&mut self, cx: &mut Context<Self>) {
+        let Some(o) = &self.open else {
+            return;
+        };
+        let documents: Vec<Document> = if self.making.all {
+            o.work.documents().to_vec()
+        } else {
+            o.work.document().cloned().into_iter().collect()
+        };
+        let languages = if self.making.languages {
+            o.work.languages()
+        } else {
+            vec![o.work.language().clone()]
+        };
+        let made = o.work.pseudo(&documents, &languages, self.making.how);
+        let Some(made) = self.tell(made, cx) else {
+            return;
+        };
+        let text = tw("pseudo.done", &[&made.files, &made.folder.display()]);
+        self.making.too_long = made.too_long;
+        self.say_with_file(text, &made.folder, cx);
     }
 
     // ------------------------------------------------------------------ TMs

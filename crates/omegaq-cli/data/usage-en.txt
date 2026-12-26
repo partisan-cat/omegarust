@@ -9,6 +9,7 @@ A project is one file (.omegaq). Documents go in, get translated, and come out.
         puts documents in: Word, Excel, PowerPoint, HTML, JSON, XML, YAML, Android, RESX, properties, plain text,
         CSV, TSV, PO, XLIFF, memoQ's MQXLIFF and MQXLZ, Phrase's MXLIFF
         --paragraphs   do not cut them into sentences
+        --breaks-as-tags   a line break in a text is a tag, <n1/>, and starts no new segment
         --rules        cut them by these sentence rules
         --no-header    leave the header of PO files out
         --tags         what stays as it is in the texts: any of icu, double-braces, named-percent, percent-names,
@@ -40,10 +41,13 @@ A project is one file (.omegaq). Documents go in, get translated, and come out.
   omegaq lock PROJECT NUMBER [--to es-AR]
   omegaq unlock PROJECT NUMBER [--to es-AR]
   omegaq history PROJECT NUMBER [--to es-AR]
-  omegaq pseudo PROJECT [--to es-AR]
-        fills in every segment that has no translation, to see how a translated document looks
+  omegaq pseudo PROJECT [DOCUMENT] [--to es-AR] [--longer 30] [--no-accents] [--no-brackets] [--out FOLDER]
+        writes files with made-up translations, to see whether they are built well and where a longer text has no room;
+        nothing in the project changes
   omegaq export PROJECT [DOCUMENT] [--to es-AR] [--out FOLDER] [--replace] [--together]
+                [--only-confirmed]
         writes the translated documents, in a folder for each language beside the project
+        --only-confirmed   what nobody has confirmed stays out: the source is there
         --together     a table with a column for each language is written once, with all of them in it
 
   omegaq tm-import TM FILE.tmx... [--from en --to es-AR]

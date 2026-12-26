@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:2.0" xmlns:slr="urn:oasis:names:tc:xliff:sizerestriction:2.0" version="2.0" srcLang="en" trgLang="ar">
+  <file id="f1">
+    <group id="g1">
+      <unit id="u1" name="menu.save" slr:sizeRestriction="0,40">
+        <notes><note id="n1">On a button</note></notes>
+        <originalData><data id="d1">&lt;b&gt;</data><data id="d2">&lt;/b&gt;</data></originalData>
+        <segment id="s1" state="translated">
+          <source>Press <pc id="1" type="fmt" subType="xlf:b" dataRefStart="d1" dataRefEnd="d2">Save</pc> &amp; go.</source>
+          <target>اضغط <pc id="1" type="fmt" subType="xlf:b" dataRefStart="d1" dataRefEnd="d2">حفظ</pc>.</target>
+        </segment>
+        <ignorable><source> </source></ignorable>
+        <segment id="s2"><source>Then <sc id="2"/>wait<ec startRef="2"/> <ph id="3"/>.</source></segment>
+      </unit>
+      <unit id="u2" translate="no"><segment><source>1.0</source></segment></unit>
+      <unit id="u3" xml:space="preserve"><segment><source>  Two  spaces. And <mrk id="m1" translate="no">Brand</mrk>.</source><target/></segment></unit>
+    </group>
+  </file>
+</xliff>

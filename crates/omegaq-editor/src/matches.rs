@@ -13,7 +13,7 @@ use std::{
 
 use gpui_kit::{component::tooltip::Tooltip, prelude::FluentBuilder as _, *};
 use omegaq_core::{
-    Error, Text,
+    Error, Face, TagKind, Text, Turn,
     project::SegmentId,
     text::Piece,
     tm::{
@@ -24,7 +24,8 @@ use omegaq_core::{
 };
 
 use crate::{
-    editor::{Editor, Page, Side},
+    editor::{Editor, Page},
+    faces::{self, Show},
     look::Look,
     side::time,
     tags,
@@ -355,18 +356,6 @@ impl Editor {
         self.set_translation(&text, window, cx);
     }
 
-    /// Another text in the open segment's box; the box can take it back.
-    pub fn set_translation(&mut self, text: &Text, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(o) = &mut self.open {
-            o.side = Side::Target;
-        }
-        self.target.update(cx, |s, cx| {
-            s.focus(window, cx);
-            s.select_all(window, cx);
-            s.replace(text.spelled(), window, cx);
-        });
-    }
-
     /// The matches of the open segment, for the pane.
     pub fn offers(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let look = self.look;
@@ -394,10 +383,10 @@ impl Editor {
                 let rate = offer.found.rate;
                 let same = rate >= 100;
                 let changed = difference(&s.source, &entry.source);
-                let short = self.settings.short_tags;
-                let source = shown(changed.pieces.iter().map(|(p, t)| (*p, t)), short, look);
+                let show = self.settings.show();
+                let source = shown(changed.pieces.iter().map(|(p, t)| (*p, t)), show, look);
                 let target = offer.fitted(&s.source);
-                let translation = shown([(Part::Same, &target)], short, look);
+                let translation = shown([(Part::Same, &target)], show, look);
                 let origin = match &offer.from {
                     Origin::Project => t("match.project"),
                     Origin::Memory(name) => name.clone(),
@@ -495,11 +484,13 @@ pub fn rate_colour(rate: u8, look: Look) -> Rgba {
 /// colour.
 pub fn shown<'a>(
     pieces: impl IntoIterator<Item = (Part, &'a Text)>,
-    short: bool,
+    show: Show,
     look: Look,
 ) -> StyledText {
     let mut chars = String::new();
     let mut styles: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+    // what the pairs that are open now do to the look
+    let mut turns: Vec<(u32, Turn)> = Vec::new();
     for (part, text) in pieces {
         let base = match part {
             Part::Same => HighlightStyle::default(),
@@ -523,13 +514,38 @@ pub fn shown<'a>(
         };
         for piece in text.pieces() {
             let start = chars.len();
-            let mut style = base;
+            let face = turns
+                .iter()
+                .fold(Face::PLAIN, |face, (_, t)| t.turned(face));
+            let of_face = faces::style(face);
+            let mut style = HighlightStyle {
+                font_weight: of_face.font_weight,
+                font_style: of_face.font_style,
+                underline: base.underline.or(of_face.underline),
+                strikethrough: base.strikethrough.or(of_face.strikethrough),
+                ..base
+            };
             match piece {
+                // the end of a pair may not say what it ends
+                Piece::Tag(tag)
+                    if tag.kind == TagKind::Close
+                        && turns.iter().any(|(n, _)| *n == tag.number) =>
+                {
+                    turns.retain(|(n, _)| *n != tag.number);
+                }
+                Piece::Tag(tag)
+                    if show.faces
+                        && let Some(turn) = tag.turn().filter(|t| t.whole) =>
+                {
+                    if tag.kind == TagKind::Open {
+                        turns.push((tag.number, turn));
+                    }
+                }
                 Piece::Chars(s) => chars.push_str(&s.replace('\n', "⏎ ").replace('\t', "⇥")),
                 Piece::Tag(tag) => {
                     // on its own, or "%s" between Arabic words is read "s%"
                     chars.push('\u{2068}');
-                    chars.push_str(&tags::label(tag, short));
+                    chars.push_str(&tags::label(tag, show.short));
                     chars.push('\u{2069}');
                     if part == Part::Same {
                         style.color = Some(look.tag.into());

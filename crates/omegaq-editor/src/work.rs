@@ -15,9 +15,10 @@ use omegaq_core::{
         read_file,
     },
     project::{
-        Attached, Cutting, Document, Origin, Overwrite, Own, Project, Segment, SegmentId, context,
-        entry,
+        Attached, Cutting, Document, Origin, Overwrite, Own, Project, Segment, SegmentId, TooLong,
+        Unconfirmed, context, entry,
     },
+    pseudo::Pseudo,
     tm::{Entry, Fill, Wanted, shelf::memories_of},
     workflow::{Order, Role, Step},
 };
@@ -27,6 +28,7 @@ use omegaq_core::{
 pub struct Incoming {
     pub path: PathBuf,
     pub options: Options,
+    pub cutting: Cutting,
 }
 
 /// What a file says about itself before it is in a project.
@@ -69,7 +71,16 @@ pub struct Work {
     language: Language,
     pub role: Role,
     segments: Vec<Segment>,
+    faces: bool,
     pending: Pending,
+}
+
+/// The files that a pseudo-translation wrote.
+#[derive(Debug)]
+pub struct Made {
+    pub folder: PathBuf,
+    pub files: usize,
+    pub too_long: Vec<TooLong>,
 }
 
 /// How far the document is.
@@ -129,6 +140,7 @@ impl Work {
             language,
             role: Role::Works(Step::Translator),
             segments: Vec::new(),
+            faces: false,
             pending: Pending::default(),
         };
         out.reload()?;
@@ -196,7 +208,16 @@ impl Work {
             Some(d) => self.project.segments(d.id, &self.language)?,
             None => Vec::new(),
         };
+        self.faces = match self.documents.get(self.document) {
+            Some(d) => d.format.has_faces(&self.project.options(d.id)?),
+            None => false,
+        };
         Ok(())
+    }
+
+    /// Whether a translation of this document can have bold and the like where the source has none.
+    pub fn has_faces(&self) -> bool {
+        self.faces
     }
 
     pub fn segments(&self) -> &[Segment] {
@@ -246,7 +267,7 @@ impl Work {
     pub fn tags(&self, row: usize) -> TagCheck {
         match self.get(row) {
             Some(s) => match s.target() {
-                Some(t) if !t.is_empty() => t.check_tags(&s.source),
+                Some(t) if !t.is_empty() => t.check_tags_in(&s.source, self.faces),
                 _ => TagCheck::default(),
             },
             None => TagCheck::default(),
@@ -494,6 +515,22 @@ impl Work {
         self.project.file_translation(s.unit, &self.language).ok()?
     }
 
+    /// How many segments have no translation at all.
+    pub fn empty(&self) -> usize {
+        let none = |s: &&Segment| s.target().is_none_or(Text::is_empty);
+        self.segments.iter().filter(none).count()
+    }
+
+    /// How many translations nobody has confirmed, besides those that came with the file and are still as they were.
+    pub fn not_confirmed(&self) -> usize {
+        let new = |s: &&Segment| {
+            let old = s.origin == Some(Origin::File) && s.draft.is_none();
+            let confirmed = s.draft.is_none() && s.confirmed.iter().any(Option::is_some);
+            s.target().is_some_and(|t| !t.is_empty()) && !old && !confirmed
+        };
+        self.segments.iter().filter(new).count()
+    }
+
     /// Where the translated document goes when nobody says: a folder for the language, beside the project.
     pub fn export_path(&self) -> Option<PathBuf> {
         let folder = self.path.parent()?.join(self.language.code());
@@ -501,11 +538,14 @@ impl Work {
     }
 
     /// Writes the translated document, whole or not at all.
-    pub fn export(&self, to: &Path) -> Result<()> {
+    pub fn export(&self, to: &Path, unconfirmed: Unconfirmed) -> Result<()> {
         let Some(document) = self.document() else {
             return Ok(());
         };
-        write_whole(to, &self.project.export(document.id, &self.language)?)
+        let bytes = self
+            .project
+            .export(document.id, &self.language, unconfirmed)?;
+        write_whole(to, &bytes)
     }
 
     /// Where a table with all languages goes; `None` when the document has no place for them.
@@ -526,14 +566,49 @@ impl Work {
     }
 
     /// Writes the document with the translations into every language of the project.
-    pub fn export_all(&self, to: &Path) -> Result<()> {
+    pub fn export_all(&self, to: &Path, unconfirmed: Unconfirmed) -> Result<()> {
         let Some(document) = self.document() else {
             return Ok(());
         };
         let bytes = self
             .project
-            .export_together(document.id, &self.languages())?;
+            .export_together(document.id, &self.languages(), unconfirmed)?;
         write_whole(to, &bytes)
+    }
+
+    /// Writes documents with made-up translations, in a folder beside the project. The project stays as it is.
+    pub fn pseudo(
+        &self,
+        documents: &[Document],
+        languages: &[Language],
+        how: Pseudo,
+    ) -> Result<Made> {
+        let folder = self.path.parent().unwrap_or(Path::new("")).join("pseudo");
+        let mut out = Made {
+            folder: folder.clone(),
+            files: 0,
+            too_long: Vec::new(),
+        };
+        for document in documents {
+            // a table takes all languages at once
+            let together = languages.len() > 1 && self.project.holds_all(document.id)?;
+            let sets: Vec<&[Language]> = if together {
+                vec![languages]
+            } else {
+                languages.chunks(1).collect()
+            };
+            for set in sets {
+                let (bytes, too_long) = self.project.pseudo(document.id, set, how)?;
+                let place = match set {
+                    [one] => folder.join(one.code()),
+                    _ => folder.clone(),
+                };
+                write_whole(&place.join(&document.name), &bytes)?;
+                out.files += 1;
+                out.too_long.extend(too_long);
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -681,11 +756,11 @@ fn add(project: &mut Project, files: &[Incoming]) -> Result<()> {
     for file in files {
         let bytes = read_file(&file.path)?;
         let name = file.path.file_name().unwrap_or_default().to_string_lossy();
-        read.push((name.into_owned(), bytes, &file.options));
+        read.push((name.into_owned(), bytes, file));
     }
     project.together(|p| {
-        for (name, bytes, options) in &read {
-            p.add_document(name, bytes, options, &Cutting::Sentences)?;
+        for (name, bytes, file) in &read {
+            p.add_document(name, bytes, &file.options, &file.cutting)?;
         }
         Ok(())
     })
@@ -746,6 +821,7 @@ mod tests {
         Incoming {
             path,
             options: Options::default(),
+            cutting: Cutting::default(),
         }
     }
 
@@ -813,7 +889,7 @@ mod tests {
 
         let to = w.export_path().unwrap();
         assert!(to.ends_with("es/a.po"));
-        w.export(&to).unwrap();
+        w.export(&to, Unconfirmed::Translation).unwrap();
         let out = std::fs::read_to_string(&to).unwrap();
         assert!(out.contains("msgstr \"Uno. Dos.\"") && out.contains("Language: es_AR\\n"));
         assert!(out.contains("msgstr[1] \"%d b\"\nmsgstr[2] \"\""), "{out}");
@@ -923,6 +999,7 @@ mod tests {
         let files = [Incoming {
             path: file,
             options: facts.options,
+            cutting: Cutting::default(),
         }];
         let mut w = Work::create(&path, "P", &en, &[es], "Ana", &files).unwrap();
         let documents = w.documents().to_vec();

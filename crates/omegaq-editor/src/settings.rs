@@ -3,7 +3,10 @@
 
 use std::{collections::BTreeMap, path::PathBuf};
 
+use omegaq_core::project::Unconfirmed;
 use serde::{Deserialize, Serialize};
+
+use crate::faces::Show;
 
 /// How Left and Right move in Hebrew or Arabic that has English words or numbers in it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,10 +37,14 @@ pub struct Settings {
     pub dark: bool,
     pub text_size: f32,
     pub short_tags: bool,
+    /// Bold, italics and the like as they look, and not as tags.
+    pub faces: bool,
     pub arrows: Arrows,
     pub tab: TabKey,
     /// Ctrl+Enter goes to the next segment that is not confirmed, not just to the next.
     pub to_unconfirmed: bool,
+    /// What nobody confirmed is not in the exported files.
+    pub only_confirmed: bool,
     pub ribbon: bool,
     pub side: bool,
     /// Each row shows the rate of its best match.
@@ -58,9 +65,11 @@ impl Default for Settings {
             dark: true,
             text_size: 14.,
             short_tags: true,
+            faces: true,
             arrows: Arrows::default(),
             tab: TabKey::default(),
             to_unconfirmed: false,
+            only_confirmed: false,
             ribbon: true,
             side: true,
             match_column: true,
@@ -121,6 +130,21 @@ impl Settings {
         self.recent.retain(|p| *p != path);
         self.recent.insert(0, path);
         self.recent.truncate(RECENT);
+    }
+
+    pub fn show(&self) -> Show {
+        Show {
+            short: self.short_tags,
+            faces: self.faces,
+        }
+    }
+
+    pub fn unconfirmed(&self) -> Unconfirmed {
+        if self.only_confirmed {
+            Unconfirmed::Source
+        } else {
+            Unconfirmed::Translation
+        }
     }
 
     pub fn person(&self) -> String {

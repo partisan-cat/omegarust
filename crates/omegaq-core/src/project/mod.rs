@@ -27,6 +27,7 @@ use rusqlite::{
 use cuts::own_cut;
 pub use documents::{Added, Cutting, Document};
 pub use edit::{Origin, Severity};
+pub use export::{TooLong, Unconfirmed};
 pub use memories::{Attached, Overwrite, Own, context, contexts, entry};
 pub use read::{Comment, Confirmed, Event, LqaError, Segment};
 
@@ -38,7 +39,9 @@ use crate::{
 /// "OmQ1": says that an `SQLite` file is one of ours.
 const APPLICATION: i32 = 0x4F6D_5131;
 /// The version of `schema.sql`. A file with a higher one was made by a newer program.
-const SCHEMA: i32 = 2;
+const SCHEMA: i32 = 3;
+/// What version 3 has more than 2.
+const LOOK: &str = "ALTER TABLE units ADD COLUMN look TEXT;";
 
 /// The ids of the database. They are never used again for something else.
 pub type DocumentId = i64;
@@ -177,19 +180,53 @@ impl Project {
                 e
             }
         })?;
-        if version < 2 {
+        if version < SCHEMA {
             // the table as it is in schema.sql
             let schema = include_str!("schema.sql");
             let table = schema
                 .find("CREATE TABLE memories")
                 .and_then(|from| Some(from..from + schema[from..].find(");")? + 2))
                 .unwrap_or_default();
+            let memories = &schema[table];
+            let steps = match version {
+                ..2 => [memories, LOOK].concat(),
+                _ => LOOK.to_owned(),
+            };
             db.execute_batch(&format!(
-                "BEGIN; {} PRAGMA user_version = {SCHEMA}; COMMIT;",
-                &schema[table]
+                "BEGIN; {steps} PRAGMA user_version = {SCHEMA}; COMMIT;"
             ))?;
         }
-        Self::with(db, person)
+        let mut project = Self::with(db, person)?;
+        if version < 3 {
+            // only the look of the texts: without it they are the same
+            let _ = project.find_looks();
+        }
+        Ok(project)
+    }
+
+    /// How the texts of the documents look, which older versions did not keep.
+    fn find_looks(&mut self) -> Result<()> {
+        for document in self.documents()? {
+            let options = self.options(document.id)?;
+            if !document.format.has_faces(&options) {
+                continue;
+            }
+            let bytes: Vec<u8> = self.db.query_row(
+                "SELECT bytes FROM documents WHERE id = ?",
+                [document.id],
+                |r| r.get(0),
+            )?;
+            let Ok(contents) = document.format.read(&bytes, &options) else {
+                continue;
+            };
+            let tx = self.db.savepoint()?;
+            for unit in contents.units.iter().filter(|u| !u.face.is_plain()) {
+                tx.prepare_cached("UPDATE units SET look = ? WHERE document = ? AND key = ?")?
+                    .execute(params![unit.face.names(), document.id, unit.key])?;
+            }
+            tx.commit()?;
+        }
+        Ok(())
     }
 
     fn with(db: Connection, person: &str) -> Result<Self> {

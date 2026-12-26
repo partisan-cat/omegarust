@@ -7,7 +7,7 @@ use super::{
     encoding::Decoded,
     xml::{Token, Tokens, escape},
 };
-use crate::{Result, Tag, TagKind, Text, text::Piece};
+use crate::{Result, Tag, TagKind, Text, Turn, text::Piece};
 
 /// A piece of a translation, as [`sound`] gives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,11 +17,30 @@ pub(super) enum Sound {
     Literal(String),
     /// One of the known tags, by its place among them.
     Tag(usize),
+    /// The start or the end of a look that the source does not have.
+    Face(Turn, bool),
+}
+
+/// The end that an open pair waits for.
+#[derive(Clone, Copy)]
+enum End {
+    Known(usize),
+    Face(u32, Turn),
+}
+
+impl End {
+    fn sound(self) -> Sound {
+        match self {
+            Self::Known(i) => Sound::Tag(i),
+            Self::Face(_, turn) => Sound::Face(turn, false),
+        }
+    }
 }
 
 /// The pieces of a translation as they can go in a file: every pair closed, none crossed, and no tag but the `known`
-/// ones, those of the source.
-pub(super) fn sound(text: &Text, known: &[Tag]) -> Vec<Sound> {
+/// ones, those of the source. With `faces`, for the formats that can write them, also bold and the like that the source
+/// does not have.
+pub(super) fn sound(text: &Text, known: &[Tag], faces: bool) -> Vec<Sound> {
     let same = |a: &Tag, b: &Tag| {
         a.code == b.code && (a.kind == TagKind::Close) == (b.kind == TagKind::Close)
     };
@@ -30,10 +49,16 @@ pub(super) fn sound(text: &Text, known: &[Tag]) -> Vec<Sound> {
             .iter()
             .position(|k| same(k, t) && k.number == t.number)
             .or_else(|| known.iter().position(|k| same(k, t)))
+            // read by an older version, which gave it another name
+            .or_else(|| {
+                let mut known = known.iter();
+                known.position(|k| faces && k.kind == t.kind && k.number == t.number)
+            })
     };
     let mut out: Vec<Sound> = Vec::new();
     // the closing tag of each open pair
-    let mut open: Vec<usize> = Vec::new();
+    let mut open: Vec<End> = Vec::new();
+    let mut passed = 0;
     for piece in text.pieces() {
         let tag = match piece {
             Piece::Chars(s) => {
@@ -42,11 +67,23 @@ pub(super) fn sound(text: &Text, known: &[Tag]) -> Vec<Sound> {
             }
             Piece::Tag(t) => t,
         };
+        passed += 1;
         match tag.kind {
             TagKind::Marked => out.push(Sound::Chars(tag.code.clone())),
             TagKind::Literal => out.push(Sound::Literal(tag.code.clone())),
             _ => {
                 let Some(at) = find(tag) else {
+                    let Some(turn) = tag.turn().filter(|t| faces && t.whole) else {
+                        continue;
+                    };
+                    let of = |e: &End| matches!(e, End::Face(n, _) if *n == tag.number);
+                    let other = |t: &Tag| t.kind == TagKind::Close && t.number == tag.number;
+                    if tag.kind == TagKind::Open && text.tags()[passed..].iter().any(other) {
+                        open.push(End::Face(tag.number, turn));
+                        out.push(Sound::Face(turn, true));
+                    } else if let Some(of) = open.iter().rposition(of) {
+                        out.extend(open.drain(of..).rev().map(End::sound));
+                    }
                     continue;
                 };
                 let number = known[at].number;
@@ -55,17 +92,18 @@ pub(super) fn sound(text: &Text, known: &[Tag]) -> Vec<Sound> {
                         .iter()
                         .position(|k| k.kind == TagKind::Close && k.number == number);
                     if let Some(close) = close {
-                        open.push(close);
+                        open.push(End::Known(close));
                         out.push(Sound::Tag(at));
                     }
                 } else if known[at].kind == TagKind::Close {
+                    let like = |e: &End| matches!(e, End::Known(c) if same(&known[*c], tag));
                     let of = open
                         .iter()
-                        .rposition(|&c| c == at)
-                        .or_else(|| open.iter().rposition(|&c| same(&known[c], tag)));
+                        .rposition(|e| matches!(e, End::Known(c) if *c == at))
+                        .or_else(|| open.iter().rposition(like));
                     if let Some(of) = of {
                         // those that started after it end with it
-                        out.extend(open.drain(of..).rev().map(Sound::Tag));
+                        out.extend(open.drain(of..).rev().map(End::sound));
                     }
                 } else {
                     out.push(Sound::Tag(at));
@@ -73,7 +111,7 @@ pub(super) fn sound(text: &Text, known: &[Tag]) -> Vec<Sound> {
             }
         }
     }
-    out.extend(open.into_iter().rev().map(Sound::Tag));
+    out.extend(open.into_iter().rev().map(End::sound));
     out
 }
 
@@ -164,11 +202,12 @@ pub(super) fn write_inside(
 ) -> String {
     let mut out = String::new();
     let known = source.tags();
-    for piece in sound(new, known) {
+    for piece in sound(new, known, false) {
         match piece {
             Sound::Chars(s) => escape(&escaped(&s), |c| file.has(c), &mut out),
             Sound::Literal(s) => escape(&s, |c| file.has(c), &mut out),
             Sound::Tag(i) => out.push_str(&known[i].code),
+            Sound::Face(..) => {}
         }
     }
     out

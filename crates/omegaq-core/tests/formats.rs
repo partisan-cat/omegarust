@@ -5,9 +5,9 @@
 use std::path::{Path, PathBuf};
 
 use omegaq_core::{
-    Language, Text,
+    Face, Language, Text,
     formats::{Format, Options},
-    project::{Cutting, Origin, Project},
+    project::{Cutting, Origin, Project, Unconfirmed},
     workflow::{Order, Role, Step},
 };
 
@@ -102,7 +102,11 @@ fn translated(name: &str, language: &str) -> (Vec<u8>, Vec<String>) {
         .add_document(name, &bytes, &Options::default(), &Cutting::Paragraphs)
         .unwrap()
         .id;
-    assert_eq!(p.export(id, &language).unwrap(), bytes, "{name}");
+    assert_eq!(
+        p.export(id, &language, Unconfirmed::Translation).unwrap(),
+        bytes,
+        "{name}"
+    );
     let texts: Vec<_> = p
         .segments(id, &language)
         .unwrap()
@@ -121,7 +125,7 @@ fn translated(name: &str, language: &str) -> (Vec<u8>, Vec<String>) {
         texts,
     )
     .unwrap();
-    let out = p.export(id, &language).unwrap();
+    let out = p.export(id, &language, Unconfirmed::Translation).unwrap();
     let says = sources(name, &out);
     (out, says)
 }
@@ -178,7 +182,12 @@ fn a_table_with_all_languages() {
         };
         assert!(of(&p, 0).iter().any(Option::is_some), "{name}");
         assert!(of(&p, 2).iter().all(Option::is_none), "{name}");
-        assert_eq!(p.export_together(id, &languages).unwrap(), bytes, "{name}");
+        assert_eq!(
+            p.export_together(id, &languages, Unconfirmed::Translation)
+                .unwrap(),
+            bytes,
+            "{name}"
+        );
 
         for (l, word) in ["uno", "un", "واحد"].iter().enumerate() {
             let first = p.segments(id, &languages[l]).unwrap()[0].id;
@@ -191,7 +200,9 @@ fn a_table_with_all_languages() {
             )
             .unwrap();
         }
-        let all = p.export_together(id, &languages).unwrap();
+        let all = p
+            .export_together(id, &languages, Unconfirmed::Translation)
+            .unwrap();
         let again = format!("again-{name}");
         let id = p
             .add_document(&again, &all, &Options::default(), &Cutting::Sentences)
@@ -212,7 +223,9 @@ fn a_table_with_all_languages() {
         .unwrap()
         .id;
     assert_eq!(
-        p.export_together(id, &languages).unwrap_err().key,
+        p.export_together(id, &languages, Unconfirmed::Translation)
+            .unwrap_err()
+            .key,
         "export.one"
     );
 }
@@ -249,7 +262,11 @@ fn confirmations_of_memoq_and_phrase() {
             segments.iter().filter(|s| s.confirmed[0].is_some()).count(),
             1
         );
-        assert_eq!(p.export(id, &es).unwrap(), bytes, "{name}");
+        assert_eq!(
+            p.export(id, &es, Unconfirmed::Translation).unwrap(),
+            bytes,
+            "{name}"
+        );
 
         // confirmed as it is: only the status changes
         let quit = segments.iter().find(|s| s.name == "menu.quit").unwrap();
@@ -261,7 +278,7 @@ fn confirmations_of_memoq_and_phrase() {
         text.push_text(segments[welcome].translation.as_ref().unwrap());
         p.register(segments[welcome].id, &es, role, Some(&text), Origin::Typed)
             .unwrap();
-        let out = String::from_utf8(p.export(id, &es).unwrap()).unwrap();
+        let out = String::from_utf8(p.export(id, &es, Unconfirmed::Translation).unwrap()).unwrap();
         let rows = |s: &str| s.matches(&format!("{status}{confirmed}")).count();
         let before = String::from_utf8(bytes).unwrap();
         assert_eq!(rows(&out), rows(&before), "{name}\n{out}");
@@ -270,4 +287,28 @@ fn confirmations_of_memoq_and_phrase() {
         assert_eq!(out.matches("Aviso de copyright").count(), 1);
         assert_eq!(out.lines().count(), before.lines().count());
     }
+}
+
+#[test]
+fn an_older_project_gets_the_looks_of_its_texts() {
+    let f = Folder::new("looks");
+    let path = f.0.join("p.omegaq");
+    let (en, es): (Language, Language) = ("en".parse().unwrap(), "es".parse().unwrap());
+    let targets = std::slice::from_ref(&es);
+    let mut p = Project::create(&path, "P", &en, targets, "Ana").unwrap();
+    let page = b"<h1>Title</h1><p>Text <b>bold</b></p>";
+    p.add_document("a.html", page, &Options::default(), &Cutting::Sentences)
+        .unwrap();
+    let looks = |p: &Project| -> Vec<bool> {
+        let all = p.segments(1, &es).unwrap();
+        all.iter().map(|s| s.face.has(Face::BOLD)).collect()
+    };
+    assert_eq!(looks(&p), [true, false]);
+    drop(p);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("ALTER TABLE units DROP COLUMN look; PRAGMA user_version = 2;")
+        .unwrap();
+    drop(db);
+    let p = Project::open(&path, "Ana").unwrap();
+    assert_eq!(looks(&p), [true, false]);
 }

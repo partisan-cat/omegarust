@@ -7,6 +7,8 @@ use gpui_kit::{
     *,
 };
 
+use omegaq_core::Face;
+
 use crate::{commands::Command, editor::Editor, texts::t};
 
 /// A group: its name among the texts, and its commands. The first `big` ones get a large button each, the others are
@@ -47,6 +49,11 @@ const TABS: [(&str, &[Group]); 3] = [
                 ],
             },
             Group {
+                name: "group.face",
+                big: 0,
+                commands: &[Command::Bold, Command::Italic, Command::Underline],
+            },
+            Group {
                 name: "group.matches",
                 big: 0,
                 commands: &[
@@ -75,6 +82,7 @@ const TABS: [(&str, &[Group]); 3] = [
                 big: 0,
                 commands: &[
                     Command::ShortTags,
+                    Command::Faces,
                     Command::SidePane,
                     Command::MatchColumn,
                     Command::FixSource,
@@ -108,6 +116,7 @@ const TABS: [(&str, &[Group]); 3] = [
                     Command::ExportTo,
                     Command::ExportAll,
                     Command::MarkTags,
+                    Command::Pseudo,
                 ],
             },
             Group {
@@ -221,9 +230,14 @@ impl Editor {
             )
     }
 
-    fn whether_on(&self, command: Command) -> bool {
+    fn whether_on(&self, command: Command, cx: &App) -> bool {
+        let face = || self.face_now(cx);
         match command {
             Command::ShortTags => self.settings.short_tags,
+            Command::Faces => self.settings.faces,
+            Command::Bold => face().has(Face::BOLD),
+            Command::Italic => face().has(Face::ITALIC),
+            Command::Underline => face().has(Face::UNDERLINED),
             Command::SidePane => self.settings.side,
             Command::MatchColumn => self.settings.match_column,
             Command::Ribbon => self.settings.ribbon,
@@ -240,7 +254,7 @@ impl Editor {
         } else {
             format!("{} ({key})", command.label())
         };
-        let on = self.whether_on(command);
+        let on = self.whether_on(command, cx);
         div()
             .id(command.name())
             .role(gpui_kit::Role::Button)

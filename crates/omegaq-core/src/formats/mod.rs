@@ -24,9 +24,11 @@ mod records;
 mod resx;
 mod runs;
 mod sheets;
+mod styles;
 pub mod table;
 mod tree;
 pub mod xliff;
+mod xliff2;
 pub(crate) mod xml;
 mod yaml;
 
@@ -42,7 +44,7 @@ pub use marks::Mark;
 
 use encoding::Decoded;
 
-use crate::{Error, Language, Result, Text, segmentation::Pattern};
+use crate::{Error, Face, Language, Result, Text, segmentation::Pattern};
 
 /// The formats this version reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -50,7 +52,7 @@ use crate::{Error, Language, Result, Text, segmentation::Pattern};
 pub enum Format {
     /// GNU gettext.
     Po,
-    /// XLIFF 1.0 to 1.2.
+    /// XLIFF 1.0 to 2.2.
     Xliff,
     /// memoQ's bilingual files.
     Memoq,
@@ -105,6 +107,8 @@ pub struct Options {
     pub whole_file: bool,
     /// Plain text: every line is a paragraph; without it, an empty line ends one.
     pub each_line: bool,
+    /// A line break in a text is a tag, and does not start a new segment.
+    pub breaks_as_tags: bool,
 }
 
 /// The fields of a file, to choose what each one is.
@@ -129,7 +133,20 @@ impl Default for Options {
             table: None,
             whole_file: false,
             each_line: false,
+            breaks_as_tags: false,
         }
+    }
+}
+
+impl Options {
+    /// The rules of what becomes a tag.
+    pub(crate) fn rules(&self) -> Result<Vec<Pattern>> {
+        let mut rules = marks::compile(&self.marks)?;
+        if self.breaks_as_tags {
+            // after the others: a placeholder may have line breaks in it
+            rules.push(Pattern::new("\\n")?);
+        }
+        Ok(rules)
     }
 }
 
@@ -191,6 +208,8 @@ pub struct Unit {
     pub level: u8,
     /// Who confirmed it, as the file says.
     pub by: String,
+    /// How all of its text looks: a heading may be bold. What looks different has tags.
+    pub face: Face,
 }
 
 impl Unit {
@@ -367,12 +386,21 @@ impl Format {
         matches!(self, Self::Memoq | Self::Phrase)
     }
 
+    /// Whether a translation can have bold and the like where the source has none.
+    #[must_use]
+    pub fn has_faces(self, options: &Options) -> bool {
+        matches!(
+            self,
+            Self::Word | Self::PowerPoint | Self::Excel | Self::Html
+        ) && options.table.is_none()
+    }
+
     /// Reads a file.
     ///
     /// # Errors
     /// When the file is not what its name says.
     pub fn read(self, bytes: &[u8], options: &Options) -> Result<Contents> {
-        let rules = marks::compile(&options.marks)?;
+        let rules = options.rules()?;
         let one_language = |units| {
             Ok(Contents {
                 units,

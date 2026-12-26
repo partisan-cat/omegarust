@@ -6,10 +6,11 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use omegaq_core::formats::NoteKind;
+use omegaq_core::{formats::NoteKind, tm::delta::Part};
 
 use crate::{
     editor::Editor,
+    matches::shown,
     texts::{t, tw},
 };
 
@@ -27,7 +28,9 @@ impl Editor {
                 .text_color(look.text2)
                 .child(text)
         };
-        let pair = |name: String, value: String| {
+        let show = self.settings.show();
+        let seen = |text: &omegaq_core::Text| shown([(Part::Same, text)], show, look);
+        let pair = |name: String, value: StyledText| {
             div()
                 .py_1()
                 .border_b_1()
@@ -43,7 +46,7 @@ impl Editor {
             && let Some(s) = o.work.get(o.active)
         {
             let mut add = |name: &str, value: String| {
-                about.push(pair(t(name), value).into_any_element());
+                about.push(pair(t(name), StyledText::new(value)).into_any_element());
             };
             if s.header {
                 add("side.header", t("side.header.help"));
@@ -73,7 +76,7 @@ impl Editor {
             }
             if let Some(text) = &o.from_file {
                 about.push(
-                    pair(t("side.from_file"), text.spelled())
+                    pair(t("side.from_file"), seen(text))
                         .child(
                             div()
                                 .id("use-from-file")
@@ -90,7 +93,11 @@ impl Editor {
                 );
             }
             comments.extend(o.comments.iter().map(|c| {
-                pair(format!("{}, {}", c.by, time(c.at)), c.text.clone()).into_any_element()
+                pair(
+                    format!("{}, {}", c.by, time(c.at)),
+                    StyledText::new(c.text.clone()),
+                )
+                .into_any_element()
             }));
             history.extend(o.history.iter().rev().take(HISTORY).map(|e| {
                 let what = match e.what.as_str() {
@@ -108,11 +115,8 @@ impl Editor {
                     .filter(|_| e.what != "text")
                     .map(|s| format!(" ({})", omegaq_core::message::text(s.key(), &[])))
                     .unwrap_or_default();
-                let text = e
-                    .text
-                    .as_ref()
-                    .map(omegaq_core::Text::spelled)
-                    .unwrap_or_default();
+                let text = e.text.as_ref().map(seen);
+                let text = text.unwrap_or_else(|| StyledText::new(""));
                 pair(format!("{}, {}: {}{step}", e.by, time(e.at), t(what)), text)
                     .into_any_element()
             }));

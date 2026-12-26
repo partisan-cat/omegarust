@@ -50,8 +50,12 @@ says otherwise. They are copied here one by one, when the module that needs them
 - **Translations already in a file** are given to their sentences when source and translation have the same number of
   them; Java dropped them. If not, the segments stay empty and the export keeps what the file had. They are not
   confirmed. A "fuzzy" one is a draft; one made for an older source (`#| msgid`) is left for the TM (module 3).
-- **Drafts are not exported.** A paragraph of which only some sentences are translated is exported with the others in the
-  source language, and marked: `fuzzy` in PO, `needs-translation` in XLIFF where the file uses states.
+- **What nobody has confirmed goes in the exported file, or stays out**: each person chooses it (Settings > Export; Guido,
+  2026-12-25). It goes in at first, drafts too, as the grid shows it; until then drafts stayed out, as in Java. When it
+  stays out, the file is as if it was not translated. What came with the file and nobody changed stays either way; a
+  guess of the file stays marked as one.
+- **A paragraph translated in part** is exported with its other sentences in the source language, and marked: `fuzzy` in PO,
+  `needs-translation` in XLIFF where the file uses states.
 - XLIFF states, only where the file already has them: `translated`; `signed-off` when a reviewer confirmed.
 - An XLIFF target equal to its source, with no state or `new`, counts as not translated.
 - PO: `Language` and `Plural-Forms` in the header are set for the target, and the plural forms it needs are added or
@@ -62,6 +66,13 @@ says otherwise. They are copied here one by one, when the module that needs them
   forms (the segments of the plurals follow at once). What was left as in the original is set for the target.
 - **A `msgid` is always the source text** (Guido, 2026-12-25). For an hour or two of module 3 the program guessed that some
   PO files have names there; that guess is gone. Which part of an entry is what comes with the options of the formats.
+- **XLIFF 2.0, 2.1 and 2.2** (2026-12-25): units, segments and what is between them, codes, notes, `translate`,
+  `canResegment` and the size restriction. A unit with one segment is cut by the sentence rules, one with several is
+  not. States: `translated`, `reviewed` (reviewer 1), `final` (reviewer 2). The 78 valid files of the standard's own test
+  suite come back as they were, and translated they are valid by its schema (two use elements of 2.2 that the schema of
+  2.0 lacks).
+- **A line break in a text** can stay there as a tag, `\n`, and then starts no new segment (Guido, 2026-12-25). It is chosen
+  when documents are added, as is a segment for each whole paragraph, entry or cell.
 - **Not yet:** choosing what each PO comment is for (context, length limit), as Java's PO fields; it comes with the
   import options.
 
@@ -140,13 +151,28 @@ says otherwise. They are copied here one by one, when the module that needs them
   document, and all its texts are translated. One can choose the other. Java took every Excel file for a table.
 - **Word and PowerPoint**: the look that most of a paragraph has is the text's own, and every other one is a pair of tags
   with a readable name (`<b>`, `<link>`). Differences that nobody sees (language, spelling marks, the spacing of letters)
-  make no tags: the Arabic sample has 384 pairs, where Java had 5,471. Links or formats around a whole paragraph make none.
+  make no tags: the Arabic sample has 339 pairs, where Java had 5,471. Links or formats around a whole paragraph make none.
   - The table of contents is not translated twice: its lines get the translations of the headings.
   - The names that Office gives to pictures and the prompts of slide layouts ("Click to edit...") are no texts;
     alternative texts are.
   - For Arabic, Hebrew and the like, paragraphs, tables and slides turn to the right; from those into other languages, to
     the left. Bold, italics and size have a second name in Word for these scripts, which is set too.
   - Tracked changes count as accepted in the paragraphs that are translated. Accept or reject them before.
+- **Bold, italics, underlined and struck through are shown as they look**, not as tags (Guido, 2026-12-25), in Word,
+  PowerPoint, Excel, HTML, and where a bilingual file says that a tag is one of them. Sizes, colours, fonts and links
+  stay tags. The look of a whole paragraph is shown too, also when it comes from a style of Word, a cell of Excel or a
+  heading of HTML. In the project file they still are pairs of tags; only the text box hides them (`faces.rs`).
+  - The translation can be bold where the source is not, and the other way round, in those four formats; in the others
+    only as often as the source is.
+  - Keys: Ctrl+Shift+B, I and U, since Ctrl+B goes to the next segment that is not confirmed, as in Java.
+  - Ctrl+Z takes back what was typed, not a change of bold; the same key again does.
+  - Not known: bold that comes from the layout of a slide or the style of a table.
+  - On Linux, a full stop right after a bold Arabic or Hebrew word is drawn on its wrong side: `cosmic-text` puts the parts
+    of one word in the order of reading (`ShapeWord::build`). Windows and macOS draw text by themselves. To be reported.
+- **A length limit counts** the characters without the tags and the marks of direction, as in Java; until 2026-12-25 the
+  editor counted the short names of the tags too.
+- **Pseudo-translation** is Java's: accented letters, 30% longer, brackets, and the segments over their limit. It writes
+  files in the folder `pseudo` beside the project and changes nothing in it.
 - **Excel documents**: a text that many cells share is one segment. The names of the columns of a table, and the formulas
   that use them, follow the translated headings; otherwise Excel says that the file is damaged. Formulas are worked out
   again when the file is opened.

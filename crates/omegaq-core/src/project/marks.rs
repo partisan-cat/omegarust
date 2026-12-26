@@ -8,7 +8,7 @@ use rusqlite::{Connection, params};
 use super::{DocumentId, Project, from_place, place, tags_of, text_from};
 use crate::{
     Error, Result, Text,
-    formats::{Mark, Options, is_header, marks},
+    formats::{Mark, Options, is_header},
     segmentation::Pattern,
 };
 
@@ -37,8 +37,8 @@ impl Project {
         if options.marks == rules {
             return Ok(());
         }
-        let patterns = marks::compile(rules)?;
         options.marks = rules.to_vec();
+        let patterns = options.rules()?;
         let (tx, _) = self.change()?;
         tx.execute(
             "UPDATE documents SET options = ? WHERE id = ?",

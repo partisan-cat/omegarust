@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The translated document.
 
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap};
 
 use rusqlite::params;
 
@@ -9,9 +9,33 @@ use super::{DocumentId, Origin, Project, Segment, from_place, text_from};
 use crate::{
     Error, Language, Result, Text,
     formats::{Change, Changes, Format},
+    pseudo::{Maker, Pseudo},
     segmentation::between,
     workflow::Step,
 };
+
+/// What is written where a segment is translated and nobody has confirmed it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Unconfirmed {
+    /// The translation it has now, also one that was only typed.
+    #[default]
+    Translation,
+    /// Nothing, as if it was not translated: the source stays. Translations that were in the file and that nobody
+    /// changed stay as they are.
+    Source,
+}
+
+/// A segment whose pseudo-translation is longer than it may be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TooLong {
+    pub document: String,
+    /// The segment's number in its document, from 1.
+    pub number: usize,
+    pub language: Language,
+    pub source: Text,
+    pub length: usize,
+    pub most: u32,
+}
 
 /// What the export needs of a unit.
 struct Unit {
@@ -23,20 +47,90 @@ struct Unit {
 }
 
 impl Project {
-    /// The document with its registered translations in it. Drafts are not. Paragraphs that nobody worked on stay as
-    /// they are in the file; if that is all of them, the file is the same to the last byte.
+    /// The document with its translations in it. Paragraphs that nobody worked on stay as they are in the file; if
+    /// that is all of them, the file is the same to the last byte.
     ///
     /// # Errors
     /// When there is no such document or language, or the document's encoding has no room for a character.
-    pub fn export(&self, document: DocumentId, language: &Language) -> Result<Vec<u8>> {
-        self.export_together(document, std::slice::from_ref(language))
+    pub fn export(
+        &self,
+        document: DocumentId,
+        language: &Language,
+        unconfirmed: Unconfirmed,
+    ) -> Result<Vec<u8>> {
+        self.export_together(document, std::slice::from_ref(language), unconfirmed)
     }
 
     /// The document with the translations into all of these languages in it: a table with a column for each.
     ///
     /// # Errors
     /// As [`Self::export`]; and for more than one language when the document has no place for them.
-    pub fn export_together(&self, document: DocumentId, languages: &[Language]) -> Result<Vec<u8>> {
+    pub fn export_together(
+        &self,
+        document: DocumentId,
+        languages: &[Language],
+        unconfirmed: Unconfirmed,
+    ) -> Result<Vec<u8>> {
+        self.write(document, languages, unconfirmed, |language| {
+            self.segments(document, language)
+        })
+    }
+
+    /// The document with made-up translations of all its texts, and the ones that are longer than they may be. Nothing
+    /// in the project changes.
+    ///
+    /// # Errors
+    /// As [`Self::export_together`].
+    pub fn pseudo(
+        &self,
+        document: DocumentId,
+        languages: &[Language],
+        how: Pseudo,
+    ) -> Result<(Vec<u8>, Vec<TooLong>)> {
+        let maker = Maker::new(how)?;
+        let mut documents = self.documents()?.into_iter();
+        let name = documents.find(|d| d.id == document);
+        let name = name.map(|d| d.name).unwrap_or_default();
+        let too_long = RefCell::new(Vec::new());
+        let bytes = self.write(document, languages, Unconfirmed::Translation, |language| {
+            let mut segments = self.segments(document, language)?;
+            for (i, s) in segments.iter_mut().enumerate() {
+                (s.draft, s.origin, s.confirmed) = (None, None, [None, None, None]);
+                // it says how many plural forms there are, and must stay true
+                if s.header {
+                    s.translation = None;
+                    continue;
+                }
+                let new = maker.of(&s.source);
+                let length = new.length();
+                let most = s
+                    .max_length
+                    .filter(|&m| usize::try_from(m).is_ok_and(|m| length > m));
+                if let Some(most) = most {
+                    too_long.borrow_mut().push(TooLong {
+                        document: name.clone(),
+                        number: i + 1,
+                        language: language.clone(),
+                        source: s.source.clone(),
+                        length,
+                        most,
+                    });
+                }
+                s.translation = Some(new);
+            }
+            Ok(segments)
+        })?;
+        Ok((bytes, too_long.into_inner()))
+    }
+
+    /// The document with these segments in it.
+    fn write(
+        &self,
+        document: DocumentId,
+        languages: &[Language],
+        unconfirmed: Unconfirmed,
+        segments: impl Fn(&Language) -> Result<Vec<Segment>>,
+    ) -> Result<Vec<u8>> {
         let options = self.options(document)?;
         let (format, bytes) = self.db.query_row(
             "SELECT format, bytes FROM documents WHERE id = ?",
@@ -48,7 +142,8 @@ impl Project {
             return Err(Error::new("export.one", &[]));
         }
         languages.iter().try_fold(bytes, |bytes, language| {
-            let changes = self.changes(document, format, language)?;
+            let changes =
+                self.changes(document, format, language, segments(language)?, unconfirmed)?;
             format.write(&bytes, &options, language, &changes)
         })
     }
@@ -71,12 +166,17 @@ impl Project {
         document: DocumentId,
         format: Format,
         language: &Language,
+        mut segments: Vec<Segment>,
+        unconfirmed: Unconfirmed,
     ) -> Result<Changes> {
         let target = self.target(language)?;
         let units = self.units(document, target)?;
         let places = self.places(document)?;
-        let segments = self.segments(document, language)?;
         let levels = format.has_levels();
+        for s in &mut segments {
+            let guess = units.get(&s.unit).and_then(|u| u.file.as_ref());
+            as_exported(s, guess.map(|(text, _)| text), unconfirmed);
+        }
         let mut changes = Changes::new();
         for of_unit in segments.chunk_by(|a, b| a.unit == b.unit) {
             let Some(unit) = of_unit.first().and_then(|s| units.get(&s.unit)) else {
@@ -127,6 +227,31 @@ impl Project {
             Ok((r.get(0)?, (from_place(r.get(1)?), from_place(r.get(2)?))))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+/// Leaves in a segment the translation that goes in the file.
+fn as_exported(s: &mut Segment, file: Option<&Text>, unconfirmed: Unconfirmed) {
+    let confirmed = s.confirmed.iter().any(Option::is_some);
+    match unconfirmed {
+        Unconfirmed::Translation => {
+            // a guess of the file that nobody touched stays the guess it is there
+            let draft = s.draft.take().filter(|d| {
+                let guess = s.translation.is_none() && s.origin == Some(Origin::File);
+                !(guess && file.is_some_and(|f| f.chars().contains(d.chars())))
+            });
+            if let Some(draft) = draft.filter(|d| s.translation.as_ref() != Some(d)) {
+                s.translation = Some(draft).filter(|d| !d.is_empty());
+                s.origin = Some(Origin::Typed);
+                s.confirmed = [None, None, None];
+            }
+        }
+        Unconfirmed::Source => {
+            s.draft = None;
+            if !confirmed && s.origin != Some(Origin::File) {
+                s.translation = None;
+            }
+        }
     }
 }
 

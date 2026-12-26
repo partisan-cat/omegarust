@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use omegaq_core::{
     Language, Text,
     formats::{Format, Options, Unit},
-    project::{Cutting, Origin, Project},
+    project::{Cutting, Origin, Project, Unconfirmed},
     segmentation::{self, RulesFile, srx},
     workflow::{Role, Step},
 };
@@ -313,7 +313,11 @@ fn files_come_back_as_they_were_and_translated_as_in_java() {
             .add_document(name, &bytes, &Options::default(), &Cutting::Sentences)
             .unwrap()
             .id;
-        assert_eq!(p.export(id, &language), Ok(bytes.clone()), "{name}");
+        assert_eq!(
+            p.export(id, &language, Unconfirmed::Translation),
+            Ok(bytes.clone()),
+            "{name}"
+        );
         let texts: Vec<_> = p
             .segments(id, &language)
             .unwrap()
@@ -328,7 +332,7 @@ fn files_come_back_as_they_were_and_translated_as_in_java() {
         let role = Role::Works(Step::Translator);
         p.register_all(&language, role, Origin::Program, texts)
             .unwrap();
-        let mine = p.export(id, &language).unwrap();
+        let mine = p.export(id, &language, Unconfirmed::Translation).unwrap();
         let format = Format::of(&path, &bytes).unwrap();
         let again = said(format, &mine);
         assert_eq!(again.len(), said(format, &bytes).len(), "{name}");

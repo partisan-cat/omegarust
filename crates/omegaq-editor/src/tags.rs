@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Texts of the core in the toolkit's text box: the tags as blocks, their short names, and back.
+//! The tags as blocks in the toolkit's text box, and their short names. [`crate::faces`] puts a text in the box.
 
-use gpui_kit::{
-    SharedString,
-    component::input::{InlineToken, InputContent},
-};
-use omegaq_core::{Language, Tag, TagKind, Text, text::Piece};
+use gpui_kit::{SharedString, component::input::InlineToken};
+use omegaq_core::{Language, Tag, TagKind, Text};
 
 /// The name of the blocks that are no tags: tab characters.
 pub const TAB: &str = "tab";
@@ -15,6 +12,7 @@ pub const TAB: &str = "tab";
 pub fn label(tag: &Tag, short: bool) -> String {
     let n = tag.number;
     match tag.kind {
+        TagKind::Literal | TagKind::Marked if tag.is_break() => "\\n".to_owned(),
         TagKind::Literal | TagKind::Marked => tag.code.clone(),
         _ if !short => tag.code.clone(),
         TagKind::Open | TagKind::Begin => format!("{n}▸"),
@@ -33,44 +31,6 @@ pub fn name(tag: &Tag) -> String {
 pub fn token(tag: &Tag, short: bool) -> InlineToken {
     let name = name(tag);
     InlineToken::new(name.clone(), name).with_label(label(tag, short))
-}
-
-/// A text for the box, its tags as blocks.
-pub fn content(text: &Text, short: bool) -> InputContent {
-    let mut c = InputContent::new(text.spelled());
-    let mut at = 0;
-    for piece in text.pieces() {
-        match piece {
-            Piece::Chars(s) => {
-                // a tab is drawn as a sign, or nobody would see it
-                for (i, _) in s.match_indices('\t') {
-                    let sign = InlineToken::new(TAB, "\t").with_label("⇥");
-                    if let Ok(with) = c.clone().with_token(at + i..at + i + 1, sign) {
-                        c = with;
-                    }
-                }
-                at += s.len();
-            }
-            Piece::Tag(tag) => {
-                let len = name(tag).len();
-                // one that the box cannot take as a block stays as text
-                if let Ok(with) = c.clone().with_token(at..at + len, token(tag, short)) {
-                    c = with;
-                }
-                at += len;
-            }
-        }
-    }
-    c
-}
-
-/// What is in the box. Tags are known by their names, whether they came as blocks, typed or pasted.
-pub fn read(value: &str, source: &Text, before: Option<&Text>) -> Text {
-    let mut known = source.clone();
-    if let Some(before) = before {
-        known.push_text(before);
-    }
-    Text::from_spelled(value, &known)
 }
 
 /// A name as it stands in the text: between right-to-left words an opening tag is on the right of what it holds, so
@@ -100,45 +60,6 @@ pub fn right_to_left(text: &Text, language: &Language) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn sample() -> Text {
-        let mut t = Text::from("Press ");
-        t.push_numbered(TagKind::Open, "<b>", 1);
-        t.push_str("Start");
-        t.push_numbered(TagKind::Close, "</b>", 1);
-        t.push_str(" ");
-        t.push_tag(TagKind::Alone, "<br/>");
-        t.push_tag(TagKind::Literal, "%s");
-        t
-    }
-
-    #[test]
-    fn into_the_box_and_back() {
-        let t = sample();
-        let c = content(&t, true);
-        let labels: Vec<_> = c
-            .tokens()
-            .iter()
-            .map(|t| t.token().label().to_string())
-            .collect();
-        assert_eq!(labels, ["1▸", "◂1", "2", "%s"]);
-        assert_eq!(read(c.text(), &t, None), t);
-        let whole = content(&t, false);
-        assert_eq!(whole.tokens()[0].token().label().as_ref(), "<b>");
-        assert_eq!(whole.text(), c.text());
-        let tab = content(&"a\tb".into(), true);
-        assert_eq!(tab.tokens().len(), 1);
-        assert_eq!(read(tab.text(), &t, None), "a\tb".into());
-    }
-
-    #[test]
-    fn a_tag_the_source_has_not_is_still_a_tag() {
-        let mut old = Text::from("x");
-        old.push_numbered(TagKind::Alone, "<hr/>", 9);
-        let t = read("x<x9/>%s", &sample(), Some(&old));
-        assert_eq!(t.tags().len(), 2);
-        assert_eq!(read("x<x9/>", &sample(), None).tags().len(), 0);
-    }
 
     #[test]
     fn arrows_and_direction() {

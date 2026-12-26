@@ -11,7 +11,7 @@ use super::{
     inline::{Sound, for_each_tag, sound},
     normal, xml,
 };
-use crate::{Language, Result, Tag, TagKind, Text};
+use crate::{Face, Language, Result, Tag, TagKind, Text, Turn};
 
 /// Elements that end a paragraph. All others, also those that nobody knows, stand in the text.
 const BLOCKS: [&str; 94] = [
@@ -378,6 +378,8 @@ struct Scan {
 #[derive(Default)]
 struct Open {
     pieces: Vec<Token>,
+    /// The block it started in: a heading is bold.
+    block: String,
 }
 
 fn decode(bytes: &[u8], options: &Options) -> Result<Decoded> {
@@ -484,6 +486,7 @@ fn scan(bytes: &[u8], options: &Options) -> Result<Scan> {
                 };
                 if block {
                     flush(&mut open, &mut scan, pre > 0);
+                    name.clone_into(&mut open.block);
                 }
                 for (attribute, r) in &attributes {
                     let read = ATTRIBUTES.contains(&attribute.as_str())
@@ -510,6 +513,7 @@ fn scan(bytes: &[u8], options: &Options) -> Result<Scan> {
             Kind::End => {
                 if block {
                     flush(&mut open, &mut scan, pre > 0);
+                    open.block.clear();
                 }
                 if matches!(name, "pre" | "textarea") {
                     pre = pre.saturating_sub(1);
@@ -540,6 +544,8 @@ fn flush(open: &mut Open, scan: &mut Scan, pre: bool) {
     {
         return;
     }
+    let bold = ["h1", "h2", "h3", "h4", "h5", "h6", "th"].contains(&open.block.as_str());
+    let mut face = if bold { Face::BOLD } else { Face::PLAIN };
     // each start with its end
     let mut pairs: Vec<Option<usize>> = pair(&pieces);
     loop {
@@ -551,6 +557,10 @@ fn flush(open: &mut Open, scan: &mut Scan, pre: bool) {
         } else if outside(&pieces[last]) {
             0..last
         } else if pieces[first].kind == Kind::Start && pairs[first] == Some(last) {
+            // what is around all of it is no tag, but it is seen
+            if let Some(turn) = Turn::of_code(&text[pieces[first].place.clone()]) {
+                face = turn.turned(face);
+            }
             first + 1..last
         } else if first > 0 || last + 1 < pieces.len() {
             first..last + 1
@@ -626,10 +636,41 @@ fn flush(open: &mut Open, scan: &mut Scan, pre: bool) {
     scan.units.push((
         Unit {
             source: source.composed(),
+            face,
             ..Unit::default()
         },
         Place::Text(start..end, places),
     ));
+}
+
+/// The elements for a look that the source does not have.
+fn elements(turn: Turn, start: bool) -> String {
+    let normal = [
+        (Face::BOLD, "font-weight:normal"),
+        (Face::ITALIC, "font-style:normal"),
+        (
+            Face::UNDERLINED.and(Face::STRUCK),
+            "text-decoration:none;display:inline-block",
+        ),
+    ];
+    let normal: Vec<&str> = normal
+        .iter()
+        .filter(|(f, _)| !f.without(turn.off).has(*f))
+        .map(|(_, s)| *s)
+        .collect();
+    let mut names: Vec<&str> = Vec::new();
+    names.extend((!normal.is_empty()).then_some("span"));
+    let on = Face::ALL.iter().filter(|(f, _)| turn.on.has(*f));
+    names.extend(on.map(|(_, n)| *n));
+    if !start {
+        names.reverse();
+        return names.iter().map(|n| format!("</{n}>")).collect();
+    }
+    let opened = names.iter().map(|n| match *n {
+        "span" => format!("<span style=\"{}\">", normal.join(";")),
+        n => format!("<{n}>"),
+    });
+    opened.collect()
 }
 
 /// For each piece that is half of a pair, the other half.
@@ -705,9 +746,10 @@ pub(super) fn write(
         };
         let known: &[Tag] = unit.source.tags();
         let mut out = String::new();
-        for piece in sound(new, known) {
+        for piece in sound(new, known, true) {
             match piece {
                 Sound::Chars(s) | Sound::Literal(s) => escaped(&s, &scan, None, &mut out),
+                Sound::Face(turn, starts) => out.push_str(&elements(turn, starts)),
                 Sound::Tag(i) => {
                     // with the attributes that are translated
                     let at = &tags[i];
@@ -824,5 +866,39 @@ mod tests {
         assert!(out.ends_with(b"<p>&#23383;\xE1</p>"));
         let (units, _) = read(b"<p>\x93a\x94", &Options::default()).unwrap();
         assert_eq!(units[0].source.chars(), "“a”");
+    }
+
+    #[test]
+    fn how_a_page_looks() {
+        let page = "<h1>Title</h1><p><strong class=\"a\">All <i>of</i> it</strong></p><table><tr><th>Name<td>Price</table><p>Plain</p>";
+        let units = read(page.as_bytes(), &Options::default()).unwrap().0;
+        let faces: Vec<_> = units.iter().map(|u| u.face.names()).collect();
+        assert_eq!(faces, ["b", "b", "b", "", ""]);
+        // bold where the source has none, and not bold in bold
+        let mut new = Text::from("a ");
+        new.push_numbered(TagKind::Open, "<b s>", 5);
+        new.push_str("b");
+        new.push_numbered(TagKind::Close, "</b s>", 5);
+        let mut not = Text::default();
+        not.push_numbered(TagKind::Open, "<no-b>", 5);
+        not.push_str("T");
+        not.push_numbered(TagKind::Close, "</no-b>", 5);
+        let change = super::super::Change::of;
+        let changes = Changes::from([
+            (units[4].key.clone(), change(new)),
+            (units[0].key.clone(), change(not)),
+        ]);
+        let out = write(
+            page.as_bytes(),
+            &Options::default(),
+            &"es".parse().unwrap(),
+            &changes,
+        );
+        let out = String::from_utf8(out.unwrap()).unwrap();
+        assert!(out.ends_with("<p>a <b><s>b</s></b></p>"), "{out}");
+        assert!(
+            out.starts_with("<h1><span style=\"font-weight:normal\">T</span></h1>"),
+            "{out}"
+        );
     }
 }

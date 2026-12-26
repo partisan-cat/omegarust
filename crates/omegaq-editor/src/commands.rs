@@ -45,6 +45,11 @@ pub enum Command {
     Analyse,
     MarkTags,
     MatchColumn,
+    Bold,
+    Italic,
+    Underline,
+    Faces,
+    Pseudo,
 }
 
 /// The action that every key and menu item sends.
@@ -79,7 +84,7 @@ const fn about(
     }
 }
 
-const ALL: [About; 33] = [
+const ALL: [About; 38] = [
     about(Command::Confirm, "confirm", "ctrl-enter", "circle-check"),
     about(
         Command::TakeBack,
@@ -143,6 +148,12 @@ const ALL: [About; 33] = [
     about(Command::Analyse, "analyse", "", "chart-column"),
     about(Command::MarkTags, "mark_tags", "", "tags"),
     about(Command::MatchColumn, "match_column", "", "percent"),
+    // Ctrl+B goes to the next segment that is not confirmed, as in the Java version
+    about(Command::Bold, "bold", "ctrl-shift-b", "bold"),
+    about(Command::Italic, "italic", "ctrl-shift-i", "italic"),
+    about(Command::Underline, "underline", "ctrl-shift-u", "underline"),
+    about(Command::Faces, "faces", "", "type"),
+    about(Command::Pseudo, "pseudo", "", "flask-conical"),
 ];
 
 impl Command {

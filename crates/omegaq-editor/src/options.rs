@@ -78,6 +78,33 @@ impl Editor {
                     .ok();
                 }
             });
+        let faces = Switch::new("faces")
+            .checked(self.settings.faces)
+            .accessibility_label(t("command.faces"))
+            .on_change({
+                let this = this.clone();
+                move |on, _, cx| {
+                    this.update(cx, |this, cx| {
+                        this.settings.faces = *on;
+                        this.save_settings(cx);
+                    })
+                    .ok();
+                }
+            });
+        let unconfirmed = RadioGroup::vertical("unconfirmed")
+            .child(Radio::new("as-translated").label(t("settings.unconfirmed.translation")))
+            .child(Radio::new("as-source").label(t("settings.unconfirmed.source")))
+            .selected_index(Some(usize::from(self.settings.only_confirmed)))
+            .on_change({
+                let this = this.clone();
+                move |i, _, cx| {
+                    this.update(cx, |this, cx| {
+                        this.settings.only_confirmed = *i == 1;
+                        this.save_settings(cx);
+                    })
+                    .ok();
+                }
+            });
         let size = self.settings.text_size;
         let step = |id: &'static str, label: &'static str, name: String, by: f32| {
             Button::new(id)
@@ -195,6 +222,17 @@ impl Editor {
                         t("settings.tab"),
                         String::new(),
                         tab.into_any_element(),
+                    ))
+                    .child(line(
+                        t("command.faces"),
+                        t("settings.faces.help"),
+                        faces.into_any_element(),
+                    ))
+                    .child(title("settings.export"))
+                    .child(line(
+                        t("settings.unconfirmed"),
+                        t("settings.unconfirmed.help"),
+                        unconfirmed.into_any_element(),
                     ))
                     .child(title("settings.rtl"))
                     .child(line(

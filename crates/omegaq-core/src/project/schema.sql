@@ -1,4 +1,4 @@
--- OmegaQ project file, version 2. Texts are UTF-8; places in them are counted in bytes; times are milliseconds since
+-- OmegaQ project file, version 3. Texts are UTF-8; places in them are counted in bytes; times are milliseconds since
 -- 1970 (UTC). A text has U+FFFC where a tag is, and its tags are JSON beside it (see text.rs).
 
 CREATE TABLE project (
@@ -67,6 +67,7 @@ CREATE TABLE units (
     notes      TEXT,
     max_length INTEGER,
     cut        INTEGER NOT NULL,       -- 1: the file itself cut it, so it is not joined or split
+    look       TEXT,                   -- how all of it looks: "b i" (face.rs)
     UNIQUE (document, key)
 );
 CREATE INDEX units_in_order ON units (document, position);

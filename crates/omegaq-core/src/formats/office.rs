@@ -5,6 +5,7 @@
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
+    rc::Rc,
 };
 
 use super::{
@@ -14,11 +15,12 @@ use super::{
     memoq::set,
     normal,
     package::{self, Package},
-    runs::{Dialect, Paragraph},
+    runs::{Around, Dialect, Paragraph},
+    styles::Styles,
     tree::Tree,
     xml::{self, attribute_place, escape, escape_attribute, unescaped},
 };
-use crate::{Language, Result, Text};
+use crate::{Language, Result, TagKind, Text, text::Piece};
 
 /// A part to read.
 struct Part {
@@ -29,6 +31,8 @@ struct Part {
     layout: bool,
     /// A picture of the texts of other parts, made by the program: it gets the same translations.
     echo: bool,
+    /// Those of the document.
+    styles: Option<Rc<Styles>>,
 }
 
 /// What a unit is in its part.
@@ -128,10 +132,13 @@ fn parts(package: &mut Package<'_>, format: Format) -> Result<Vec<Part>> {
         place: place.to_owned(),
         layout: false,
         echo: false,
+        styles: None,
     };
     if format == Format::Word {
         let main = main_part(package, "word/document.xml")?;
         let mut others = related(package, &main)?;
+        let styles = others.iter().find(|r| r.kind == "styles");
+        let styles = styles.map(|r| r.name.clone());
         others.sort_by_key(|r| number(&r.name));
         out.push(part(&main, ""));
         for kind in ["footnotes", "endnotes", "header", "footer"] {
@@ -140,6 +147,16 @@ fn parts(package: &mut Package<'_>, format: Format) -> Result<Vec<Part>> {
             }
         }
         graphics(package, &main, "", &mut out)?;
+        // without them the texts are the same, but no heading looks bold
+        let read = |package: &mut Package<'_>| {
+            let bytes = package.part(&styles?).ok()??;
+            let file = xml::decode(&bytes).ok()?;
+            Some(Rc::new(Styles::read(&Tree::new(&file.text).ok()?)))
+        };
+        let styles = read(package);
+        for part in &mut out {
+            part.styles.clone_from(&styles);
+        }
     } else {
         let main = main_part(package, "ppt/presentation.xml")?;
         let of = related(package, &main)?;
@@ -202,6 +219,7 @@ fn graphics(package: &mut Package<'_>, name: &str, place: &str, out: &mut Vec<Pa
                 place: place.to_owned(),
                 layout: false,
                 echo,
+                styles: None,
             });
         }
     }
@@ -280,13 +298,18 @@ fn found(tree: &Tree<'_>, part: &Part) -> Vec<Found> {
             continue;
         }
         count += 1;
-        let Some(p) = Paragraph::read(tree, id, dialect) else {
+        let around = Around {
+            styles: part.styles.as_deref().filter(|_| dialect == Dialect::Word),
+            ..Around::default()
+        };
+        let Some(p) = Paragraph::read(tree, id, dialect, around) else {
             continue;
         };
         out.push(Found {
             unit: Unit {
                 key: format!("{}#{count}", part.name),
                 source: p.source.clone(),
+                face: p.face(),
                 notes: note(&part.place),
                 ..Unit::default()
             },
@@ -301,6 +324,16 @@ fn found(tree: &Tree<'_>, part: &Part) -> Vec<Found> {
         });
     }
     out
+}
+
+/// What tells whether two texts are the same: also when a part of one of them is bold or has another font.
+fn words(text: &Text) -> String {
+    let of = |p: Piece<'_>| match p {
+        Piece::Chars(s) => s.to_owned(),
+        Piece::Tag(t) if matches!(t.kind, TagKind::Open | TagKind::Close) => String::new(),
+        Piece::Tag(t) => t.code.clone(),
+    };
+    text.pieces().map(of).collect()
 }
 
 /// An alternative text that is only the name of the picture's file.
@@ -332,7 +365,7 @@ fn originals(package: &mut Package<'_>, parts: &[Part]) -> Result<HashSet<String
             for f in found {
                 any |= f.echo;
                 if !f.echo {
-                    out.insert(f.unit.source.written());
+                    out.insert(words(&f.unit.source));
                 }
             }
             Ok(())
@@ -359,7 +392,7 @@ fn each(
     let mut found = found(&tree, part);
     if let Some(originals) = originals {
         for f in &mut found {
-            f.echo &= originals.contains(&f.unit.source.written());
+            f.echo &= originals.contains(&words(&f.unit.source));
         }
     }
     then(&file, &tree, found)
@@ -397,7 +430,7 @@ fn part_with(
             && let Some(new) = replaced(&f.unit, changes)
         {
             echoes
-                .entry(f.unit.source.written())
+                .entry(words(&f.unit.source))
                 .or_insert_with(|| new.clone());
         }
     }
@@ -411,7 +444,7 @@ fn part_with(
     units.sort_by_key(|f| std::cmp::Reverse(start(f)));
     for f in &units {
         let new = if f.echo {
-            echoes.get(&f.unit.source.written())
+            echoes.get(&words(&f.unit.source))
         } else {
             replaced(&f.unit, changes)
         };

@@ -6,11 +6,12 @@ use std::{collections::HashMap, ffi::OsString, path::PathBuf};
 use crate::{commands::Failure, text};
 
 /// Options with a value after them.
-const WITH_VALUE: [&str; 17] = [
+const WITH_VALUE: [&str; 18] = [
     "from",
     "to",
     "name",
     "rules",
+    "longer",
     "as",
     "out",
     "person",

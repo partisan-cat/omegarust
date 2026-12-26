@@ -467,12 +467,13 @@ pub(super) fn write(bytes: &[u8], changes: &Changes) -> Result<Vec<u8>> {
             let mut known = unit.source.tags().to_vec();
             known.extend(unit.target.iter().flat_map(|t| t.tags().iter().cloned()));
             let mut out = String::new();
-            for piece in new.map(|t| sound(t, &known)).unwrap_or_default() {
+            for piece in new.map(|t| sound(t, &known, false)).unwrap_or_default() {
                 match piece {
                     Sound::Chars(s) | Sound::Literal(s) => {
                         escape(&s, |c| scan.file.has(c), &mut out);
                     }
                     Sound::Tag(i) => out.push_str(&place.raw[i]),
+                    Sound::Face(..) => {}
                 }
             }
             let element = format!("<target xml:space=\"preserve\">{out}</target>");

@@ -96,6 +96,7 @@ fn nothing_crashes_the_readers() {
     for (name, times) in [
         ("corners.po", 1500),
         ("corners.xlf", 1500),
+        ("two.xlf", 1500),
         ("plural-context.po", 1500),
         ("tags.xlf", 1500),
         ("android.xml", 1500),

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! XLIFF 1.0 to 1.2.
+//! XLIFF 1.0 to 1.2; what is inside the texts, and which version a file is, for all versions.
 //!
 //! The file is read with the place of everything in it, and only the `<target>` of changed units is written.
 
@@ -75,7 +75,7 @@ struct Open {
     notes: Vec<String>,
 }
 
-fn wrong(e: &dyn std::fmt::Display) -> Error {
+pub(super) fn wrong(e: &dyn std::fmt::Display) -> Error {
     Error::new("xliff.wrong", &[e])
 }
 
@@ -133,10 +133,6 @@ fn scan(bytes: &[u8]) -> Result<Scan> {
         match level.name.as_str() {
             "xliff" if stack.is_empty() => {
                 is_xliff = true;
-                let version = attribute(&e, "version").unwrap_or_default();
-                if version.starts_with('2') {
-                    return Err(Error::new("xliff.version", &[&version]));
-                }
             }
             "file" => files.push(FilePlace {
                 original: attribute(&e, "original").unwrap_or_default(),
@@ -288,8 +284,8 @@ fn finish(open: Open, text: &str, files: &[FilePlace]) -> Result<Option<(Unit, P
     Ok(Some((unit, place)))
 }
 
-struct Inline {
-    text: Text,
+pub(super) struct Inline {
+    pub text: Text,
     /// `<mrk mtype="seg">`: its `mid`, and where it is in the text.
     segments: Vec<(String, Range<usize>)>,
 }
@@ -312,7 +308,7 @@ enum What {
 }
 
 /// The text of a `<source>` or a `<target>`, its elements as tags.
-fn inline(code: &str, preserve: bool) -> Result<Inline> {
+pub(super) fn inline(code: &str, preserve: bool) -> Result<Inline> {
     let code = if preserve { code } else { unfolded(code) };
     let mut reader = Reader::from_str(code);
     // it was already seen that every element ends
@@ -378,7 +374,9 @@ fn inline(code: &str, preserve: bool) -> Result<Inline> {
         let what = if inside > 0 {
             What::Nothing
         } else {
+            // XLIFF 2 says at the end which start it is the end of
             let id = attribute(&e, "rid")
+                .or_else(|| attribute(&e, "startRef"))
                 .or_else(|| attribute(&e, "id"))
                 .unwrap_or_default();
             let mtype = attribute(&e, "mtype");
@@ -411,6 +409,18 @@ fn inline(code: &str, preserve: bool) -> Result<Inline> {
                     Some(n) => What::Whole(TagKind::Close, n),
                     None => What::Whole(TagKind::End, new()),
                 },
+                ("sc", _) => {
+                    let n = new();
+                    pairs.push((format!("sc {id}"), n));
+                    What::Whole(TagKind::Open, n)
+                }
+                ("ec", _) => match started(&mut pairs, "sc") {
+                    Some(n) => What::Whole(TagKind::Close, n),
+                    None => What::Whole(TagKind::End, new()),
+                },
+                ("mrk", _) if attribute(&e, "translate").as_deref() == Some("no") => {
+                    What::Whole(TagKind::Alone, new())
+                }
                 ("it", _) => {
                     let end = matches!(attribute(&e, "pos").as_deref(), Some("close" | "end"));
                     What::Whole(if end { TagKind::End } else { TagKind::Begin }, new())
@@ -516,7 +526,19 @@ fn spaces(s: &str, preserve: bool) -> String {
     out
 }
 
+/// Whether the file is XLIFF 2.
+fn is_two(text: &str) -> bool {
+    let start = text.find("<xliff").or_else(|| text.find(":xliff"));
+    let tag = start.map(|at| text[at..].split('>').next().unwrap_or_default());
+    tag.and_then(|t| attribute_place(t, "version").map(|r| t[r].trim_start().starts_with('2')))
+        .unwrap_or_default()
+}
+
 pub(super) fn read(bytes: &[u8]) -> Result<Contents> {
+    let file = xml::decode(bytes)?;
+    if is_two(&file.text) {
+        return super::xliff2::read(&file);
+    }
     let scan = scan(bytes)?;
     let of =
         |get: fn(&FilePlace) -> &Option<Language>| scan.files.iter().find_map(|f| get(f).clone());
@@ -528,7 +550,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Contents> {
 }
 
 /// A text as the file writes it.
-fn code_of(text: &Text, file: &Decoded) -> String {
+pub(super) fn code_of(text: &Text, file: &Decoded) -> String {
     let mut out = String::new();
     for piece in text.pieces() {
         match piece {
@@ -597,6 +619,10 @@ fn state(change: &Change) -> &'static str {
 }
 
 pub(super) fn write(bytes: &[u8], target: &Language, changes: &Changes) -> Result<Vec<u8>> {
+    let file = xml::decode(bytes)?;
+    if is_two(&file.text) {
+        return super::xliff2::write(bytes, &file, target, changes);
+    }
     let scan = scan(bytes)?;
     let text = scan.file.text.as_str();
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
@@ -683,7 +709,7 @@ pub(super) fn write(bytes: &[u8], target: &Language, changes: &Changes) -> Resul
 }
 
 /// The line end and the space before an element, if it starts a line.
-fn indent(text: &str, at: usize) -> &str {
+pub(super) fn indent(text: &str, at: usize) -> &str {
     let before = &text[..at];
     let line = before.trim_end_matches([' ', '\t']);
     let start = line.strip_suffix("\r\n").or(line.strip_suffix('\n'));
@@ -856,10 +882,6 @@ mod tests {
     #[test]
     fn files_that_are_something_else() {
         assert_eq!(read(b"<a/>").err().unwrap().key, "xliff.wrong");
-        assert_eq!(
-            read(b"<xliff version='2.0'/>").err().unwrap().key,
-            "xliff.version"
-        );
         assert!(read(b"<xliff><file></xliff>").is_err());
     }
 }

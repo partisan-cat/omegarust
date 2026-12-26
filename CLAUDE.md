@@ -66,3 +66,6 @@ Git's own data are in `C:\OmegaRust` (`tools/first-setup.cmd` set this up). Neve
   LibreOffice, not in Office, memoQ or Phrase yet. **Next: module 5**, once Guido has tried it with his own documents.
 - 2026-12-25: Guido put module 4 on GitHub and asked for a scroll bar that is about the whole document: done. Also `</>`
   (Unreal) is a tag, and a press beside the text of a cell opens it.
+- 2026-12-25: Guido checked PO, DOCX, XLSX, JSON, MQXLZ, HTML, XML and CSV on Windows: they work. At his request: XLIFF 2,
+  bold and italics as they look, line breaks as tags, pseudo-translation in the editor, and whether what is not confirmed
+  is exported. Seen on a virtual Linux screen and in LibreOffice, not on Windows yet. **Next: module 5.**

@@ -104,6 +104,17 @@ impl Text {
         }
     }
 
+    /// How many characters count for a length limit: without the tags and the marks of direction, as in Java. A line
+    /// break is one, also as a tag.
+    #[must_use]
+    pub fn length(&self) -> usize {
+        let of = |piece: Piece<'_>| match piece {
+            Piece::Chars(s) => s.chars().filter(|c| !is_direction(*c)).count(),
+            Piece::Tag(t) => usize::from(t.is_break()),
+        };
+        self.pieces().map(of).sum()
+    }
+
     /// Adds a tag; its number follows from the ones before it.
     pub fn push_tag(&mut self, kind: TagKind, code: &str) {
         let next = self.tags.iter().map(|t| t.number).max().unwrap_or(0) + 1;
@@ -371,6 +382,15 @@ impl Text {
         self
     }
 
+    /// The same text with every number higher by this much.
+    #[must_use]
+    pub fn numbered_from(mut self, before: u32) -> Self {
+        for tag in &mut self.tags {
+            tag.number = tag.number.saturating_add(before);
+        }
+        self
+    }
+
     /// Numbers the tags as they come; those that share a number keep sharing one.
     #[must_use]
     pub fn renumbered(mut self) -> Self {
@@ -387,6 +407,11 @@ impl Text {
         }
         self
     }
+}
+
+/// A character that only says in which direction the text around it goes.
+fn is_direction(c: char) -> bool {
+    matches!(c, '\u{61C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 /// What is wrong with a tag of a translation.
@@ -424,6 +449,12 @@ impl Text {
     /// Looks for missing, superfluous and misplaced tags in a translation of `source`.
     #[must_use]
     pub fn check_tags(&self, source: &Self) -> TagCheck {
+        self.check_tags_in(source, false)
+    }
+
+    /// The same. With `faces`, for a format that has them, bold and the like may also be where the source has none.
+    #[must_use]
+    pub fn check_tags_in(&self, source: &Self, faces: bool) -> TagCheck {
         let same = |a: &Tag, b: &Tag| {
             // "%s" is any "%s"
             a.kind == b.kind && a.code == b.code && (a.kind.is_text() || a.number == b.number)
@@ -433,6 +464,8 @@ impl Text {
         for (i, tag) in self.tags.iter().enumerate() {
             if let Some(at) = missing.iter().position(|t| same(t, tag)) {
                 missing.remove(at);
+            } else if faces && tag.turn().is_some_and(|t| t.whole) {
+                // one more
             } else if source.tags.iter().any(|t| same(t, tag)) {
                 out.wrong.push((i, TagProblem::TooMany));
             } else {
@@ -501,6 +534,12 @@ pub enum Piece<'a> {
 }
 
 impl Tag {
+    /// Whether it is a line break of the text.
+    #[must_use]
+    pub fn is_break(&self) -> bool {
+        self.kind.is_text() && self.code == "\n"
+    }
+
     fn spell(&self, out: &mut String) {
         let n = self.number;
         // writing to a String cannot fail
@@ -510,6 +549,8 @@ impl Tag {
             TagKind::Alone => write!(out, "<x{n}/>"),
             TagKind::Begin => write!(out, "<b{n}/>"),
             TagKind::End => write!(out, "<e{n}/>"),
+            // as itself it would be a line break again
+            TagKind::Literal | TagKind::Marked if self.is_break() => write!(out, "<n{n}/>"),
             TagKind::Literal | TagKind::Marked => write!(out, "{}", self.code),
         };
     }
