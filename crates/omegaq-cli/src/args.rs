@@ -6,11 +6,17 @@ use std::{collections::HashMap, ffi::OsString, path::PathBuf};
 use crate::{commands::Failure, text};
 
 /// Options with a value after them.
-const WITH_VALUE: [&str; 21] = [
+const WITH_VALUE: [&str; 29] = [
     "from",
     "to",
     "name",
     "rules",
+    "split",
+    "weights",
+    "template",
+    "library",
+    "split-after",
+    "never-after",
     "longer",
     "as",
     "out",
@@ -28,6 +34,8 @@ const WITH_VALUE: [&str; 21] = [
     "fields",
     "record",
     "encoding",
+    "kind",
+    "by",
 ];
 
 #[derive(Debug, Default)]

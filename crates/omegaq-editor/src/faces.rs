@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use gpui_kit::{
     FontStyle, FontWeight, HighlightStyle, StrikethroughStyle, UnderlineStyle,
-    component::input::{InlineToken, InputContent, TextDecoration},
+    component::input::{InlineToken, InputContent},
     px,
 };
 use omegaq_core::{Face, Tag, TagKind, Text, Turn, text::Piece};
@@ -215,11 +215,11 @@ pub fn style(face: Face) -> HighlightStyle {
 
 impl View {
     /// How the box draws its text. `base` is the look of all of it.
-    pub fn decorations(&self, base: Face) -> Vec<TextDecoration> {
+    pub fn styles(&self, base: Face) -> Vec<(Range<usize>, HighlightStyle)> {
         looks(&self.turns, self.value.len(), base)
             .into_iter()
             .filter(|(_, face)| !face.is_plain())
-            .map(|(range, face)| TextDecoration::new(range, style(face)))
+            .map(|(range, face)| (range, style(face)))
             .collect()
     }
 
@@ -247,6 +247,28 @@ impl View {
             place += long;
         }
         out.start..out.end.max(out.start)
+    }
+
+    /// The place in the box of a place in the text's characters: where what comes after it begins.
+    pub fn place_of(&self, text: &Text, at: usize) -> usize {
+        let (mut seen, mut place) = (0, 0);
+        let mut tags = self.places.iter();
+        for piece in text.pieces() {
+            let (long, wide) = match piece {
+                Piece::Chars(s) => (s.len(), s.len()),
+                Piece::Tag(tag) => {
+                    let shown = tags.next().copied().flatten().is_some();
+                    let wide = if shown { tags::name(tag).len() } else { 0 };
+                    (omegaq_core::text::PLACE.len_utf8(), wide)
+                }
+            };
+            if at < place + long {
+                return seen + (at - place.min(at)).min(wide);
+            }
+            seen += wide;
+            place += long;
+        }
+        seen
     }
 
     /// The look of the characters in a part of the box, or before the caret: what all of them have.
@@ -779,8 +801,8 @@ mod tests {
         assert_eq!(v.face_of(&(1..3), Face::PLAIN), Face::PLAIN);
         assert_eq!(v.face_of(&(3..3), Face::PLAIN), Face::BOLD);
         assert_eq!(v.face_of(&(2..2), Face::PLAIN), Face::PLAIN);
-        assert_eq!(v.decorations(Face::PLAIN).len(), 1);
-        assert_eq!(v.decorations(Face::ITALIC).len(), 3);
+        assert_eq!(v.styles(Face::PLAIN).len(), 1);
+        assert_eq!(v.styles(Face::ITALIC).len(), 3);
     }
 
     #[test]

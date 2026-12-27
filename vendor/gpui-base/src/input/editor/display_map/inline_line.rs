@@ -1,5 +1,8 @@
 //! A visual row whose offsets remain in source UTF-8 bytes.
-use gpui::{App, Pixels, Point, ShapedLine, SharedString, TextAlign, Window, point, px};
+use gpui::{
+    App, Bounds, Hsla, Pixels, Point, ShapedLine, SharedString, StrikethroughStyle, TextAlign, TextRun,
+    UnderlineStyle, Window, fill, point, px, size,
+};
 use std::{cell::OnceCell, ops::Range, rc::Rc};
 use unicode_bidi::{BidiClass, BidiInfo, Level, bidi_class};
 
@@ -19,6 +22,65 @@ pub(crate) struct InlineFragment {
     pub(crate) caret_before: bool,
     /// Whether the fragment reads right to left: its start is its right edge.
     pub(crate) rtl: bool,
+    /// OmegaQ: lines and background that are drawn over its whole width, and not by the run, whose glyphs may be
+    /// stored from right to left.
+    pub(crate) lines: Option<Box<FragmentLines>>,
+}
+
+/// See [`InlineFragment::lines`].
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FragmentLines {
+    underline: Option<UnderlineStyle>,
+    strikethrough: Option<StrikethroughStyle>,
+    background: Option<Hsla>,
+}
+
+impl FragmentLines {
+    /// Takes them out of a run.
+    pub(crate) fn taken_from(run: &mut TextRun) -> Option<Box<Self>> {
+        let color = run.color;
+        let lines = Self {
+            underline: run.underline.take().map(|u| UnderlineStyle {
+                color: Some(u.color.unwrap_or(color)),
+                ..u
+            }),
+            strikethrough: run.strikethrough.take().map(|s| StrikethroughStyle {
+                color: Some(s.color.unwrap_or(color)),
+                ..s
+            }),
+            background: run.background_color.take(),
+        };
+        let any = lines.underline.is_some()
+            || lines.strikethrough.is_some()
+            || lines.background.is_some();
+        any.then(|| Box::new(lines))
+    }
+
+    fn paint(
+        &self,
+        line: &ShapedLine,
+        origin: Point<Pixels>,
+        height: Pixels,
+        background: bool,
+        window: &mut Window,
+    ) {
+        if background {
+            if let Some(color) = self.background {
+                window.paint_quad(fill(Bounds::new(origin, size(line.width, height)), color));
+            }
+            return;
+        }
+        // where GPUI draws them
+        let baseline = (height - line.ascent - line.descent) / 2. + line.ascent;
+        if let Some(style) = &self.underline {
+            let y = baseline + line.descent * 0.618;
+            window.paint_underline(origin + point(px(0.), y), line.width, style);
+        }
+        if let Some(style) = &self.strikethrough {
+            let y = (line.ascent * 0.5 + baseline) * 0.5;
+            window.paint_strikethrough(origin + point(px(0.), y), line.width, style);
+        }
+    }
 }
 
 impl InlineFragment {
@@ -253,6 +315,7 @@ impl InputLine {
                 cells: Some(cells.clone()),
                 caret_before: false,
                 rtl: false,
+                lines: None,
             });
         }
         let shaped_width = shaped.width;
@@ -265,6 +328,7 @@ impl InputLine {
             cells: None,
             caret_before: false,
                 rtl: false,
+                lines: None,
         });
         if end < len {
             // Anchored on the cell grid (which the shaped window matches for a verified
@@ -278,6 +342,7 @@ impl InputLine {
                 cells: Some(cells.clone()),
                 caret_before: false,
                 rtl: false,
+                lines: None,
             });
         }
         let width = fragments.last().map_or(px(0.), |f| f.x + f.width);
@@ -343,6 +408,10 @@ impl InputLine {
                         for f in fragments {
                             if f.cells.is_some() {
                                 return None;
+                            }
+                            // what is shown between the characters is no place for the caret
+                            if f.range.is_empty() {
+                                continue;
                             }
                             match &f.text {
                                 Some(line) => {
@@ -531,6 +600,10 @@ impl InputLine {
                 };
                 for f in fragments {
                     if let Some(line) = &f.text {
+                        if let Some(lines) = &f.lines {
+                            let at = pos + point(offset + f.x, px(0.));
+                            lines.paint(line, at, height, background, window);
+                        }
                         paint(
                             line,
                             pos + point(offset + f.x, px(0.)),
@@ -565,6 +638,7 @@ mod line_levels_tests {
                 cells: None,
                 caret_before: false,
                 rtl: false,
+                lines: None,
             })
         };
         let mut at = 0;

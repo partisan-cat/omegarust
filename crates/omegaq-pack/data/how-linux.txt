@@ -1,0 +1,4 @@
+Start ./omegaq-editor. To have it in the menu of programs, run ./install.sh: it copies the program to ~/.local, without
+administrator rights. ./install.sh --remove takes it away again.
+
+omegaq is the same without windows, for the command line: ./omegaq help

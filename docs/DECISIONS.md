@@ -109,6 +109,11 @@ says otherwise. They are copied here one by one, when the module that needs them
   `%s` and its relatives do not take a space ("50% discount" has no tag), and `</>` belongs to the HTML rule too.
   Compared with Java on nine documents and 57 made-up lines: 6,652 matches of single rules and 7,134 tags of rules one after the
   other, all the same.
+- **One rule for both halves of a pair** (Guido, 2026-12-27): `[b]` and `[/b]`, `{b}` and `{/b}` are found by one ready-made rule, where
+  Java has two, so there are 39 now. An opening one that is never closed is a tag by itself (`[icon]`). A rule for one half
+  only can still be written. Java's rules, older projects and templates are read as they are, and their halves are joined.
+- **The rules have a window of their own** (Guido, 2026-12-27) when a project is made or documents are added: the page only says which ones
+  are on. In a project, *Tags in the texts...* is a page as before.
 - **Rules go from top to bottom**, and what would take a part of an earlier one's tag is left. A ready-made rule is put
   where it loses nothing: `{{name}}` before `{name}`, `<a href="{url}">` before `{url}`. One can move it.
 - **Pairs**: an opening and a closing tag of the same name have the same number, and the wrong order, or crossing, is
@@ -143,7 +148,7 @@ says otherwise. They are copied here one by one, when the module that needs them
 - **Analysis**: memoQ's bands, all documents together, so a text of one document is a repetition in the next. Words inside
   tags do not count (Java counted them), nor do no-break spaces as characters.
 - **TMX** in and out, any encoding; names and neighbours as memoQ writes them. A damaged file leaves the TM as it was.
-- **Not yet:** a TM editor and settings per TM (module 7); the tag weight and weighted words of the analysis (module 7);
+- **Not yet:** a TM editor and settings per TM (module 7);
   automatic insertion of the best match when a segment is opened.
 
 ## Everyday file formats (module 4, 2026-12-25)
@@ -246,6 +251,8 @@ says otherwise. They are copied here one by one, when the module that needs them
   - A new order begins at its first segment. An order by match rate turns the match column on and is made again when
     all rates are there.
 - **Find and replace** is a panel under the segments (Ctrl+F, Ctrl+H, F3). Only translations are changed.
+- **Find looks in three more places** if one ticks them (Guido, 2026-12-27): the inside of tags, comments and the notes of the file, and the
+  string ID with its context. As in Java, these are only found, never replaced. What is beside the text opens in its pane.
   - *Replace all* first lists every change, with ticks. What is locked, or confirmed by a later role, is in the list but
     cannot be ticked. The new texts are drafts, and one Undo takes all of them back.
   - No tag is ever lost: words with a tag in the middle of them are not found.
@@ -337,3 +344,140 @@ says otherwise. They are copied here one by one, when the module that needs them
 - It lives in a crate of its own, `omegaq-net`, the only one that uses the network. **Library**: `ureq` (MIT or Apache-2.0), without the
   parts for `https`.
 - With this, **module 5 is complete**, except for what Guido finds when he tries it.
+
+## Tracked changes and highlights (module 6, first part, 2026-12-26)
+
+- **As memoQ shows them**, and as Guido asked for the Java version (2026-10-14): what was added is underlined in the colour of
+  who did it, what was taken out stands struck through in its place; also in the open segment, while one types.
+- **What was taken out is never in the text**, also not in the open box: it is drawn between the letters. So it cannot be edited,
+  copied, counted, checked or exported by mistake. In Java it was a special character in the text, which had to be taken out
+  again in many places.
+- **Whose changes are tracked:** those of the reviewers, by default, as in Java. *Track changes* turns it on or off for the role
+  that works, and the project keeps it.
+- **By words**, with the rules of the Java version and these differences: what a person changes several times is one change, compared
+  with the text before their first one, so something typed and typed back is no change; one word for another is one change to
+  accept or reject; what one person added and another took out is known to be both.
+- **Accepting changes no text**, so confirmations stay. **Rejecting does**: the old text comes back as a draft. Both can be undone,
+  also for a whole document.
+- *Accept in document* is about the rows that the filter shows. The filter has two more states: *With tracked changes* and *With
+  highlights*.
+- Of a long part that was taken out, the text shows the beginning and the end; the pane has all of it.
+- **Highlights**: five colours, Alt+1 to Alt+5, Alt+0 for none, in the source too. Without a selection, the word at the cursor. They are
+  beside the text and never exported, except to a Word review file. When the text changes they are looked for again near their place.
+- The project file is version 6.
+
+## Review files (module 6, first part, 2026-12-26)
+
+- **Word, Excel, XLIFF 1.2, 2.0 and 2.2**, in the shape of the Java version. For the open document, for what the filter shows of it, or
+  for all documents, one file each, in a folder `review` beside the project. A file that is there is not written over: it may be
+  the one that came back.
+- **Word** has the tracked changes as Word's own, Word's tracking turned on, comments, highlights, and each tag locked; only the translations
+  can be changed. **Excel comes back too** (in Java it does not), with the texts only. **XLIFF** has each tag as a code with its own text; a
+  state in it confirms at the role of who imports.
+- **Rows are found by a hidden key**, whatever was done to the layout, and only if the segment still has the same source.
+- **What was changed here since the file was made is not written over**; those segments are listed by their numbers.
+- What comes back is a draft with tracked changes under the reviewer's name. Changes that the file does not track are under the
+  name of who imports.
+- A review file that is dropped on the window is imported, and not added as a document.
+- Checked by saving the files of two projects (9,504 segments) anew with LibreOffice: nothing came back changed. Word and Excel
+  themselves were not tried.
+
+## Views (module 6, second part, 2026-12-26)
+
+- **Segments of several documents as one list**, as in the Java version and memoQ. A view has only the ids of its segments: the work
+  stays in the documents, and nothing is copied.
+- **Personal** (Guido, 2026-10-27), and each is for one language. The PM's views for others come with the project manager's app.
+- Made from the documents one after the other, from repeated sources (one of each, or all), from a range of numbers of one document,
+  from what the filter shows, in its order, or from what *Find all* found.
+- *Make again* finds the segments again by the same choices. A view of segments that were found and listed keeps those.
+- Rows are numbered through the view; the pane and the status line say the document and the number there. *This document*, in exports
+  for example, is the document of the open segment. QA, pre-translation, find and review files work on the view.
+- A split segment stays in its views as two. Joining is only possible when the next segment of the document stands right after.
+- The project file is version 7.
+
+## Panes, layouts and keys (module 6, second part, 2026-12-26)
+
+- The parts of the side column are panes: closed, moved, beside the segments or under them, alone or together, one under the other or
+  as tabs. The lines between them are dragged. No dragging of panes themselves: each has a menu, which works with the keyboard too.
+- Three ready-made layouts, and own ones by name. They are the person's, not the project's.
+- The page with the keys looks for commands and keys. A key that another command has can be taken from it at once.
+- The window opens where it was, unless that is on no screen any more.
+
+## The inside of a tag (module 6, third part, 2026-12-26)
+
+- **F7 opens a box with one tag** (memoQ's *Edit inline tag*): the one at the cursor, or the next one that can be changed. In Java, F7 made
+  all tags of the segment plain text, where half a tag could be deleted.
+- **Only where the file takes it as it is**: HTML, Android, and what rules or the format mark in texts (`%s`, `{0}`). In Office documents a tag
+  only stands for something, and the tags of XLIFF, memoQ and Phrase files belong to the program that made them.
+- **Nothing that would break the file:** the element stays the same one, and the attributes must be written right. The end of a pair is not
+  changed: its beginning is.
+- A changed tag is no mistake: the row says it, and QA has a warning of its own for it ("Tags changed inside").
+- When a translation is edited, its own tags count, and not the source's with the same number. Before, a link that the document
+  itself had translated went back to the source's when somebody typed in the segment.
+
+## What people install (module 6, third part, 2026-12-26)
+
+- **Windows:** an installer (NSIS) for one person, without administrator rights, and a portable version: the same files, and `portable.txt`,
+  which makes the program keep everything in `OmegaQ data` beside itself. **Linux:** an archive with a small install script. **Mac:**
+  when the editor has been tried on one.
+- `crates/omegaq-pack` makes them, with the licences of all libraries. GitHub runs it for each version tag, installs, starts and uninstalls
+  the result on Windows, and puts the files in a draft that Guido publishes. See `RELEASING.md`.
+- Microsoft's C library is inside the program, so nothing else has to be installed.
+- **Not signed yet.** SignPath Foundation does it for nothing for public projects with a free licence: to be asked when the repository is
+  public.
+- **No updates by itself, and no question to the internet**: a button opens the page with the releases. The server (module 11) will say which
+  version its people should have.
+- The version is 0.6.0 for module 6; 1.0.0 is release 1.
+- The icon, an omega with the tail of a Q, was drawn for this version and is easily changed (`crates/omegaq-editor/data/icon.svg`).
+
+## Segmentation rules of one's own (module 7, first part, 2026-12-26)
+
+- When documents come in, they can have their own rules: the ready-made ones of the Java version, "split after" and "never split after" any
+  text, and regular expressions. A box shows at once how a text would be cut; it starts with a text of the first document.
+- "Never" goes before "split", and both before the rules for sentences, which can be left out.
+- **They are kept in the project** as an SRX file, for the documents that came in with them, so that the project cuts the same on any
+  computer. Sets with a name are the person's, for the next project.
+- As before, segments are not cut again once a document is in: remove the document and add it again.
+
+## The page of the project (module 7, first part, 2026-12-26)
+
+- **A language can come later.** All documents get it, with the segments of the import and the translations into it that their files have.
+  A table uses its column for that language, or gets a new one when it is exported.
+- A column "of the project's only language" becomes that language's own as soon as there is a second one. Otherwise the second
+  one would be written over the first.
+- **A removed document stays in the project file** with all its work until somebody deletes it for good. Its name is free, so the same
+  file can come in again, cut in another way.
+- Documents can have another name, with the same ending: the ending says what kind of file it is.
+- Progress is in segments, as in the status line; 100% only when it is all.
+- The project file is version 8.
+
+## Weighted words (module 7, first part, 2026-12-26)
+
+- The weights of the Java version, which are memoQ's: 0% for 101%, repetitions and 100%; 60% from 75 to 99%; 100% below. They can be
+  changed, and are the person's, not the project's.
+- A tag can count as some words among the added, edited and deleted ones (0 at first, as in Java).
+
+## The library, templates and new projects (module 7, second part, 2026-12-26)
+
+- **The library is a folder** (`OmegaQ Library` among the person's documents, or another one, which may be shared): `tm`, `terms` and
+  `templates`. The files are the usual ones; what is known about a TM or term base (languages, client, project, who made it) is in a
+  small JSON file beside it, as in Java. One that somebody puts there by hand works too.
+- **New projects get a TM and a term base for each language**, called `{project}-TM-{lang}` and `{project}-TB-{lang}` as in Java, unless
+  somebody turns that off; the next project does as the last one did. If the library has one of that name for these languages, it is used.
+- Confirmed translations go into the new TM; the ones that are used besides are only read. Without a new one, they go into the first.
+- **A template** has the languages, how documents are read and cut, tag rules, TMs and term bases, QA, length limits, tracked changes and
+  pre-translation. It is made from the form of a new project or from a project that works well.
+- A template decides which tags are marked; what else the program finds in the documents is only suggested.
+- The new project is one form in four steps, in any order, and it can be created from any of them. No step has to be seen.
+- What the library cannot give is said, and the project is made all the same.
+- Pre-translation can go through all languages at once.
+- **Not from Java's wizard:** deadlines, who does which step, automated actions and the Project Hub. They come with the project
+  manager's app (module 8) and the server.
+
+## Undo and roles (Guido's first tests, 2026-12-27)
+
+- **Undo takes back drafts too**, one step for each time that somebody was in the segment: not each saving, and nothing if the text ended
+  as it was. Inside the text box, Ctrl+Z goes back through the typing first. The history does not tell of drafts that were taken back.
+- **An earlier role may change what a later one has confirmed, if the project says so**: a tick in step 4 of a new project, on the
+  project's page and in templates. Usually it may not (as in Java). If the text changes, the later confirmations are taken back;
+  if the same text is confirmed again, they stay.

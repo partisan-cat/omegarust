@@ -24,6 +24,7 @@ use omegaq_core::{
 use crate::{
     editor::{Editor, Side},
     faces::view,
+    layout::Pane,
     matches::shown,
     texts::{t, tw},
 };
@@ -33,12 +34,60 @@ const MOST: usize = 5000;
 /// So many characters of a text are seen before the first place found.
 const BEFORE: usize = 30;
 
+/// What of a segment has the words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Of {
+    /// Its source or its translation, as the panel says.
+    Text,
+    /// A comment of a person.
+    Comment,
+    /// A note that came with the document.
+    Note,
+    /// Its name, ID or context.
+    Context,
+}
+
+impl Of {
+    fn name(self) -> String {
+        t(match self {
+            Self::Text => "find.in_text",
+            Self::Comment => "find.in_comment",
+            Self::Note => "find.in_note",
+            Self::Context => "find.in_context",
+        })
+    }
+
+    /// Where that is seen.
+    fn pane(self) -> Option<Pane> {
+        match self {
+            Self::Text => None,
+            Self::Comment => Some(Pane::Comments),
+            Self::Note | Self::Context => Some(Pane::Segment),
+        }
+    }
+}
+
+/// Where the piece of a text that is shown begins: a little before what was found, or that might not be seen.
+fn start_of(text: &Text, first: usize) -> usize {
+    let before = text.chars()[..first].char_indices().rev();
+    before.take(BEFORE).last().map_or(first, |(at, _)| at)
+}
+
+/// A place besides the text: what it is of, and what is written there.
+struct Beside {
+    of: Of,
+    text: Text,
+    hits: Vec<Hit>,
+}
+
 /// A segment where the words are.
 struct Line {
     document: usize,
-    place: usize,
+    /// From 1.
+    number: usize,
     segment: SegmentId,
     side: Side,
+    of: Of,
     text: Text,
     hits: Vec<Hit>,
     /// The role may change it.
@@ -65,6 +114,12 @@ pub struct Replacer {
     /// In the source and not in the translation.
     source: bool,
     everywhere: bool,
+    /// Also inside of tags, in comments and notes, and in the ID and the context.
+    tags: bool,
+    comments: bool,
+    context: bool,
+    /// The segment whose comments, notes or context were shown last: the search goes on after it.
+    beside: Option<SegmentId>,
     /// It is of one language and goes when another one is shown.
     list: Option<List>,
     _subscriptions: [Subscription; 2],
@@ -83,6 +138,32 @@ impl Replacer {
             whole_words: self.words,
             regex: self.regex,
         }
+    }
+
+    fn hits(&self, search: &Search, text: &Text) -> Vec<Hit> {
+        if self.tags {
+            search.hits_with_tags(text)
+        } else {
+            search.hits(text)
+        }
+    }
+
+    /// Where else the words are, of what is to be looked at.
+    fn beside(&self, search: &Search, s: &Segment, comments: &[String]) -> Vec<Beside> {
+        let mut all: Vec<(Of, &str)> = Vec::new();
+        if self.context {
+            all.extend([&s.name, &s.context].map(|c| (Of::Context, c.as_str())));
+        }
+        if self.comments {
+            all.extend(comments.iter().map(|c| (Of::Comment, c.as_str())));
+            all.extend(s.notes.iter().map(|n| (Of::Note, n.text.as_str())));
+        }
+        let found = all.into_iter().filter_map(|(of, text)| {
+            let text = Text::from(text);
+            let hits = search.hits(&text);
+            (!hits.is_empty()).then_some(Beside { of, text, hits })
+        });
+        found.collect()
     }
 
     fn side(&self) -> Side {
@@ -122,6 +203,10 @@ impl Editor {
                 regex: false,
                 source: side == Side::Source && !new,
                 everywhere: false,
+                tags: false,
+                comments: false,
+                context: false,
+                beside: None,
                 list: None,
                 _subscriptions: subscriptions,
             });
@@ -225,11 +310,16 @@ impl Editor {
         let Some((search, side)) = self.searcher(cx) else {
             return;
         };
-        let Some(o) = &self.open else {
+        let comments = self.comments_to_search(cx);
+        let (Some(o), Some(r)) = (&self.open, &self.replacer) else {
             return;
         };
         let (active, n) = (o.active, o.work.len());
-        let after = if o.side == side {
+        // all of this segment was looked at
+        let done = r.beside.is_some() && r.beside == o.work.get(active).map(|s| s.id);
+        let after = if done {
+            usize::MAX
+        } else if o.side == side {
             self.selected(side, cx).map_or(0, |r| r.end)
         } else {
             0
@@ -239,7 +329,7 @@ impl Editor {
             let Some(text) = self.text_of_row(row, side) else {
                 continue;
             };
-            let hits = search.hits(&text);
+            let hits = r.hits(&search, &text);
             let hit = hits.iter().find(|h| match step {
                 0 => h.range.start >= after,
                 // round, up to where it began
@@ -248,10 +338,67 @@ impl Editor {
             });
             if let Some(hit) = hit {
                 let range = hit.range.clone();
-                return self.select(row, side, &range, window, cx);
+                self.select(row, side, &range, window, cx);
+                if let Some(r) = &mut self.replacer {
+                    r.beside = None;
+                }
+                return;
+            }
+            let Some(s) = o.work.get(row).filter(|_| step > 0 || !done) else {
+                continue;
+            };
+            let of = comments.get(&s.id).map_or(&[][..], Vec::as_slice);
+            if let Some(found) = r.beside(&search, s, of).into_iter().next() {
+                let id = s.id;
+                if row != active {
+                    self.jump(row, window, cx);
+                }
+                if let Some(r) = &mut self.replacer {
+                    r.beside = Some(id);
+                }
+                return self.show_beside(&found, cx);
             }
         }
         self.say(t("find.none"), cx);
+    }
+
+    /// The comments, if they are to be looked at.
+    fn comments_to_search(&mut self, cx: &mut Context<Self>) -> HashMap<SegmentId, Vec<String>> {
+        let wanted = self.replacer.as_ref().is_some_and(|r| r.comments);
+        let read = self.open.as_ref().filter(|_| wanted);
+        let read = read.map(|o| o.work.all_comments());
+        read.and_then(|r| self.tell(r, cx)).unwrap_or_default()
+    }
+
+    /// Opens the pane with a comment, a note or the context, and says what was found there.
+    fn show_beside(&mut self, found: &Beside, cx: &mut Context<Self>) {
+        self.show_found_pane(found.of.pane(), cx);
+        let first = found.hits.first().map_or(0, |h| h.range.start);
+        let from = start_of(&found.text, first);
+        let all = found.text.chars();
+        let to = all[first..].char_indices().nth(80);
+        let to = to.map_or(all.len(), |(at, _)| first + at);
+        let dots = |on: bool| if on { "…" } else { "" };
+        let said = format!(
+            "{}{}{}",
+            dots(from > 0),
+            &all[from..to],
+            dots(to < all.len())
+        );
+        self.say(format!("{} {said}", found.of.name()), cx);
+    }
+
+    fn show_found_pane(&mut self, pane: Option<Pane>, cx: &mut Context<Self>) {
+        if let Some(pane) = pane {
+            let layout = &mut self.settings.layout;
+            layout.open(pane);
+            if let Some((dock, group, at)) = layout.place(pane)
+                && let Some(group) = layout.groups_mut(dock).get_mut(group)
+            {
+                group.at = at;
+            }
+            self.save_settings(cx);
+        }
     }
 
     /// Replaces what is selected, if it was found, and goes to the next one.
@@ -292,6 +439,12 @@ impl Editor {
         };
         let everywhere = self.replacer.as_ref().is_some_and(|r| r.everywhere);
         let side = if replace { Side::Target } else { side };
+        // only words of the translation can be replaced
+        let comments = if replace {
+            HashMap::new()
+        } else {
+            self.comments_to_search(cx)
+        };
         let Some(o) = &self.open else {
             return;
         };
@@ -303,36 +456,52 @@ impl Editor {
         let Some(segments) = self.tell(segments, cx) else {
             return;
         };
-        let Some(o) = &self.open else {
+        let (Some(o), Some(r)) = (&self.open, &self.replacer) else {
             return;
         };
-        for (document, place, s) in segments {
+        let mut beside = Vec::new();
+        for (document, number, s) in segments {
             let text = match side {
                 Side::Source => Some(&s.source),
                 Side::Target => s.target(),
             };
-            let Some(text) = text else {
-                continue;
-            };
-            let hits = search.hits(text);
-            if hits.is_empty() {
+            let hits = text.map(|t| {
+                if replace {
+                    search.hits(t)
+                } else {
+                    r.hits(&search, t)
+                }
+            });
+            let hits = hits.unwrap_or_default();
+            if !replace {
+                let of = comments.get(&s.id).map_or(&[][..], Vec::as_slice);
+                beside = r.beside(&search, &s, of);
+            }
+            if hits.is_empty() && beside.is_empty() {
                 continue;
             }
-            if list.lines.len() == MOST {
+            if list.lines.len() >= MOST {
                 list.more = true;
                 break;
             }
             let free = o.work.may_change(&s);
-            list.lines.push(Line {
+            let line = |of, text: Text, hits| Line {
                 document,
-                place,
+                number,
                 segment: s.id,
                 side,
-                text: text.clone(),
+                of,
+                text,
                 hits,
                 free,
                 ticked: free,
-            });
+            };
+            if let Some(text) = text.filter(|_| !hits.is_empty()) {
+                list.lines.push(line(Of::Text, text.clone(), hits));
+            }
+            for b in beside.drain(..) {
+                list.lines.push(line(b.of, b.text, b.hits));
+            }
         }
         if let Some(r) = &mut self.replacer {
             r.list = Some(list);
@@ -393,10 +562,16 @@ impl Editor {
             return;
         };
         let (document, segment, side) = (line.document, line.segment, line.side);
+        let of = line.of;
         let range = line.hits.first().map(|h| h.range.clone());
         list.at = Some(at);
         if self.go_to_segment(document, segment, window, cx) {
-            let row = self.open.as_ref().map(|o| o.active);
+            self.show_found_pane(of.pane(), cx);
+            let row = self
+                .open
+                .as_ref()
+                .map(|o| o.active)
+                .filter(|_| of == Of::Text);
             if let (Some(row), Some(range)) = (row, range) {
                 self.select(row, side, &range, window, cx);
             }
@@ -414,11 +589,15 @@ impl Editor {
         let Some(o) = &self.open else {
             return false;
         };
-        if document != o.work.document_index() {
-            let language = o.work.language().clone();
+        let view = o.work.view().is_some();
+        let here = document == o.work.document_index();
+        let language = o.work.language().clone();
+        let reveal = |this: &mut Self| this.open.as_mut().and_then(|o| o.work.reveal(segment));
+        let mut row = if view || here { reveal(self) } else { None };
+        if row.is_none() && (view || !here) {
             self.show_document(document, language, window, cx);
+            row = reveal(self);
         }
-        let row = self.open.as_mut().and_then(|o| o.work.reveal(segment));
         match row {
             Some(row) => {
                 self.view_changed();
@@ -445,6 +624,7 @@ impl Editor {
                         if let Some(r) = &mut this.replacer {
                             set(r, *on);
                             r.list = None;
+                            r.beside = None;
                         }
                         cx.notify();
                     })
@@ -539,6 +719,18 @@ impl Editor {
                             r.everywhere = on;
                         }))
                     }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .px_2()
+                    .pb(px(5.))
+                    .child(div().text_color(look.text2).child(t("find.also")))
+                    .child(choice("tags", r.tags, |r, on| r.tags = on))
+                    .child(choice("comments", r.comments, |r, on| r.comments = on))
+                    .child(choice("context", r.context, |r, on| r.context = on)),
             );
         if let Some(list) = &r.list {
             panel = panel.child(self.found_list(list, cx));
@@ -555,7 +747,10 @@ impl Editor {
             t("find.none")
         } else {
             let places: usize = list.lines.iter().map(|l| l.hits.len()).sum();
-            tw("find.count", &[&places, &n])
+            // a comment and its segment may both be there
+            let mut segments: Vec<SegmentId> = list.lines.iter().map(|l| l.segment).collect();
+            segments.dedup();
+            tw("find.count", &[&places, &segments.len()])
         };
         if list.more {
             summary = format!("{summary} {}", t("find.more"));
@@ -590,6 +785,19 @@ impl Editor {
                     .border_b_1()
                     .border_color(look.border)
                     .child(div().text_color(look.text2).child(summary))
+                    .when(!list.replace && n > 0, |d| {
+                        let ids = list.lines.iter().map(|l| l.segment);
+                        let mut ids: Vec<SegmentId> = ids.collect();
+                        ids.dedup();
+                        d.child(
+                            Button::new("found-view")
+                                .small()
+                                .label(t("find.view"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.begin_view(ids.clone(), window, cx);
+                                })),
+                        )
+                    })
                     .when(list.replace && n > 0, |d| {
                         d.child(
                             Button::new("replace-now")
@@ -612,16 +820,13 @@ impl Editor {
         let r = self.replacer.as_ref()?;
         let list = r.list.as_ref()?;
         let line = list.lines.get(i)?;
-        let mut place = (line.place + 1).to_string();
+        let mut place = line.number.to_string();
         if r.everywhere {
             let documents = self.open.as_ref()?.work.documents();
             let name = documents.get(line.document).map_or("", |d| d.name.as_str());
             place = format!("{name} {place}");
         }
-        // from a little before the first place, or it might not be seen
-        let first = line.hits.first()?.range.start;
-        let before = line.text.chars()[..first].char_indices().rev();
-        let from = before.take(BEFORE).last().map_or(first, |(at, _)| at);
+        let from = start_of(&line.text, line.hits.first()?.range.start);
         let mut pieces: Vec<(Part, Text)> = Vec::new();
         if from > 0 {
             pieces.push((Part::Same, "…".into()));
@@ -695,6 +900,14 @@ impl Editor {
                         .text_color(look.text3)
                         .child(place),
                 )
+                .when(line.of != Of::Text, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_color(look.text3)
+                            .child(line.of.name()),
+                    )
+                })
                 .child(
                     div()
                         .flex_1()

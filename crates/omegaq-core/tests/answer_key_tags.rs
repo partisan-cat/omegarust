@@ -10,15 +10,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use omegaq_core::{
     Text,
     formats::{
-        Mark, MarkKind,
+        Mark,
         detect::detect,
-        marks::{READY, spans},
+        marks::{READY, spans, whole_pairs},
     },
 };
 use serde_json::Value;
 
 /// These differ on purpose (see `ready.rs`).
 const OTHERS: [&str; 4] = ["printf", "named-percent", "ruby", "html"];
+
+/// One rule here for two of Java's.
+const PAIRS: [&str; 3] = ["square", "curly", "unreal"];
 
 fn strings(v: &Value) -> Vec<&str> {
     let all = v.as_array().unwrap().iter();
@@ -46,14 +49,26 @@ fn rules_find_what_they_find_in_java() {
         let texts = strings(&doc["texts"]);
 
         // each rule alone
-        for (ready, java) in READY.iter().zip(doc["rules"].as_array().unwrap()) {
+        let mut java = doc["rules"].as_array().unwrap().iter();
+        for ready in &READY {
+            // Java has a rule for each half of a pair
+            let halves = if PAIRS.contains(&ready.name) { 2 } else { 1 };
+            let java: Vec<&Value> = java.by_ref().take(halves).collect();
             let rule = Mark::from(ready).compiled().unwrap();
             for (i, text) in texts.iter().enumerate() {
                 let found = spans(text, [Some(&rule)]);
-                let found: Vec<&str> = found.iter().map(|s| &text[s.range.clone()]).collect();
-                let theirs = java["found"].get(i.to_string()).map(strings);
+                let mut found: Vec<&str> = found.iter().map(|s| &text[s.range.clone()]).collect();
+                let mut theirs: Vec<&str> = java
+                    .iter()
+                    .filter_map(|j| j["found"].get(i.to_string()))
+                    .flat_map(strings)
+                    .collect();
+                if halves > 1 {
+                    found.sort_unstable();
+                    theirs.sort_unstable();
+                }
                 if !OTHERS.contains(&ready.name) {
-                    assert_eq!(found, theirs.unwrap_or_default(), "{}: {text}", ready.name);
+                    assert_eq!(found, theirs, "{}: {text}", ready.name);
                     alone += found.len();
                 }
             }
@@ -86,7 +101,7 @@ fn rules_find_what_they_find_in_java() {
         }
 
         // what is suggested here
-        let of_java: BTreeMap<String, u64> = doc["suggestions"]
+        let halves: Vec<(String, u64)> = doc["suggestions"]
             .as_array()
             .unwrap()
             .iter()
@@ -106,6 +121,13 @@ fn rules_find_what_they_find_in_java() {
                 )
             })
             .collect();
+        let mut of_java: BTreeMap<String, u64> = BTreeMap::new();
+        for (pattern, n) in halves {
+            let whole = Mark::own(&pattern).map(|m| whole_pairs(vec![m]).remove(0));
+            *of_java
+                .entry(whole.map_or(pattern, |w| w.pattern))
+                .or_default() += n;
+        }
         // Java's signs for the file's own tags
         let all: Vec<Text> = texts
             .iter()
@@ -123,7 +145,6 @@ fn rules_find_what_they_find_in_java() {
                 };
                 suggested.push(format!("{name}: {known} {} {there:?}", s.found.tags));
             }
-            assert!(s.mark.kind != MarkKind::Auto || s.mark.name == "html");
         }
         for (pattern, n) in &of_java {
             if !ours.contains(pattern.as_str()) {
@@ -138,5 +159,5 @@ fn rules_find_what_they_find_in_java() {
     // looked at one by one: "% a" is no tag here; a rule that finds one sure tag is suggested; `<a href="https://...">`
     // is one tag; a "{" need not be escaped
     let real = suggested.iter().filter(|s| s.starts_with(char::is_numeric));
-    assert_eq!(real.count(), 14);
+    assert_eq!(real.count(), 12);
 }

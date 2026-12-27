@@ -10,6 +10,7 @@ use crate::{
     Error, Face, Language, Result, Text,
     formats::{Note, is_header},
     limits::{About, Room},
+    tracked::Tracked,
     workflow::{Confirmations, Step},
 };
 
@@ -36,6 +37,8 @@ pub struct Segment {
     pub translation: Option<Text>,
     /// What was typed and not confirmed.
     pub draft: Option<Text>,
+    /// The text that the cell shows, with its tracked changes, if it has any.
+    pub tracked: Option<Tracked>,
     pub origin: Option<Origin>,
     /// By the translator, reviewer 1 and reviewer 2.
     pub confirmed: [Option<Confirmed>; 3],
@@ -56,6 +59,8 @@ pub struct Segment {
     pub room: Room,
     /// The source that the file's translation was made for, if it has changed.
     pub previous: Option<String>,
+    /// The project lets an earlier role change what a later one has confirmed.
+    pub open_to_earlier: bool,
 }
 
 impl Segment {
@@ -68,6 +73,7 @@ impl Segment {
     #[must_use]
     pub fn confirmations(&self) -> Confirmations {
         Confirmations::from_steps(self.confirmed.each_ref().map(Option::is_some))
+            .open_to_earlier(self.open_to_earlier)
     }
 }
 
@@ -135,7 +141,7 @@ impl Project {
             "SELECT s.id, u.id, s.first, s.last, t.text, t.tags, t.draft, t.draft_tags, t.origin, \
              p1.name, t.at1, p2.name, t.at2, p3.name, t.at3, coalesce(t.locked, 0), coalesce(t.version, 0), \
              u.name, u.context, u.form, u.max_length, u.previous, u.source, u.tags, u.notes, \
-             NOT EXISTS (SELECT 1 FROM segments s2 WHERE s2.unit = u.id AND s2.first < s.first), u.key, u.look, coalesce(t.changed_at, 0), u.room, u.document \
+             NOT EXISTS (SELECT 1 FROM segments s2 WHERE s2.unit = u.id AND s2.first < s.first), u.key, u.look, coalesce(t.changed_at, 0), u.room, u.document, t.tracked \
              FROM units u JOIN segments s ON s.unit = u.id \
              JOIN document_languages d ON d.document = u.document AND d.language = ?1 \
              LEFT JOIN translations t ON t.segment = s.id AND t.language = ?1 \
@@ -156,6 +162,7 @@ impl Project {
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
             let mut one = segment(r, &mut units)?;
+            one.open_to_earlier = self.open_to_earlier;
             if !self.finder.is_empty() && !one.header {
                 let document: DocumentId = r.get(30)?;
                 let name = names.iter().find(|(id, _)| *id == document);
@@ -218,6 +225,22 @@ impl Project {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// What all comments in a language say, by their segments.
+    ///
+    /// # Errors
+    /// When the language is not of the project, or the file cannot be read.
+    pub fn all_comments(&self, language: &Language) -> Result<HashMap<SegmentId, Vec<String>>> {
+        let mut q = self
+            .db
+            .prepare_cached("SELECT segment, text FROM comments WHERE language = ? ORDER BY id")?;
+        let mut rows = q.query([self.target(language)?])?;
+        let mut out: HashMap<SegmentId, Vec<String>> = HashMap::new();
+        while let Some(r) = rows.next()? {
+            out.entry(r.get(0)?).or_default().push(r.get(1)?);
+        }
+        Ok(out)
+    }
+
     /// # Errors
     /// When the language is not of the project, or the file cannot be read.
     pub fn lqa_errors(&self, id: SegmentId, language: &Language) -> Result<Vec<LqaError>> {
@@ -266,6 +289,15 @@ fn optional_text(r: &Row<'_>, at: usize) -> Result<Option<Text>> {
     text_from(chars, tags.as_deref()).map(Some)
 }
 
+/// Tracked changes for the text that is there now: something else may have changed it, as rules for tags do.
+fn tracked_now(mut tracked: Tracked, now: Option<&Text>) -> Option<Tracked> {
+    let now = now.cloned().unwrap_or_default();
+    if tracked.text() != now {
+        tracked.change(&now, None);
+    }
+    tracked.has_changes().then_some(tracked)
+}
+
 fn segment(r: &Row<'_>, units: &mut Units) -> Result<Segment> {
     let unit: i64 = r.get(1)?;
     let (whole, notes) = match units.entry(unit) {
@@ -286,13 +318,20 @@ fn segment(r: &Row<'_>, units: &mut Units) -> Result<Segment> {
             _ => None,
         })
     };
+    let (translation, draft) = (optional_text(r, 4)?, optional_text(r, 6)?);
+    let now = draft.as_ref().or(translation.as_ref());
+    let tracked = r
+        .get::<_, Option<String>>(31)?
+        .and_then(|json| Tracked::from_json(&json))
+        .and_then(|t| tracked_now(t, now));
     Ok(Segment {
         id: r.get(0)?,
         unit,
         starts: r.get(25)?,
         source: whole.slice(from_place(r.get(2)?)..from_place(r.get(3)?)),
-        translation: optional_text(r, 4)?,
-        draft: optional_text(r, 6)?,
+        translation,
+        draft,
+        tracked,
         origin: r
             .get::<_, Option<String>>(8)?
             .map(|o| Origin::from_name(&o))
@@ -312,6 +351,8 @@ fn segment(r: &Row<'_>, units: &mut Units) -> Result<Segment> {
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default(),
         previous: r.get(21)?,
+        // the project says it
+        open_to_earlier: false,
         face: r
             .get::<_, Option<String>>(27)?
             .map(|names| Face::of_names(&names))

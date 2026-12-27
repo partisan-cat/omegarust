@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The ready-made rules of what becomes a tag, those of OmegaQ's Java version (`CommonRegexRules`).
+//! The ready-made rules of what becomes a tag, those of OmegaQ's Java version (`CommonRegexRules`). Where Java has one
+//! rule for the opening tags and another for the closing ones, there is one for both here.
 
 use super::marks::MarkKind;
 
@@ -50,7 +51,7 @@ pub struct Ready {
     pub sure: bool,
 }
 
-pub const READY: [Ready; 42] = [
+pub const READY: [Ready; 39] = [
     Ready {
         name: "braces",
         group: Group::Placeholders,
@@ -198,52 +199,28 @@ pub const READY: [Ready; 42] = [
         sure: true,
     },
     Ready {
-        name: "square-open",
+        name: "square",
         group: Group::Markup,
-        example: "[b]  [color=red]  [url=http://x]",
-        pattern: r"\[[A-Za-z][A-Za-z0-9_]*(=[^\[\]]*)?\]",
-        kind: MarkKind::Opening,
+        example: "[b]  [/b]  [color=red]  [url=http://x]",
+        pattern: r"\[/?[A-Za-z][A-Za-z0-9_]*(=[^\[\]]*)?\]",
+        kind: MarkKind::Auto,
         sure: false,
     },
     Ready {
-        name: "square-close",
+        name: "curly",
         group: Group::Markup,
-        example: "[/b]  [/color]",
-        pattern: r"\[/[A-Za-z][A-Za-z0-9_]*\]",
-        kind: MarkKind::Closing,
+        example: "{b}  {/b}  {color=#f00}  {size=+10}",
+        pattern: r"\{/?[a-z]+(?:=[^{}]*)?\}",
+        kind: MarkKind::Auto,
         sure: false,
-    },
-    Ready {
-        name: "curly-open",
-        group: Group::Markup,
-        example: "{b}  {color=#f00}  {size=+10}",
-        pattern: r"\{[a-z]+(?:=[^{}]*)?\}",
-        kind: MarkKind::Opening,
-        sure: false,
-    },
-    Ready {
-        name: "curly-close",
-        group: Group::Markup,
-        example: "{/b}  {/color}",
-        pattern: r"\{/[a-z]+\}",
-        kind: MarkKind::Closing,
-        sure: true,
     },
     Ready {
         name: "unreal",
         group: Group::Markup,
-        example: "<RichText.Bold>  <Emphasis>",
-        pattern: r"<[A-Z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*>",
-        kind: MarkKind::Opening,
+        example: "<RichText.Bold>  <Emphasis>  </>",
+        pattern: r"</>|<[A-Z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*>",
+        kind: MarkKind::Auto,
         sure: false,
-    },
-    Ready {
-        name: "unreal-end",
-        group: Group::Markup,
-        example: "</>",
-        pattern: "</>",
-        kind: MarkKind::Closing,
-        sure: true,
     },
     Ready {
         name: "escaped-html",
@@ -389,4 +366,22 @@ pub const READY: [Ready; 42] = [
         kind: MarkKind::Alone,
         sure: false,
     },
+];
+
+/// Java's rules for one half of the pairs: the pattern, its names there and here, and the rule for both halves.
+pub(super) const HALVES: [(&str, &str, &str); 6] = [
+    (
+        r"\[[A-Za-z][A-Za-z0-9_]*(=[^\[\]]*)?\]",
+        "square-open",
+        "square",
+    ),
+    (r"\[/[A-Za-z][A-Za-z0-9_]*\]", "square-close", "square"),
+    (r"\{[a-z]+(?:=[^{}]*)?\}", "curly-open", "curly"),
+    (r"\{/[a-z]+\}", "curly-close", "curly"),
+    (
+        r"<[A-Z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*>",
+        "unreal",
+        "unreal",
+    ),
+    ("</>", "unreal-end", "unreal"),
 ];

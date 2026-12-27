@@ -9,6 +9,7 @@ use super::{
     encoding::Decoded,
     fields::replaced,
     inline::{Sound, for_each_tag, sound},
+    inside::is_like,
     normal, xml,
 };
 use crate::{Face, Language, Result, Tag, TagKind, Text, Turn};
@@ -746,7 +747,8 @@ pub(super) fn write(
         };
         let known: &[Tag] = unit.source.tags();
         let mut out = String::new();
-        for piece in sound(new, known, true) {
+        let like = |a: &str, b: &str| is_like(a, b, false).is_ok();
+        for piece in sound(new, known, true, Some(like)) {
             match piece {
                 Sound::Chars(s) | Sound::Literal(s) => escaped(&s, &scan, None, &mut out),
                 Sound::Face(turn, starts) => out.push_str(&elements(turn, starts)),
@@ -759,6 +761,19 @@ pub(super) fn write(
                         .map(|(r, s)| (r.start - at.start..r.end - at.start, s.clone()))
                         .collect();
                     out.push_str(&edited(&text[at.clone()], inside));
+                }
+                Sound::Changed(i, mut code) => {
+                    // the attributes that are translated, where it still has the source's
+                    let at = &tags[i];
+                    for (r, new) in &attributes {
+                        if at.start <= r.start && r.end <= at.end {
+                            let old = &text[r.clone()];
+                            if !old.trim().is_empty() && code.matches(old).count() == 1 {
+                                code = code.replacen(old, new, 1);
+                            }
+                        }
+                    }
+                    out.push_str(&code);
                 }
             }
         }

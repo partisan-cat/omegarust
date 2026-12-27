@@ -23,7 +23,7 @@ use omegaq_core::{
         Mark, MarkKind,
         detect::{Doubt, Suggestion, detect},
         foreign::{Flavour, convert},
-        marks::{Found, Group, READY, add_rule, count, read_rules, write_rules},
+        marks::{Found, Group, READY, add_rule, count, read_rules, whole_pairs, write_rules},
         read_file,
     },
     project::{Document, TakenOut},
@@ -62,6 +62,8 @@ pub struct Marking {
     wrong: Option<String>,
     /// The ready-made rules are shown.
     ready: bool,
+    /// Rules that find one half of a pair only can be made too.
+    halves: bool,
     /// An expression of another program: it, its flags and whose it is.
     foreign: Option<(Entity<InputState>, Entity<InputState>, Flavour)>,
     /// A text to try the rules on.
@@ -97,6 +99,7 @@ impl Marking {
             pattern,
             wrong: None,
             ready: false,
+            halves: false,
             foreign: None,
             sample,
             seen: Vec::new(),
@@ -104,6 +107,34 @@ impl Marking {
             taking: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Makes the boxes again, for a window that they are shown in from now on.
+    pub fn move_to(&mut self, window: &mut Window, cx: &mut Context<Editor>) {
+        let sample = self.sample.read(cx).value();
+        let new = Self::new(window, cx);
+        (self.name, self.pattern, self.sample) = (new.name, new.pattern, new.sample);
+        self._subscriptions = new._subscriptions;
+        self.foreign = None;
+        self.open = None;
+        self.sample
+            .update(cx, |s, cx| s.set_value(sample, window, cx));
+    }
+
+    /// How many tags the rules that are on make, and what these are called.
+    pub fn summary(&self) -> (usize, Vec<String>) {
+        let on = || self.lines.iter().filter(|l| l.mark.on);
+        let name = |l: &Line| match name_of(&l.mark) {
+            name if name.is_empty() => l.mark.pattern.clone(),
+            name => name,
+        };
+        (on().map(|l| l.found.tags).sum(), on().map(name).collect())
+    }
+
+    /// How many rules that would find something are not on.
+    pub fn offered(&self) -> usize {
+        let off = |l: &&Line| l.suggested && !l.mark.on && l.found.tags > 0;
+        self.lines.iter().filter(off).count()
     }
 
     /// The rules to mark by. What was only suggested, and not taken, is none.
@@ -121,7 +152,7 @@ impl Marking {
 
     /// The rules that a document has.
     pub fn set(&mut self, rules: Vec<Mark>, cx: &App) {
-        self.lines = rules.into_iter().map(Line::new).collect();
+        self.lines = whole_pairs(rules).into_iter().map(Line::new).collect();
         self.renew(cx);
     }
 
@@ -281,8 +312,14 @@ impl Editor {
         self.marking = Some(marking);
     }
 
-    /// The rules: the list, the form of one, those to add, and what they do.
-    pub fn marking_form(&self, marking: &Marking, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// The rules: the list, the form of one, those to add, and what they do. `beside`: the ready-made ones are shown
+    /// beside it.
+    pub fn marking_form(
+        &self,
+        marking: &Marking,
+        beside: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let look = self.look;
         let mut out: Vec<AnyElement> = Vec::new();
         if marking.lines.is_empty() {
@@ -300,18 +337,20 @@ impl Editor {
                 .flex()
                 .flex_wrap()
                 .gap_2()
-                .child(
-                    Button::new("rules-ready")
-                        .small()
-                        .label(t(if marking.ready {
-                            "marks.ready.hide"
-                        } else {
-                            "marks.ready.show"
-                        }))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.change_marking(cx, |m| m.ready = !m.ready);
-                        })),
-                )
+                .when(!beside, |d| {
+                    d.child(
+                        Button::new("rules-ready")
+                            .small()
+                            .label(t(if marking.ready {
+                                "marks.ready.hide"
+                            } else {
+                                "marks.ready.show"
+                            }))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.change_marking(cx, |m| m.ready = !m.ready);
+                            })),
+                    )
+                })
                 .child(
                     Button::new("rules-new")
                         .small()
@@ -357,7 +396,7 @@ impl Editor {
         if let Some(foreign) = &marking.foreign {
             out.push(self.foreign_form(foreign, cx));
         }
-        if marking.ready {
+        if marking.ready && !beside {
             out.extend(self.ready_rules(marking, cx));
         }
         out.push(
@@ -690,8 +729,15 @@ impl Editor {
     ) -> AnyElement {
         let look = self.look;
         let this = cx.entity().downgrade();
-        let kinds = MarkKind::ALL.iter().enumerate();
-        let kind = MarkKind::ALL.iter().position(|k| *k == line.mark.kind);
+        // a rule finds both halves of a pair by itself; one for one half is seldom needed
+        let mut kinds = vec![MarkKind::Auto, MarkKind::Alone];
+        let half = matches!(line.mark.kind, MarkKind::Opening | MarkKind::Closing);
+        let halves = marking.halves || half;
+        if halves {
+            kinds.extend([MarkKind::Opening, MarkKind::Closing]);
+        }
+        let kind = kinds.iter().position(|k| *k == line.mark.kind);
+        let radios = kinds.clone().into_iter().enumerate();
         let row = |key: &str, field: AnyElement| {
             div()
                 .flex()
@@ -737,12 +783,12 @@ impl Editor {
             .child(row(
                 "marks.kind",
                 RadioGroup::horizontal("rule-kind")
-                    .children(kinds.map(|(i, k)| {
+                    .children(radios.map(|(i, k)| {
                         Radio::new(("kind", i)).label(t(&format!("marks.kind.{}", k.name())))
                     }))
                     .selected_index(kind)
                     .on_change(move |i, _, cx| {
-                        let kind = MarkKind::ALL.get(*i).copied().unwrap_or_default();
+                        let kind = kinds.get(*i).copied().unwrap_or_default();
                         this.update(cx, |this, cx| {
                             this.change_marking(cx, |m| {
                                 if let Some(line) = m.open.and_then(|i| m.lines.get_mut(i)) {
@@ -755,11 +801,27 @@ impl Editor {
                     .into_any_element(),
             ))
             .child(self.hint(t("marks.kind.help")))
+            .when(!halves, |d| {
+                d.child(
+                    div().flex().child(
+                        Button::new("rule-halves")
+                            .ghost()
+                            .xsmall()
+                            .label(t("marks.kind.halves"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(m) = this.marking_now() {
+                                    m.halves = true;
+                                }
+                                cx.notify();
+                            })),
+                    ),
+                )
+            })
             .into_any_element()
     }
 
     /// The ready-made rules, each with what it finds.
-    fn ready_rules(&self, marking: &Marking, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub fn ready_rules(&self, marking: &Marking, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let look = self.look;
         let mut out = Vec::new();
         for group in Group::ALL {
@@ -892,7 +954,7 @@ impl Editor {
             return div().into_any_element();
         };
         let look = self.look;
-        let mut parts = self.marking_form(marking, cx);
+        let mut parts = self.marking_form(marking, false, cx);
         parts.push(
             div()
                 .pt_4()

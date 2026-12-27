@@ -6,6 +6,7 @@ mod commands;
 mod memories;
 mod quality;
 mod reading;
+mod reviewing;
 
 use std::{process::ExitCode, sync::LazyLock};
 
@@ -41,6 +42,7 @@ mod tests {
             include_str!("memories.rs"),
             include_str!("quality.rs"),
             include_str!("reading.rs"),
+            include_str!("reviewing.rs"),
             include_str!("args.rs"),
             include_str!("main.rs")
         );

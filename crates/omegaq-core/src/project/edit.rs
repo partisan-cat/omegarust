@@ -7,6 +7,7 @@ use super::{Project, Segment, SegmentId, now, tags_of, undo::Before};
 use crate::{
     Error, Language, Result, Text,
     formats::{Format, is_header},
+    tracked::Tracked,
     workflow::{Order, Refused, Role, Step},
 };
 
@@ -126,15 +127,17 @@ fn set_text(
     language: i64,
     text: Option<&Text>,
     origin: Origin,
+    tracked: Option<&Tracked>,
 ) -> Result<()> {
     tx.prepare_cached(
-        "UPDATE translations SET text = ?, tags = ?, origin = ?, draft = NULL, draft_tags = NULL \
+        "UPDATE translations SET text = ?, tags = ?, origin = ?, draft = NULL, draft_tags = NULL, tracked = ? \
          WHERE segment = ? AND language = ?",
     )?
     .execute(params![
         text.map(Text::chars),
         text.and_then(tags_of),
         origin.name(),
+        tracked.map(Tracked::to_json),
         segment,
         language
     ])?;
@@ -189,22 +192,31 @@ impl Project {
             return Ok(());
         }
         // back to the registered text: there is no draft any more
+        let was = old.draft.clone();
         let draft = (old.translation.as_ref() != Some(text)
             && !(text.is_empty() && old.translation.is_none()))
         .then_some(text);
+        let tracked = self.tracked_after(&old, Some(text), role, Origin::Typed);
         let language = self.target(language)?;
+        let before = Before {
+            draft: true,
+            ..Before::of(&self.db, language, &[id])?
+        };
         let (tx, person) = self.change()?;
         touch(&tx, id, language, person)?;
         tx.prepare_cached(
-            "UPDATE translations SET draft = ?, draft_tags = ? WHERE segment = ? AND language = ?",
+            "UPDATE translations SET draft = ?, draft_tags = ?, tracked = ? WHERE segment = ? AND language = ?",
         )?
         .execute(params![
             draft.map(Text::chars),
             draft.and_then(tags_of),
+            tracked.as_ref().map(Tracked::to_json),
             id,
             language
         ])?;
-        Ok(tx.commit()?)
+        tx.commit()?;
+        self.keep_typed(before, id, was, draft);
+        Ok(())
     }
 
     /// Keeps new texts for many segments as if somebody had typed them, as one change that can be taken back.
@@ -217,12 +229,10 @@ impl Project {
         role: Role,
         texts: impl IntoIterator<Item = (SegmentId, &'a Text)>,
     ) -> Result<()> {
-        let number = self.target(language)?;
         self.together(|p| {
             for (id, text) in texts {
-                let before = Before::of(&p.db, number, &[id])?;
+                p.draft_done();
                 p.keep_draft(id, language, role, text)?;
-                p.keep(before);
             }
             Ok(())
         })
@@ -259,7 +269,8 @@ impl Project {
         for (id, text) in texts {
             let (old, step) = self.to_change(id, language, role)?;
             if old.draft.is_some() || old.translation != text {
-                changes.push((old, step, text));
+                let tracked = self.tracked_after(&old, text.as_ref(), role, origin);
+                changes.push((old, step, text, tracked));
             }
         }
         if changes.is_empty() {
@@ -269,15 +280,16 @@ impl Project {
         let ids: Vec<SegmentId> = changes.iter().map(|(old, ..)| old.id).collect();
         let before = Before::of(&self.db, language, &ids)?;
         let (tx, person) = self.change()?;
-        for (old, step, text) in changes {
-            let (id, text) = (old.id, text.as_ref());
+        for (old, step, text, tracked) in changes {
+            let (id, text, tracked) = (old.id, text.as_ref(), tracked.as_ref());
             touch(&tx, id, language, person)?;
             if old.translation.as_ref() == text {
                 // only the draft goes
-                set_text(&tx, id, language, text, old.origin.unwrap_or(origin))?;
+                let origin = old.origin.unwrap_or(origin);
+                set_text(&tx, id, language, text, origin, tracked)?;
                 continue;
             }
-            set_text(&tx, id, language, text, origin)?;
+            set_text(&tx, id, language, text, origin, tracked)?;
             reopen(&tx, id, language, step)?;
             Entry {
                 segment: id,
@@ -355,6 +367,7 @@ impl Project {
             confirmations.text_changed(role)?;
         }
         confirmations.confirm(role, order)?;
+        let tracked = self.tracked_after(&old, Some(text), role, Origin::Typed);
         let language = self.target(language)?;
         let before = Before::of(&self.db, language, &[id])?;
         let (tx, person) = self.change()?;
@@ -364,7 +377,7 @@ impl Project {
         } else {
             old.origin.unwrap_or(Origin::Typed)
         };
-        set_text(&tx, id, language, Some(text), origin)?;
+        set_text(&tx, id, language, Some(text), origin, tracked.as_ref())?;
         if changed {
             reopen(&tx, id, language, step)?;
         }

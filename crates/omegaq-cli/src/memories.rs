@@ -8,14 +8,16 @@ use std::{
 
 use omegaq_core::{
     Language,
-    project::{Overwrite, Project, SegmentId, contexts, entry},
+    library::Pretranslation,
+    project::{Document, Overwrite, Project, SegmentId, contexts, entry},
     tm::{
-        Filling, From, Memory, Shelf, Wanted,
-        analysis::{Analysis, Band, Bands, csv},
+        From, Memory, Shelf, Wanted,
+        analysis::{Analysis, Band, Bands, Weights, csv, number},
         concordance::Options,
         shelf::memories_of,
         tmx,
     },
+    workflow::Role,
 };
 
 use crate::{
@@ -259,6 +261,15 @@ pub fn concordance(project: &Project, path: &Path, args: &mut Args) -> Done {
 pub fn analyse(project: &Project, path: &Path, args: &mut Args) -> Done {
     let languages = chosen(project, args)?;
     let file = args.value("csv").map(PathBuf::from);
+    let mut weights = Weights::default();
+    if let Some(typed) = args.value("weights") {
+        let all: Result<Vec<u32>, _> = typed.split(',').map(|n| n.trim().parse()).collect();
+        weights.percent = all
+            .ok()
+            .filter(|all| all.iter().all(|&n| n <= Weights::MOST_PERCENT))
+            .and_then(|all| all.try_into().ok())
+            .ok_or_else(|| Failure(text("analyse.weights", &[])))?;
+    }
     args.end()?;
     if file.is_some() && languages.len() > 1 {
         one_language(project, args)?;
@@ -278,22 +289,22 @@ pub fn analyse(project: &Project, path: &Path, args: &mut Args) -> Done {
         let mut total = Bands::default();
         all.iter().for_each(|(_, b)| total.add(b));
         for (name, bands) in &all {
-            table(&text("analyse.head", &[name, language]), bands);
+            table(&text("analyse.head", &[name, language]), bands, &weights);
         }
         if all.len() > 1 {
             let name = text("analyse.total", &[]);
-            table(&text("analyse.head", &[&name, language]), &total);
+            table(&text("analyse.head", &[&name, language]), &total, &weights);
         }
         if let Some(file) = &file {
             let word = |key: &str| text(&format!("analyse.{key}"), &[]);
-            write(file, csv(&all, &word).as_bytes())?;
+            write(file, csv(&all, &weights, &word).as_bytes())?;
             say(&text("export.done", &[&file.display()]));
         }
     }
     Ok(ExitCode::SUCCESS)
 }
 
-fn table(head: &str, bands: &Bands) {
+fn table(head: &str, bands: &Bands, weights: &Weights) {
     say(head);
     let columns = ["segments", "words", "characters", "tags"];
     let heads: Vec<String> = columns
@@ -324,6 +335,8 @@ fn table(head: &str, bands: &Bands) {
             text("analyse.fuzzy", &[&w.added, &w.replaced, &w.deleted])
         ));
     }
+    let words = number(weights.words(bands));
+    say(&format!("  {}: {words}", text("analyse.weighted", &[])));
 }
 
 pub fn pretranslate(project: &mut Project, path: &Path, args: &mut Args) -> Done {
@@ -331,10 +344,10 @@ pub fn pretranslate(project: &mut Project, path: &Path, args: &mut Args) -> Done
     let role = role(args)?;
     let confirm = rate(args, "confirm")?;
     let lock = args.flag("lock");
-    let how = Filling {
+    let how = Pretranslation {
         lowest: rate(args, "lowest")?.unwrap_or(100),
-        sure_from: confirm.unwrap_or(101),
-        only_clear: true,
+        confirm_from: confirm.unwrap_or(0),
+        lock,
     };
     let overwrite = match args.value("overwrite").as_deref() {
         None | Some("nothing") => Overwrite::Nothing,
@@ -344,9 +357,24 @@ pub fn pretranslate(project: &mut Project, path: &Path, args: &mut Args) -> Done
     };
     args.end()?;
     let documents = documents(project, args)?;
-    for language in &languages {
+    fill(project, path, &languages, &documents, role, how, overwrite)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Pre-translates documents, and says what came of it.
+pub fn fill(
+    project: &mut Project,
+    path: &Path,
+    languages: &[Language],
+    documents: &[Document],
+    role: Role,
+    how: Pretranslation,
+    overwrite: Overwrite,
+) -> Result<(), Failure> {
+    let filling = how.filling();
+    for language in languages {
         let mut shelf = shelf(project, path, language)?;
-        for document in &documents {
+        for document in documents {
             let segments = project.segments(document.id, language)?;
             let free: Vec<SegmentId> = segments
                 .iter()
@@ -358,13 +386,13 @@ pub fn pretranslate(project: &mut Project, path: &Path, args: &mut Args) -> Done
                 if free.binary_search(&w.segment).is_err() && !free.contains(&w.segment) {
                     continue;
                 }
-                match shelf.fill(&w, &how)? {
+                match shelf.fill(&w, &filling)? {
                     Some(fill) => fills.push(fill),
                     None => left += 1,
                 }
             }
-            project.fill(language, role, &fills, confirm.is_some(), lock)?;
-            let sure = if confirm.is_some() {
+            project.fill(language, role, &fills, how.confirms(), how.lock)?;
+            let sure = if how.confirms() {
                 fills.iter().filter(|f| f.sure).count()
             } else {
                 0
@@ -374,10 +402,10 @@ pub fn pretranslate(project: &mut Project, path: &Path, args: &mut Args) -> Done
                 "pretranslate.done",
                 &[&document.name, language, &fills.len(), &sure, &left],
             ));
-            if unclear > 0 && (confirm.is_some() || lock) {
+            if unclear > 0 && (how.confirms() || how.lock) {
                 say(&text("pretranslate.unclear", &[&unclear]));
             }
         }
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }

@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The page before a project is open: a new project, or one from before.
 
-use std::path::PathBuf;
-
 use gpui_kit::{
     component::{
         Sizable as _,
         button::{Button, ButtonVariants as _},
-        input::{Input, InputState},
+        input::InputState,
         menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     },
     prelude::FluentBuilder as _,
@@ -18,9 +16,7 @@ use omegaq_core::Language;
 use crate::{
     commands::Command,
     editor::Editor,
-    pages::Coming,
     texts::{language, t, tw},
-    work::Work,
 };
 
 /// Languages to pick from; any other can be typed.
@@ -31,17 +27,8 @@ const COMMON: [&str; 50] = [
     "id", "ms", "ja", "ko", "zh-CN", "zh-TW", "lt", "lv",
 ];
 
-/// The new project being filled in.
-pub struct NewProject {
-    pub name: Entity<InputState>,
-    pub source: Entity<InputState>,
-    pub targets: Entity<InputState>,
-    /// Where it goes; `None`: beside its first document.
-    pub path: Option<PathBuf>,
-}
-
 /// Turns "es-AR, fr" into languages.
-fn languages(typed: &str) -> Result<Vec<Language>, omegaq_core::Error> {
+pub fn languages(typed: &str) -> Result<Vec<Language>, omegaq_core::Error> {
     typed
         .split([',', ';', ' '])
         .filter(|c| !c.trim().is_empty())
@@ -50,7 +37,7 @@ fn languages(typed: &str) -> Result<Vec<Language>, omegaq_core::Error> {
 }
 
 /// The names of the languages typed, to see that they are the right ones.
-fn names(typed: &str) -> String {
+pub fn names(typed: &str) -> String {
     match languages(typed) {
         Ok(all) => all
             .iter()
@@ -61,169 +48,11 @@ fn names(typed: &str) -> String {
     }
 }
 
-/// A name that any system takes for a file.
-fn file_name(name: &str) -> String {
-    let clean: String = name
-        .trim()
-        .chars()
-        .map(|c| {
-            if c.is_control() || "<>:\"/\\|?*".contains(c) {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let clean = clean.trim_end_matches(['.', ' ']);
-    format!(
-        "{}.omegaq",
-        if clean.is_empty() { "project" } else { clean }
-    )
-}
-
 impl Editor {
-    pub fn begin_new_project(
-        &mut self,
-        files: Vec<PathBuf>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let mut new =
-            |placeholder: String| cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        let project = NewProject {
-            name: new(t("new.name")),
-            source: new(t("new.source.example")),
-            targets: new(t("new.targets.example")),
-            path: None,
-        };
-        project.name.update(cx, |s, cx| s.focus(window, cx));
-        self.new_project = Some(project);
-        self.coming = Some(Coming::new(window, cx));
-        self.new_files(files, window, cx);
-        // what the documents did not say is as in the last project
-        if let Some(new) = &self.new_project {
-            for (state, last) in [
-                (&new.source, &self.settings.source),
-                (&new.targets, &self.settings.targets),
-            ] {
-                if state.read(cx).value().is_empty() {
-                    state.update(cx, |s, cx| s.set_value(last.clone(), window, cx));
-                }
-            }
-        }
-        cx.notify();
-    }
-
-    /// Adds documents to the new project; what they say about their languages fills the empty boxes.
-    pub fn new_files(&mut self, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let known = self.new_languages(cx);
-        let (Some(new), Some(coming)) = (&self.new_project, &mut self.coming) else {
-            return;
-        };
-        let (known_source, known_targets) = known;
-        let before = coming.files.len();
-        for file in files {
-            let stem = file.file_stem().map(|n| n.to_string_lossy().into_owned());
-            let Some(facts) = coming.add(file, &known_source, &known_targets, cx) else {
-                continue;
-            };
-            let (source, target) = (facts.source.clone(), facts.target.clone());
-            // an English PO says that it is in English: nobody translates into that
-            let known: Option<Language> = match &source {
-                Some(source) => Some(source.clone()),
-                None => self.settings.source.parse().ok(),
-            };
-            let target = target.filter(|t| known.as_ref().is_none_or(|s| !s.same_base(t)));
-            let mut fill = |state: &Entity<InputState>, text: Option<String>| {
-                if let Some(text) = text
-                    && state.read(cx).value().is_empty()
-                {
-                    state.update(cx, |s, cx| s.set_value(text, window, cx));
-                }
-            };
-            fill(&new.name, stem);
-            fill(&new.source, source.map(|l| l.to_string()));
-            fill(&new.targets, target.map(|l| l.to_string()));
-        }
-        if let Some(table) = coming.first_table(before) {
-            self.look_at(table, cx);
-        }
-        cx.notify();
-    }
-
-    /// The languages typed for a new project, or those of the last one.
-    pub fn new_languages(&self, cx: &App) -> (Language, Vec<Language>) {
-        let typed = |state: Option<&Entity<InputState>>, last: &str| {
-            let value = state.map(|s| s.read(cx).value()).unwrap_or_default();
-            let of = languages(&value).unwrap_or_default();
-            if of.is_empty() {
-                languages(last).unwrap_or_default()
-            } else {
-                of
-            }
-        };
-        let new = self.new_project.as_ref();
-        let source = typed(new.map(|n| &n.source), &self.settings.source);
-        let targets = typed(new.map(|n| &n.targets), &self.settings.targets);
-        let source = source.into_iter().next();
-        (source.unwrap_or_else(Language::english), targets)
-    }
-
-    fn project_path(&self, cx: &App) -> Option<PathBuf> {
-        let new = self.new_project.as_ref()?;
-        if new.path.is_some() {
-            return new.path.clone();
-        }
-        let folder = self.coming.as_ref()?.files.first()?.0.parent()?;
-        Some(folder.join(file_name(&new.name.read(cx).value())))
-    }
-
-    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(new) = &self.new_project else {
-            return;
-        };
-        let name = new.name.read(cx).value().trim().to_owned();
-        let source = languages(&new.source.read(cx).value());
-        let targets = languages(&new.targets.read(cx).value());
-        let path = self.project_path(cx);
-        let files = self.coming.as_ref().map(|c| c.ready());
-        let Some(files) = files.and_then(|f| self.tell(f, cx)) else {
-            return;
-        };
-        let (Some(source), Some(targets)) = (self.tell(source, cx), self.tell(targets, cx)) else {
-            return;
-        };
-        let missing = if files.is_empty() {
-            Some("new.missing.files")
-        } else if name.is_empty() {
-            Some("new.missing.name")
-        } else if source.len() != 1 {
-            Some("new.missing.source")
-        } else if targets.is_empty() {
-            Some("new.missing.targets")
-        } else {
-            None
-        };
-        if let Some(missing) = missing {
-            return self.say_bad(t(missing), cx);
-        }
-        let (Some(path), Some(source)) = (path, source.first()) else {
-            return;
-        };
-        let person = self.settings.person();
-        let done = Work::create(&path, &name, source, &targets, &person, &files);
-        if let Some(work) = self.tell(done, cx) {
-            self.settings.source = source.to_string();
-            let targets: Vec<&str> = targets.iter().map(Language::code).collect();
-            self.settings.targets = targets.join(", ");
-            self.start_work(work, window, cx);
-        }
-    }
-
-    pub fn start_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn start_page(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let look = self.look;
         let inside = if self.new_project.is_some() {
-            self.new_form(window, cx).into_any_element()
+            self.new_form(cx)
         } else {
             self.recent(cx).into_any_element()
         };
@@ -340,140 +169,36 @@ impl Editor {
             })
     }
 
-    fn new_form(&self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let look = self.look;
-        let Some(new) = &self.new_project else {
-            return div();
-        };
-        let field = |name: String| {
-            div()
-                .pt_3()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_color(look.text2).child(name))
-        };
-        let hint = |text: String| div().text_size(px(11.)).text_color(look.text3).child(text);
-        // a list to pick from, which writes into the box
-        let pick = |id: &'static str, state: &Entity<InputState>, several: bool| {
-            let state = state.clone();
-            Button::new(id)
-                .small()
-                .label(t("new.pick"))
-                .dropdown_caret(true)
-                .dropdown_menu(move |mut menu: PopupMenu, _, _| {
-                    for code in COMMON {
-                        let state = state.clone();
-                        menu = menu.item(PopupMenuItem::new(language(code)).on_click(
-                            move |_, window, cx| {
-                                state.update(cx, |s, cx| {
-                                    let old = s.value().trim().trim_end_matches(',').to_owned();
-                                    let new = if several && !old.is_empty() {
-                                        format!("{old}, {code}")
-                                    } else {
-                                        code.to_owned()
-                                    };
-                                    s.set_value(new, window, cx);
-                                });
-                            },
-                        ));
-                    }
-                    menu.scrollable(true).max_h(px(360.))
-                })
-        };
-        let files = self.coming_form(cx);
-        let place = self.project_path(cx).map(|p| p.display().to_string());
-        div()
-            .child(field(t("new.files")).children(files))
-            .child(field(t("new.name")).child(Input::new(&new.name).aria_label(t("new.name"))))
-            .child(
-                field(t("new.source"))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .items_center()
-                            .child(Input::new(&new.source).aria_label(t("new.source")))
-                            .child(pick("pick-source", &new.source, false)),
-                    )
-                    .child(hint(names(&new.source.read(cx).value()))),
-            )
-            .child(
-                field(t("new.targets"))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .items_center()
-                            .child(Input::new(&new.targets).aria_label(t("new.targets")))
-                            .child(pick("pick-targets", &new.targets, true)),
-                    )
-                    .child(hint(names(&new.targets.read(cx).value()))),
-            )
-            .child(
-                field(t("new.place"))
-                    .when_some(place, |d, place| {
-                        d.child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .items_center()
-                                .child(div().min_w_0().child(place))
-                                .child(
-                                    Button::new("place")
-                                        .small()
-                                        .label(t("new.place.change"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.change_place(window, cx);
-                                        })),
-                                ),
-                        )
-                    })
-                    .child(hint(t("new.place.help"))),
-            )
-            .child(
-                div()
-                    .pt_4()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        Button::new("create")
-                            .primary()
-                            .label(t("new.create"))
-                            .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
-                    )
-                    .child(
-                        Button::new("cancel")
-                            .label(t("new.cancel"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.new_project = None;
-                                this.coming = None;
-                                this.focus.focus(window, cx);
-                                cx.notify();
-                            })),
-                    ),
-            )
-    }
-
-    fn change_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let place = self.project_path(cx);
-        let Some(place) = place else {
-            return;
-        };
-        let folder = place.parent().map(PathBuf::from).unwrap_or_default();
-        let name = file_name(&place.file_stem().unwrap_or_default().to_string_lossy());
-        self.ask_new_file(
-            &folder,
-            &name,
-            |this, path, _, cx| {
-                if let Some(new) = &mut this.new_project {
-                    new.path = Some(path.with_extension("omegaq"));
+    /// A list of languages to pick from, which writes into a box.
+    pub fn language_list(
+        id: &'static str,
+        state: &Entity<InputState>,
+        several: bool,
+    ) -> impl IntoElement {
+        let state = state.clone();
+        Button::new(id)
+            .small()
+            .label(t("new.pick"))
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu: PopupMenu, _, _| {
+                for code in COMMON {
+                    let state = state.clone();
+                    menu = menu.item(PopupMenuItem::new(language(code)).on_click(
+                        move |_, window, cx| {
+                            state.update(cx, |s, cx| {
+                                let old = s.value().trim().trim_end_matches(',').to_owned();
+                                let new = if several && !old.is_empty() {
+                                    format!("{old}, {code}")
+                                } else {
+                                    code.to_owned()
+                                };
+                                s.set_value(new, window, cx);
+                            });
+                        },
+                    ));
                 }
-                cx.notify();
-            },
-            window,
-            cx,
-        );
+                menu.scrollable(true).max_h(px(360.))
+            })
     }
 }
 
@@ -494,12 +219,5 @@ mod tests {
             assert!(language(code).contains('('), "no name for {code}");
             assert_eq!(code.parse::<Language>().unwrap().code(), code);
         }
-    }
-
-    #[test]
-    fn names_that_can_be_files() {
-        assert_eq!(file_name(" a: b/c? "), "a_ b_c_.omegaq");
-        assert_eq!(file_name("..."), "project.omegaq");
-        assert_eq!(file_name("Juego 2"), "Juego 2.omegaq");
     }
 }

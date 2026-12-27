@@ -79,12 +79,16 @@ pub enum Order {
 
 /// The confirmations of one segment.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Confirmations([bool; 3]);
+pub struct Confirmations {
+    steps: [bool; 3],
+    /// An earlier step may change what a later one has confirmed.
+    open: bool,
+}
 
 impl Confirmations {
     #[must_use]
     pub fn has(&self, step: Step) -> bool {
-        self.0[step as usize]
+        self.steps[step as usize]
     }
 
     /// The latest step after `step` that has confirmed.
@@ -107,7 +111,7 @@ impl Confirmations {
         {
             return Err(Refused::WaitingFor(before));
         }
-        self.0[step as usize] = true;
+        self.steps[step as usize] = true;
         Ok(())
     }
 
@@ -118,7 +122,7 @@ impl Confirmations {
     pub fn text_changed(&mut self, role: Role) -> Result<(), Refused> {
         let step = self.may_change(role)?;
         for s in Step::ALL.into_iter().filter(|&s| s >= step) {
-            self.0[s as usize] = false;
+            self.steps[s as usize] = false;
         }
         Ok(())
     }
@@ -129,13 +133,19 @@ impl Confirmations {
     /// When the role confirms nothing, or a later step has confirmed.
     pub fn take_back(&mut self, role: Role) -> Result<bool, Refused> {
         let step = self.may_change(role)?;
-        Ok(std::mem::take(&mut self.0[step as usize]))
+        Ok(std::mem::take(&mut self.steps[step as usize]))
     }
 
     /// Which steps have confirmed.
     #[must_use]
     pub fn from_steps(steps: [bool; 3]) -> Self {
-        Self(steps)
+        Self { steps, open: false }
+    }
+
+    /// Whether an earlier step may change what a later one has confirmed. Usually it may not.
+    #[must_use]
+    pub fn open_to_earlier(self, open: bool) -> Self {
+        Self { open, ..self }
     }
 
     /// The step the role works at, if it may change the text now.
@@ -147,6 +157,7 @@ impl Confirmations {
             return Err(Refused::LqaOnlyRecords);
         };
         self.later_than(step)
+            .filter(|_| !self.open)
             .map_or(Ok(step), |s| Err(Refused::ConfirmedLater(s)))
     }
 }
@@ -194,6 +205,19 @@ mod tests {
         let refused = Err(Refused::ConfirmedLater(Reviewer2));
         assert_eq!(c.confirm(Role::Works(Translator), Order::SameTime), refused);
         assert_eq!(c.text_changed(Role::Works(Reviewer1)), refused);
+    }
+
+    #[test]
+    fn unless_the_project_says_that_it_may() {
+        let mut c = Confirmations::default().open_to_earlier(true);
+        c.confirm(Role::Works(Translator), Order::SameTime).unwrap();
+        c.confirm(Role::Works(Reviewer2), Order::SameTime).unwrap();
+        // the same text: nothing is taken back
+        c.confirm(Role::Works(Translator), Order::SameTime).unwrap();
+        assert!(c.has(Reviewer2));
+        c.text_changed(Role::Works(Translator)).unwrap();
+        assert!(!c.has(Translator) && !c.has(Reviewer2));
+        assert_eq!(c.may_change(Role::Lqa), Err(Refused::LqaOnlyRecords));
     }
 
     #[test]

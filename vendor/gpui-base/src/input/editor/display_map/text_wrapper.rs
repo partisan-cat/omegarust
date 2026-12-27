@@ -1945,16 +1945,17 @@ impl LineLayout {
 
     /// The edge a paragraph starts at: the right for one whose first strong
     /// character reads right to left (UAX #9, P2 and P3), else the left.
-    pub(crate) fn start_align(&self) -> TextAlign {
+    /// OmegaQ: without a letter that says so, `neutral`.
+    pub(crate) fn start_align(&self, neutral: TextAlign) -> TextAlign {
         let direction = self
             .wrapped_lines
             .iter()
             .map(|row| unicode_bidi::get_base_direction(row.text.as_ref()))
             .find(|direction| *direction != unicode_bidi::Direction::Mixed);
-        if direction == Some(unicode_bidi::Direction::Rtl) {
-            TextAlign::Right
-        } else {
-            TextAlign::Left
+        match direction {
+            Some(unicode_bidi::Direction::Rtl) => TextAlign::Right,
+            Some(_) => TextAlign::Left,
+            None => neutral,
         }
     }
 
@@ -3263,8 +3264,8 @@ mod tests {
         // Arabic-Indic digits are weak, so the first strong character decides.
         let mut arabic = LineLayout::new()
             .inline_lines(smallvec::smallvec![row("١٢ مرحبا", 60.), row("hello", 40.)]);
-        assert_eq!(arabic.start_align(), TextAlign::Right);
-        arabic.align = arabic.start_align();
+        assert_eq!(arabic.start_align(TextAlign::Left), TextAlign::Right);
+        arabic.align = arabic.start_align(TextAlign::Left);
         assert_eq!(
             arabic.row_x(0, px(100.)),
             px(40.),
@@ -3273,9 +3274,10 @@ mod tests {
         assert_eq!(arabic.row_x(1, px(100.)), px(60.));
 
         let english = LineLayout::new().inline_lines(smallvec::smallvec![row("hi مرحبا", 60.)]);
-        assert_eq!(english.start_align(), TextAlign::Left);
+        assert_eq!(english.start_align(TextAlign::Right), TextAlign::Left);
         let neutral = LineLayout::new().inline_lines(smallvec::smallvec![row("12 !", 30.)]);
-        assert_eq!(neutral.start_align(), TextAlign::Left);
+        assert_eq!(neutral.start_align(TextAlign::Left), TextAlign::Left);
+        assert_eq!(neutral.start_align(TextAlign::Right), TextAlign::Right);
     }
 
     #[test]

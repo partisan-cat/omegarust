@@ -2,14 +2,23 @@ OmegaQ {0}
 
 A project is one file (.omegaq). Documents go in, get translated, and come out.
 
-  omegaq new PROJECT --from en --to es-AR,fr [--name NAME]
-        makes a project
+  omegaq new PROJECT [FILE...] --from en --to es-AR,fr [--name NAME] [--template FILE.json --library FOLDER]
+        makes a project, with these documents in it
+        --template     what it has besides: how documents are read, TMs, term bases, QA...; also the languages that --from
+                       and --to do not say. New TMs and term bases go into the library, a folder
+  omegaq save-template PROJECT "NAME" --library FOLDER
+        keeps what a project has as a template
   omegaq import PROJECT FILE... [--paragraphs | --rules FILE.srx] [--no-header]
                 [--tags braces,html] [--tag "REGEX"]
         puts documents in: Word, Excel, PowerPoint, HTML, JSON, XML, YAML, Android, RESX, properties, plain text,
         CSV, TSV, PO, XLIFF, memoQ's MQXLIFF and MQXLZ, Phrase's MXLIFF
         --paragraphs   do not cut them into sentences
         --breaks-as-tags   a line break in a text is a tag, <n1/>, and starts no new segment
+        --split        also cut them here: line, empty_line, written_crlf, written_n, tab, semicolon, colon, bullet;
+                       or never here: abbreviations, numbers
+        --split-after  also cut them after this text; \n is a line break, \t a tab
+        --never-after  never cut them after this text, like P.A.N.I.C.
+        --no-sentences only by those rules, and not at the end of sentences
         --rules        cut them by these sentence rules
         --no-header    leave the header of PO files out
         --tags         what stays as it is in the texts, by ready-made rules: names like braces,html,printf that "tags"
@@ -25,6 +34,8 @@ A project is one file (.omegaq). Documents go in, get translated, and come out.
         --fields       what the fields of a JSON or XML are: "text=translate,name=id,note=comment,max=maxlength"
                        maxwidth is the width in pixels, style the name of the text style (see "limits"); in columns too
         --record       what is one record in it: its path as "look" shows it, or none
+  omegaq add-language PROJECT fr,it
+        more languages to translate into, for all the documents, with the translations that their files have
   omegaq look FILE [--from en] [--to es-AR,fr]
         how a file would be read: its columns or fields, and the first texts. Takes the same options as import
   omegaq tags PROJECT [DOCUMENT] [--tags braces,html] [--tag "REGEX"] [--tag-rules FILE]
@@ -53,6 +64,13 @@ A project is one file (.omegaq). Documents go in, get translated, and come out.
         --only-confirmed   what nobody has confirmed stays out: the source is there
         --together     a table with a column for each language is written once, with all of them in it
 
+  omegaq review-out PROJECT [DOCUMENT] [--to es-AR] [--kind docx|xlsx|xliff-1.2|xliff-2.0|xliff-2.2]
+                [--out FOLDER] [--replace] [--no-names] [--open]
+        writes the segments as a table for Word or Excel, or as XLIFF, for somebody who reviews without OmegaQ
+        --open         everything in it can be changed, and not only the translations
+  omegaq review-in PROJECT FILE [--to es-AR] [--as t|r1|r2] [--by NAME]
+        takes the changes of such a file; new texts are drafts with tracked changes
+
   omegaq tm-import TM FILE.tmx... [--from en --to es-AR]
         puts TMX files in a TM (.omegatm); makes the TM if there is none, and then needs --from and --to
   omegaq tm-export TM FILE.tmx [--replace]
@@ -64,8 +82,9 @@ A project is one file (.omegaq). Documents go in, get translated, and come out.
         looks for words in the TMs, on both sides
         --endings      other endings too: "button" finds "buttons"
         --parts        inside longer words too
-  omegaq analyse PROJECT [DOCUMENT] [--to es-AR] [--csv FILE.csv]
-        how much is new, in bands of matches
+  omegaq analyse PROJECT [DOCUMENT] [--to es-AR] [--csv FILE.csv] [--weights 0,0,0,60,60,60,100,100]
+        how much is new, in bands of matches, and how many words that is as they count: --weights says how much those of
+        each band count, in percent
   omegaq pretranslate PROJECT [DOCUMENT] [--to es-AR] [--lowest 100] [--overwrite nothing] [--confirm 101] [--lock]
         fills segments with their best match, from --lowest on (50 to 102)
         --overwrite    nothing: only empty segments; filled: also what was pre-translated before; unconfirmed: all others

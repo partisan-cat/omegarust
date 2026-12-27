@@ -63,6 +63,10 @@ impl FilterBar {
         }
     }
 
+    pub fn now(&self) -> Filter {
+        self.filter.clone()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.filter.is_empty()
     }
@@ -98,12 +102,14 @@ impl Editor {
         let active = o.work.get(o.active).map(|s| s.id).or(self.filter.last);
         self.filter.last = active;
         let role = o.work.role;
+        let highlighted = o.work.highlighted();
         let done = o.work.remarked().and_then(|[commented, lqa]| {
             let known = Known {
                 role,
                 rates: &o.matches.rates,
                 commented: &commented,
                 lqa: &lqa,
+                highlighted: &highlighted,
                 found: &found,
                 measurer: o.measurer.as_deref(),
             };
@@ -201,7 +207,7 @@ impl Editor {
         let o = self.open.as_ref().filter(|_| self.settings.filter)?;
         let this = cx.entity().downgrade();
         let filter = &self.filter.filter;
-        let (rows, all) = (o.work.len(), o.work.segments().len());
+        let (rows, all) = (o.work.len(), o.work.total());
         let field = |state: &Entity<InputState>, key: &str| {
             div()
                 .flex_1()
@@ -315,6 +321,17 @@ impl Editor {
                             .px_1()
                             .text_color(look.text2)
                             .child(tw("filter.count", &[&rows, &all])),
+                    )
+                    .child(
+                        Button::new("filter-view")
+                            .small()
+                            .ghost()
+                            .icon(Icon::empty().path("icons/layers-plus.svg"))
+                            .accessibility_label(t("filter.view"))
+                            .tooltip(t("filter.view"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.begin_view(Vec::new(), window, cx);
+                            })),
                     )
                     .child(
                         Button::new("filter-clear")

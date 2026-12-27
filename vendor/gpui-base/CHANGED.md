@@ -1,7 +1,7 @@
 # Changed in this copy of gpui-base
 
 This is `gpui-base` 1.1.0 from crates.io (https://github.com/longbridge/gpui-kit), by its authors, under the Apache
-License 2.0 (`LICENSE-APACHE`). Changed for OmegaQ in December 2026, only for text boxes that hold inline tokens (tags):
+License 2.0 (`LICENSE-APACHE`). Changed for OmegaQ in December 2026, only for text boxes that hold inline tokens (tags) or tracked changes:
 
 - `src/input/editor/display_map/inline_line.rs`: `LineLevels` places the pieces of a line with right-to-left text in
   the order they are read (UAX #9); `InlineFragment::rtl` and its caret places; tests `line_levels_tests`.
@@ -23,6 +23,13 @@ License 2.0 (`LICENSE-APACHE`). Changed for OmegaQ in December 2026, only for te
   `test_rtl_arrow_keys_move_visually` in `state.rs`, which asked for the opposite, says so too. `place_caret` is new.
 
 - `src/input/base/inline_tokens.rs`: a tab character can be a token, so that it is drawn as a sign and seen.
+- Notes: a text shown between the characters of a textarea and no part of what it holds (`InlineNote`,
+  `set_inline_notes` in `src/input/base/kind.rs`), for what tracked changes took out. They are the toolkit's own inlay
+  hints of the code editor (`editor/lsp/inlay_hints.rs`), here with a style of their own, also in a line with tokens
+  (`layout_token_lines`), in an empty text, and measured before the height of the box is known.
+- `inline_line.rs`: `FragmentLines`. In a line with right-to-left text the underlines, strikethroughs and backgrounds
+  are drawn over each piece, and a piece has one style: GPUI draws them from the first letter to the right.
+- `text_wrapper.rs`: `start_align` takes the edge for a line without letters; `set_rtl` says it.
 
 Without this, Hebrew or Arabic with tags is drawn in the wrong order in the box being typed in. It can be offered to the
 authors; if they take it, this folder goes.

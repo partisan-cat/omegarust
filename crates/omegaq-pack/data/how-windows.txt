@@ -1,0 +1,9 @@
+Start "OmegaQ Editor.exe".
+
+The first time, Windows may say that it does not know the program ("Windows protected your PC"), as long as it is not
+signed: More info, then Run anyway.
+
+In the portable version, everything that it keeps is in the folder "OmegaQ data" beside the program. To take it with you,
+copy the whole folder. For a newer version, copy the new files over the old ones; "OmegaQ data" stays.
+
+omegaq.exe is the same without windows, for the command line: omegaq.exe help

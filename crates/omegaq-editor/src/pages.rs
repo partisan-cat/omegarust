@@ -25,21 +25,26 @@ use gpui_kit::{
 use omegaq_core::{
     Error, Language,
     formats::Options,
+    library::{Pretranslation, Template},
     project::{Cutting, Document, Overwrite, TooLong},
     pseudo::{LONGEST, Pseudo},
     tm::{
-        Fill, Filling, Memory, Wanted,
-        analysis::{Analysis, Band, Bands, csv},
+        Fill, Filling, Memory, Shelf, Wanted,
+        analysis::{Analysis, Band, Bands, csv, number},
         tmx,
     },
 };
 
 use crate::{
+    cutting::{Cuts, worth_trying},
     editor::{Editor, Page},
+    keys::KeysPage,
     marking::Marking,
     matches::{Stop, apply, lock},
     reading::{Reading, has_settings},
     texts::{language, t, tw},
+    views::Listed,
+    weights::band_name,
     work::{Facts, Incoming, facts},
 };
 
@@ -52,6 +57,12 @@ pub struct Coming {
     /// A segment for each paragraph, entry or cell, and not for each sentence.
     uncut: bool,
     breaks_as_tags: bool,
+    /// Rules of one's own.
+    pub cuts: Cuts,
+    /// A template said which tags are marked: others are only suggested.
+    decided: bool,
+    /// A text of the documents, to try the rules on.
+    pub sample: Option<String>,
 }
 
 impl Coming {
@@ -62,6 +73,9 @@ impl Coming {
             reading: None,
             uncut: false,
             breaks_as_tags: false,
+            cuts: Cuts::new(window, cx),
+            decided: false,
+            sample: None,
         }
     }
 
@@ -80,10 +94,32 @@ impl Coming {
         let mut known = known;
         if let Some(f) = &mut known {
             let texts = std::mem::take(&mut f.texts);
-            self.marking.add_texts(texts, true, cx);
+            if self.sample.is_none() {
+                self.sample = worth_trying(&texts);
+            }
+            self.marking.add_texts(texts, !self.decided, cx);
         }
         self.files.push((file, known));
         self.files.last()?.1.as_ref()
+    }
+
+    /// Reads and cuts the documents as a template says.
+    pub fn take(&mut self, template: &Template, cx: &App) {
+        self.uncut = template.whole;
+        self.breaks_as_tags = template.breaks_as_tags;
+        self.cuts.rules.clone_from(&template.cuts);
+        self.decided = true;
+        self.marking.set(template.marks.clone(), cx);
+        // what else could be a tag is only suggested
+        self.marking.add_texts([], false, cx);
+    }
+
+    /// Writes down in a template how the documents are read and cut.
+    pub fn give(&self, template: &mut Template) {
+        template.whole = self.uncut;
+        template.breaks_as_tags = self.breaks_as_tags;
+        template.cuts.clone_from(&self.cuts.rules);
+        template.marks = self.marking.rules().unwrap_or_default();
     }
 
     /// Reads a file in another way from now on.
@@ -116,7 +152,7 @@ impl Coming {
                 cutting: if self.uncut {
                     Cutting::Paragraphs
                 } else {
-                    Cutting::Sentences
+                    Cutting::Own(self.cuts.rules.clone())
                 },
                 options,
             }
@@ -144,6 +180,8 @@ pub struct Filler {
     confirm_from: u8,
     lock: bool,
     all: bool,
+    /// All of them in all languages.
+    languages: bool,
 }
 
 impl Default for Filler {
@@ -154,6 +192,7 @@ impl Default for Filler {
             confirm_from: 0,
             lock: false,
             all: false,
+            languages: false,
         }
     }
 }
@@ -234,6 +273,12 @@ impl Editor {
         self.busy = None;
         self.coming = None;
         self.marking = None;
+        self.new_view = None;
+        self.home = None;
+        self.saving_template = None;
+        self.keys = KeysPage::default();
+        self.choosing_key = None;
+        self.views = Listed::default();
         self.page = if self.open.is_some() {
             Page::Grid
         } else {
@@ -255,6 +300,7 @@ impl Editor {
         match page {
             Page::Marks => self.begin_marking(window, cx),
             Page::Analysis => self.analyse(cx),
+            Page::Home => self.begin_home(window, cx),
             Page::Checks => self.begin_checks(window, cx),
             Page::Limits => self.begin_limits(window, cx),
             Page::Terms => self.renew_terms(cx),
@@ -302,6 +348,7 @@ impl Editor {
                 self.look_at(table, cx);
             }
         }
+        self.renew_sample(window, cx);
         cx.notify();
     }
 
@@ -434,15 +481,7 @@ impl Editor {
         );
         if !coming.files.is_empty() {
             out.extend(self.cutting_form(coming, cx));
-            out.push(
-                div()
-                    .pt_3()
-                    .text_color(look.text2)
-                    .child(t("marks.title"))
-                    .child(self.hint(t("marks.help")))
-                    .into_any_element(),
-            );
-            out.extend(self.marking_form(&coming.marking, cx));
+            out.extend(self.marking_summary(cx));
         }
         out
     }
@@ -485,7 +524,7 @@ impl Editor {
             coming.breaks_as_tags,
             |c, on| c.breaks_as_tags = on,
         );
-        vec![
+        let mut out = vec![
             div()
                 .pt_3()
                 .text_color(self.look.text2)
@@ -499,7 +538,11 @@ impl Editor {
                 .child(part("cut.segments", segments))
                 .child(part("cut.breaks", breaks))
                 .into_any_element(),
-        ]
+        ];
+        if !coming.uncut {
+            out.extend(self.cuts_form(coming, cx));
+        }
+        out
     }
 
     // ------------------------------------------------------------------ pseudo-translation
@@ -1009,9 +1052,13 @@ impl Editor {
                 t("fill.where"),
                 group(
                     "where",
-                    vec![t("fill.where.document"), t("fill.where.all")],
-                    usize::from(f.all),
-                    |f, i| f.all = i == 1,
+                    vec![
+                        self.in_this(),
+                        t("fill.where.all"),
+                        t("fill.where.languages"),
+                    ],
+                    if f.languages { 2 } else { usize::from(f.all) },
+                    |f, i| (f.all, f.languages) = (i > 0, i == 2),
                 ),
             ),
             row(
@@ -1079,6 +1126,22 @@ impl Editor {
 
     fn pretranslate(&mut self, cx: &mut Context<Self>) {
         let f = &self.filler;
+        if f.languages {
+            let how = Pretranslation {
+                lowest: f.lowest,
+                confirm_from: f.confirm_from,
+                lock: f.lock && f.confirm_from > 0,
+            };
+            let overwrite = f.overwrite;
+            let languages = self.open.as_ref().map(|o| o.work.languages());
+            return self.fill_languages(
+                languages.unwrap_or_default(),
+                how,
+                overwrite,
+                Vec::new(),
+                cx,
+            );
+        }
         let how = Filling {
             lowest: f.lowest,
             sure_from: if f.confirm_from == 0 {
@@ -1097,20 +1160,11 @@ impl Editor {
         let Some(shelf) = o.matches.shelf.clone() else {
             return self.say(t("match.opening"), cx);
         };
-        let documents: Vec<Document> = if all {
-            o.work.documents().to_vec()
-        } else {
-            o.work.document().cloned().into_iter().collect()
-        };
-        let wanted: Result<Vec<Vec<Wanted>>, Error> = documents
-            .iter()
-            .map(|d| o.work.to_fill(d, overwrite))
-            .collect();
+        let wanted = o.work.to_fill(all, overwrite);
         let changes = o.work.take_changes();
         let Some(wanted) = self.tell(wanted, cx) else {
             return;
         };
-        let wanted: Vec<Wanted> = wanted.into_iter().flatten().collect();
         let count = wanted.len();
         let (done, stop) = self.begin_busy(count, cx);
         let fills = cx.background_executor().spawn(async move {
@@ -1157,9 +1211,87 @@ impl Editor {
         .detach();
     }
 
+    /// Pre-translates all documents into these languages, one after the other. What came of it is said after `said`.
+    pub fn fill_languages(
+        &mut self,
+        languages: Vec<Language>,
+        how: Pretranslation,
+        overwrite: Overwrite,
+        mut said: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(o) = &self.open else {
+            return;
+        };
+        let project = o.work.path().to_owned();
+        let (done, stop) = self.begin_busy(0, cx);
+        cx.spawn(async move |this, cx| {
+            for to in languages {
+                let begun = this.update(cx, |this, cx| {
+                    let o = this.open.as_ref().filter(|o| o.work.path() == project)?;
+                    let from = o.work.source_language().clone();
+                    let read = o.work.for_fill(&to, overwrite);
+                    let read = this.tell(read, cx)?;
+                    if let Some(busy) = &mut this.busy {
+                        busy.all += read.2.len();
+                    }
+                    Some((from, read))
+                });
+                let Ok(Some((from, (own, tms, wanted)))) = begun else {
+                    break;
+                };
+                let (done, stop) = (Arc::clone(&done), Arc::clone(&stop));
+                let (count, target) = (wanted.len(), to.clone());
+                let fills = cx.background_executor().spawn(async move {
+                    // a TM that is not there is said when the matches are loaded
+                    let (mut shelf, _) = Shelf::open(&from, &target, &tms, own)?;
+                    let mut out: Vec<Fill> = Vec::new();
+                    for w in wanted {
+                        if stop.load(Ordering::Relaxed) {
+                            return Ok(None);
+                        }
+                        out.extend(shelf.fill(&w, &how.filling())?);
+                        done.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Ok::<_, Error>(Some(out))
+                });
+                let fills = fills.await;
+                let kept = this.update(cx, |this, cx| {
+                    let fills = this.tell(fills, cx)??;
+                    let o = this.open.as_mut().filter(|o| o.work.path() == project)?;
+                    let kept = o.work.fill_in(&to, &fills, how.confirms(), how.lock);
+                    this.tell(kept, cx)?;
+                    Some(tw(
+                        "fill.language",
+                        &[&language(to.code()), &fills.len(), &count],
+                    ))
+                });
+                let Ok(Some(text)) = kept else {
+                    break;
+                };
+                said.push(text);
+            }
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                if let Some(o) = &mut this.open
+                    && o.work.path() == project
+                {
+                    o.progress = o.work.progress();
+                    this.load_matches(cx);
+                    if !said.is_empty() {
+                        this.say_all(said, &[], cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     // ------------------------------------------------------------------ long work
 
-    fn begin_busy(
+    pub fn begin_busy(
         &mut self,
         all: usize,
         cx: &mut Context<Self>,
@@ -1190,7 +1322,7 @@ impl Editor {
         out
     }
 
-    fn progress_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub fn progress_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let look = self.look;
         let busy = self.busy.as_ref()?;
         let done = busy.done.load(Ordering::Relaxed);
@@ -1297,14 +1429,7 @@ impl Editor {
         let mut parts: Vec<AnyElement> = Vec::new();
         parts.extend(self.progress_bar(cx));
         if let Some(documents) = &self.analysis {
-            let mut total = Bands::default();
-            documents.iter().for_each(|(_, b)| total.add(b));
-            if documents.len() > 1 {
-                parts.push(self.bands(t("analysis.total"), &total));
-            }
-            for (name, bands) in documents {
-                parts.push(self.bands(name.clone(), bands));
-            }
+            parts.push(self.weights_form(cx));
             parts.push(
                 div()
                     .pt_4()
@@ -1318,6 +1443,14 @@ impl Editor {
                     )
                     .into_any_element(),
             );
+            let mut total = Bands::default();
+            documents.iter().for_each(|(_, b)| total.add(b));
+            if documents.len() > 1 {
+                parts.push(self.bands(t("analysis.total"), &total));
+            }
+            for (name, bands) in documents {
+                parts.push(self.bands(name.clone(), bands));
+            }
         }
         self.framed_page(t("command.analyse"), t("analysis.help"), parts, cx)
             .into_any_element()
@@ -1327,7 +1460,7 @@ impl Editor {
         let look = self.look;
         let cell = |text: String, colour: Rgba| {
             div()
-                .w(px(96.))
+                .w(px(82.))
                 .flex_none()
                 .text_right()
                 .text_color(colour)
@@ -1347,35 +1480,44 @@ impl Editor {
             "words",
             "characters",
             "tags",
-            "added",
-            "edited",
-            "deleted",
+            "head.added",
+            "head.edited",
+            "head.deleted",
+            "head.weighted",
         ];
         let head = heads.map(|h| t(&format!("analysis.{h}"))).to_vec();
-        let of = |l: &omegaq_core::tm::analysis::Line, fuzzy: bool| {
+        let weights = self.settings.weights;
+        let of = |l: &omegaq_core::tm::analysis::Line, fuzzy: bool, counts: f64| {
             let s = l.size;
             let mut out: Vec<String> = [l.segments, s.words, s.characters, s.tags]
                 .map(|n| n.to_string())
                 .to_vec();
             if fuzzy {
-                let w = l.words;
-                out.extend([w.added, w.replaced, w.deleted].map(|n| n.to_string()));
+                let (w, t) = (l.words, l.tags);
+                let all = [
+                    (w.added, t.added),
+                    (w.replaced, t.replaced),
+                    (w.deleted, t.deleted),
+                ];
+                out.extend(all.map(|(w, t)| number(weights.differing(w, t))));
+            } else {
+                out.extend([const { String::new() }; 3]);
             }
+            out.push(number(counts));
             out
         };
         let rows = Band::ALL.into_iter().map(|b| {
-            let name = match b {
-                Band::Repetition => t("analysis.repetitions"),
-                Band::NoMatch => t("analysis.no_match"),
-                b => b.range().to_owned(),
-            };
             let l = bands.get(b);
             let colour = if l.segments > 0 {
                 look.text
             } else {
                 look.text3
             };
-            line(name, of(l, b.is_fuzzy()), colour)
+            line(
+                band_name(b),
+                of(l, b.is_fuzzy(), weights.in_band(bands, b)),
+                colour,
+            )
         });
         let rows: Vec<_> = rows.collect();
         let total = bands.total();
@@ -1384,8 +1526,12 @@ impl Editor {
             .child(line(String::new(), head, look.text2))
             .children(rows)
             .child(
-                line(t("analysis.total"), of(&total, true), look.text)
-                    .font_weight(FontWeight::SEMIBOLD),
+                line(
+                    t("analysis.total"),
+                    of(&total, true, weights.words(bands)),
+                    look.text,
+                )
+                .font_weight(FontWeight::SEMIBOLD),
             )
             .into_any_element()
     }
@@ -1394,7 +1540,9 @@ impl Editor {
         let (Some(o), Some(documents)) = (&self.open, &self.analysis) else {
             return;
         };
-        let table = csv(documents, &|key| t(&format!("analysis.{key}")));
+        let table = csv(documents, &self.settings.weights, &|key| {
+            t(&format!("analysis.{key}"))
+        });
         let folder = o.work.path().parent().unwrap_or(Path::new("")).to_owned();
         let name = tw("analysis.file", &[&o.work.name(), o.work.language()]);
         self.ask_new_file(

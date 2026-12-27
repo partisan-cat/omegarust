@@ -24,28 +24,36 @@ use omegaq_core::{
 };
 
 use crate::{
-    commands::{self, Command, Do, InsertMatch},
+    changes::taken_out,
+    commands::{Command, Do, InsertMatch},
     concordance::Finder,
     entry::EntryForm,
     faces::{Show, Typing, View, text_of, view},
     filter::FilterBar,
     grammar::Tool,
     heights::{Heights, Key},
+    home::HomePage,
+    inside::TagBox,
+    keys::KeysPage,
     limits::LimitsPage,
     look::Look,
     marking::Marking,
     matches::Matches,
     pace::Pace,
     pages::{Busy, Coming, Filler, Making},
+    panes::Panes,
     pick::Picker,
     quality::{Checks, Quality, Rules},
     replace::Replacer,
+    reviewing::{Reviewing, is_review},
     settings::{Arrows, Settings, TabKey},
     spelling::{Misspelt, Spelling},
-    start::NewProject,
     tags,
     terms::{Browser, Terms},
     texts::{t, tw},
+    views::{Listed, NewView},
+    weights::Weighing,
+    wizard::{NewProject, TemplateName},
     work::{Done, Progress, Undone, Work},
 };
 
@@ -75,6 +83,8 @@ pub enum Page {
     /// Pre-translation.
     Fill,
     Pseudo,
+    /// A review file to make.
+    Review,
     Analysis,
     /// The term bases of the project.
     Terms,
@@ -86,6 +96,16 @@ pub enum Page {
     Checks,
     /// How long translations may be.
     Limits,
+    /// A view to make.
+    NewView,
+    /// All views.
+    Views,
+    /// The project: its languages and documents.
+    Home,
+    /// Where the panes are.
+    Panes,
+    /// The keys of the commands.
+    Keys,
 }
 
 /// What the program says at the bottom of the window for some seconds.
@@ -94,7 +114,7 @@ pub struct Note {
     pub bad: bool,
     /// A file it is about, with a button to show it.
     pub file: Option<PathBuf>,
-    until: Instant,
+    pub until: Instant,
 }
 
 /// The project in the window and the segment being worked on.
@@ -148,6 +168,14 @@ pub struct Editor {
     pub filler: Filler,
     pub busy: Option<Busy>,
     pub analysis: Option<Vec<(String, Bands)>>,
+    /// The fields of what the words of the analysis count, when they are open.
+    pub weighing: Option<Weighing>,
+    /// The box for the name of a template.
+    pub saving_template: Option<TemplateName>,
+    /// The window for the tag rules of documents that come in, if it was opened.
+    pub tag_window: Option<AnyWindowHandle>,
+    /// The page of the project.
+    pub home: Option<HomePage>,
     pub finder: Option<Finder>,
     pub browser: Option<Browser>,
     pub entry: Option<EntryForm>,
@@ -157,7 +185,14 @@ pub struct Editor {
     pub limits: Option<LimitsPage>,
     pub filter: FilterBar,
     pub replacer: Option<Replacer>,
+    pub new_view: Option<NewView>,
+    pub views: Listed,
+    pub panes: Panes,
+    pub keys: KeysPage,
+    /// This, for what outlives a picture.
+    pub me: WeakEntity<Self>,
     pub picker: Option<Picker>,
+    pub tag_box: Option<TagBox>,
     /// The word that the menu was asked for on.
     pub misspelt: Option<Misspelt>,
     /// LanguageTool, its place in the settings, and what it said when it was tried; `true`: something is wrong.
@@ -178,6 +213,8 @@ pub struct Editor {
     typing: Typing,
     /// How pseudo-translations are made.
     pub making: Making,
+    /// What a review file has.
+    pub reviewing: Reviewing,
     pub pace: Pace,
     pub focus: FocusHandle,
     subscriptions: Vec<Subscription>,
@@ -185,28 +222,34 @@ pub struct Editor {
 
 impl Open {
     /// What the heights of the rows depend on.
-    fn measure(&self, show: Show) {
-        let faces = self.work.has_faces();
+    pub fn measure(&self, show: Show, changes: bool) {
         let size = |t: &Text| (t.chars().len(), t.tags().len());
-        self.heights.set(self.work.rows().map(|s| {
-            let target = s.target();
-            let key = Key {
-                id: s.id,
-                source: size(&s.source),
-                target: target.map(size).unwrap_or_default(),
-                show,
-            };
-            // the length, and tags that are missing or wrong, stand under the translation
-            let measurer = self.measurer.as_ref();
-            let placed = measurer.is_some_and(|m| m.measure(&Text::default(), &s.room).is_some());
-            let foot = s.max_length.is_some()
-                || placed
-                || target.is_some_and(|t| {
-                    let none = t.is_empty() || (t.tags().is_empty() && s.source.tags().is_empty());
-                    !none && !t.check_tags_in(&s.source, faces).is_fine()
-                });
-            (key, &s.source, target, foot)
-        }));
+        self.heights
+            .set(self.work.rows().enumerate().map(|(row, s)| {
+                let target = s.target();
+                let key = Key {
+                    id: s.id,
+                    source: size(&s.source),
+                    target: target.map(size).unwrap_or_default(),
+                    taken: if changes { taken_out(s) } else { 0 },
+                    show,
+                };
+                // the length, and tags that are missing or wrong, stand under the translation
+                let measurer = self.measurer.as_ref();
+                let placed =
+                    measurer.is_some_and(|m| m.measure(&Text::default(), &s.room).is_some());
+                let foot = s.max_length.is_some()
+                    || placed
+                    || target.is_some_and(|t| {
+                        let none =
+                            t.is_empty() || (t.tags().is_empty() && s.source.tags().is_empty());
+                        !none && {
+                            let check = t.check_tags_in(&s.source, self.work.has_faces(row));
+                            !check.is_fine() || !check.changed.is_empty()
+                        }
+                    });
+                (key, &s.source, target, foot)
+            }));
     }
 }
 
@@ -280,13 +323,21 @@ impl Editor {
         .detach();
         window.on_window_should_close(cx, {
             let this = cx.entity().downgrade();
-            move |_, cx| {
+            move |window, cx| {
+                let (at, maximized) = match window.window_bounds() {
+                    WindowBounds::Windowed(b) => (b, false),
+                    WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => (b, true),
+                };
                 // the project is closed here, not left to the end of the program
                 this.update(cx, |this, cx| {
                     this.save_typed(cx);
                     this.finish_matches(cx);
                     this.open = None;
                     this.tool.stop();
+                    let place = [at.origin.x, at.origin.y, at.size.width, at.size.height];
+                    this.settings.window = Some(place.map(f32::from));
+                    this.settings.maximized = maximized;
+                    this.save_settings(cx);
                 })
                 .ok();
                 true
@@ -310,6 +361,10 @@ impl Editor {
             filler: Filler::default(),
             busy: None,
             analysis: None,
+            home: None,
+            tag_window: None,
+            saving_template: None,
+            weighing: None,
             finder: None,
             browser: None,
             entry: None,
@@ -318,7 +373,13 @@ impl Editor {
             limits: None,
             filter: FilterBar::new(window, cx),
             replacer: None,
+            new_view: None,
+            views: Listed::default(),
+            panes: Panes::default(),
+            keys: KeysPage::default(),
+            me: cx.entity().downgrade(),
             picker: None,
+            tag_box: None,
             misspelt: None,
             tool: Arc::default(),
             tool_box,
@@ -332,6 +393,7 @@ impl Editor {
             picture: 0,
             typing: Typing::default(),
             making: Making::default(),
+            reviewing: Reviewing::default(),
             pace: Pace::default(),
             focus: cx.focus_handle(),
             subscriptions,
@@ -460,7 +522,7 @@ impl Editor {
             closed: HashMap::new(),
         });
         if let Some(o) = &self.open {
-            o.measure(self.settings.show());
+            o.measure(self.settings.show(), self.settings.changes);
         }
         self.new_project = None;
         self.coming = None;
@@ -501,6 +563,8 @@ impl Editor {
         self.filter = FilterBar::new(window, cx);
         self.busy = None;
         self.analysis = None;
+        self.home = None;
+        self.saving_template = None;
         self.go_to = None;
         self.page = Page::Start;
         self.focus.focus(window, cx);
@@ -512,7 +576,20 @@ impl Editor {
     pub fn take_files(&mut self, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let is_project = |p: &&PathBuf| p.extension().is_some_and(|e| e == "omegaq");
         if let Some(project) = files.iter().find(is_project) {
-            self.open_project(&project.clone(), window, cx);
+            let project = project.clone();
+            self.open_project(&project, window, cx);
+            let others: Vec<PathBuf> = files.into_iter().filter(|f| !is_project(&f)).collect();
+            if self.open.is_some() && !others.is_empty() {
+                self.take_files(others, window, cx);
+            }
+        } else if let [file] = files.as_slice()
+            && self.open.is_some()
+            && self.page == Page::Grid
+            && is_review(file)
+        {
+            // a review file that came back is no document to translate
+            self.save_typed(cx);
+            self.take_review(file, window, cx);
         } else if self.open.is_some() && self.page == Page::Memories {
             self.take_tms(files, window, cx);
         } else if self.open.is_some() && self.page == Page::Terms {
@@ -638,7 +715,7 @@ impl Editor {
         }
         o.closed.clear();
         o.chosen.clear();
-        o.measure(self.settings.show());
+        o.measure(self.settings.show(), self.settings.changes);
         o.progress = o.work.progress();
         o.last_step = o.work.last_step();
         let row = row.unwrap_or(o.active);
@@ -656,7 +733,7 @@ impl Editor {
             && o.list.item_count() != o.work.len()
         {
             o.list.reset(o.work.len());
-            o.measure(show);
+            o.measure(show, self.settings.changes);
         }
     }
 
@@ -707,6 +784,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.save_typed(cx);
+        self.tag_box = None;
         let show = self.settings.show();
         let Some(o) = &mut self.open else {
             return;
@@ -714,15 +792,16 @@ impl Editor {
         let Some(s) = o.work.get(row) else {
             return;
         };
-        let (id, face, source, target) = (
+        let (id, source, target) = (
             s.id,
-            s.face,
             s.source.clone(),
             s.target().cloned().unwrap_or_default(),
         );
         let before = std::mem::replace(&mut o.active, row);
+        o.work.stand(row);
         if before != row {
             o.fixing = false;
+            o.work.draft_done();
         }
         o.side = side;
         o.comments = o.work.comments(row);
@@ -737,7 +816,6 @@ impl Editor {
         for (state, view) in [&self.source, &self.target].into_iter().zip(&views) {
             state.update(cx, |s, cx| {
                 s.set_value(view.content.clone(), window, cx);
-                s.set_decorations(view.decorations(face), cx);
             });
         }
         self.typing = Typing::begin(&views[1]);
@@ -745,6 +823,7 @@ impl Editor {
         if let Some(o) = &mut self.open {
             o.typed = None;
         }
+        self.dress_open(cx);
         let (focused, len) = match side {
             Side::Source => (&self.source, views[0].value.len()),
             Side::Target => (&self.target, views[1].value.len()),
@@ -798,11 +877,11 @@ impl Editor {
         let Some(o) = &mut self.open else {
             return;
         };
-        let free = o.work.has_faces();
+        let free = o.work.has_faces(o.active);
         let Some(s) = o.work.get(o.active) else {
             return;
         };
-        let known: Vec<&Text> = [&s.source].into_iter().chain(s.target()).collect();
+        let known: Vec<&Text> = s.target().into_iter().chain([&s.source]).collect();
         let (spans, new) = self.typing.follow(&value, caret);
         let mut text = text_of(&value, &spans, &known);
         if composing {
@@ -820,7 +899,6 @@ impl Editor {
                 seen = view(&text, &s.source, show);
             }
             let same = seen.value == value;
-            let decorations = seen.decorations(s.face);
             target.update(cx, |s, cx| {
                 // a tag typed or pasted as text becomes a block
                 if same {
@@ -829,7 +907,6 @@ impl Editor {
                     s.set_value(seen.content.clone(), window, cx);
                     s.place_caret(seen.value.len(), true, cx);
                 }
-                s.set_decorations(decorations, cx);
             });
             self.typing.now(seen.value, seen.spans);
         }
@@ -837,6 +914,9 @@ impl Editor {
         o.typed = Some(text);
         o.typed_at = Instant::now();
         o.list.remeasure_items(o.active..o.active + 1);
+        if !composing {
+            self.dress_open(cx);
+        }
         cx.notify();
     }
 
@@ -844,7 +924,7 @@ impl Editor {
     fn in_box(&self, cx: &App) -> Option<(View, Range<usize>, Text, Face)> {
         let o = self.open.as_ref()?;
         let s = o.work.get(o.active)?;
-        let known: Vec<&Text> = [&s.source].into_iter().chain(s.target()).collect();
+        let known: Vec<&Text> = s.target().into_iter().chain([&s.source]).collect();
         let text = text_of(&self.typing.value, &self.typing.spans, &known);
         let seen = view(&text, &s.source, self.settings.show());
         let chosen = self.target.read(cx).selected_range();
@@ -880,20 +960,19 @@ impl Editor {
             self.typing.next = Some((chosen.start, look(now)));
             return cx.notify();
         }
-        let free = o.work.has_faces();
+        let free = o.work.has_faces(o.active);
         let Some(spans) = seen.with_look(&chosen, &source, base, free, look) else {
             return self.say_bad(t("face.none"), cx);
         };
         let known = o.work.get(o.active).and_then(|s| s.target());
-        let known: Vec<&Text> = [&source].into_iter().chain(known).collect();
+        let known: Vec<&Text> = known.into_iter().chain([&source]).collect();
         let text = text_of(&seen.value, &spans, &known);
         let seen = view(&text, &source, self.settings.show());
-        self.target
-            .update(cx, |s, cx| s.set_decorations(seen.decorations(base), cx));
         self.typing.now(seen.value, seen.spans);
         o.typed = Some(text);
         o.typed_at = Instant::now();
         o.list.remeasure_items(o.active..o.active + 1);
+        self.dress_open(cx);
         cx.notify();
     }
 
@@ -1123,7 +1202,7 @@ impl Editor {
         if before == 0 {
             return;
         }
-        let place = o.work.place(row);
+        let number = o.work.number(row);
         let done = o.work.confirm(row, &text);
         if done.is_ok() {
             o.typed = None;
@@ -1154,7 +1233,7 @@ impl Editor {
             self.go(next, window, cx);
         }
         if let Some(first) = found.first() {
-            let mut text = tw("done.confirmed_qa", &[&(place + 1), &first.message]);
+            let mut text = tw("done.confirmed_qa", &[&number, &first.message]);
             if found.len() > 1 {
                 text.push(' ');
                 text += &tw("done.confirmed_more", &[&(found.len() - 1)]);
@@ -1163,7 +1242,7 @@ impl Editor {
         } else if check.is_fine() {
             self.say(t("done.confirmed"), cx);
         } else {
-            self.say_bad(tw("done.confirmed_tags", &[&(place + 1)]), cx);
+            self.say_bad(tw("done.confirmed_tags", &[&number]), cx);
         }
     }
 
@@ -1229,7 +1308,7 @@ impl Editor {
                 let typed = self.now_typed();
                 let missing = self.open.as_ref().and_then(|o| {
                     let s = o.work.get(o.active)?;
-                    let check = typed.check_tags_in(&s.source, o.work.has_faces());
+                    let check = typed.check_tags_in(&s.source, o.work.has_faces(o.active));
                     check.missing.into_iter().next()
                 });
                 match missing {
@@ -1237,6 +1316,7 @@ impl Editor {
                     None => self.say(t("tags.none_missing"), cx),
                 }
             }
+            Command::EditTag => self.open_tag_box(window, cx),
             Command::Undo => {
                 // the text box first; what it has not, comes back here (see `undo`)
                 let target = self.target.read(cx).focus_handle(cx);
@@ -1321,6 +1401,12 @@ impl Editor {
                 cx,
             ),
             Command::Concordance => self.open_finder(window, cx),
+            Command::NewView => self.begin_view(Vec::new(), window, cx),
+            Command::RenewView => self.renew_open_view(window, cx),
+            Command::Home => self.enter_page(Page::Home, window, cx),
+            Command::Views => self.enter_page(Page::Views, window, cx),
+            Command::Panes => self.begin_panes(window, cx),
+            Command::Keys => self.begin_keys(window, cx),
             Command::Memories => self.enter_page(Page::Memories, window, cx),
             Command::NewTerm => self.new_term(window, cx),
             Command::QuickTerm => self.quick_term(cx),
@@ -1394,6 +1480,23 @@ impl Editor {
                     self.say_with_file(tw("export.done", &[&to.display()]), &to, cx);
                 }
             }
+            Command::TrackChanges
+            | Command::ShowChanges
+            | Command::NextChange
+            | Command::Accept
+            | Command::Reject
+            | Command::AcceptSegment
+            | Command::RejectSegment
+            | Command::AcceptDocument
+            | Command::RejectDocument
+            | Command::Highlight1
+            | Command::Highlight2
+            | Command::Highlight3
+            | Command::Highlight4
+            | Command::Highlight5
+            | Command::NoHighlight => self.run_change(command, window, cx),
+            Command::ExportReview => self.enter_page(Page::Review, window, cx),
+            Command::ImportReview => self.ask_review(window, cx),
             Command::CloseProject => self.close_project(window, cx),
             Command::Settings => self.open_settings(window, cx),
         }
@@ -1453,9 +1556,9 @@ impl Editor {
         let done = o.work.undo();
         match self.tell(done, cx) {
             Some(Undone::Row(row)) => {
-                let place = self.open.as_ref().map_or(0, |o| o.work.place(row));
+                let number = self.open.as_ref().map_or(0, |o| o.work.number(row));
                 self.rows_changed(Some(row), window, cx);
-                self.say(tw("done.undone", &[&(place + 1)]), cx);
+                self.say(tw("done.undone", &[&number]), cx);
             }
             Some(Undone::Elsewhere) => {
                 self.rows_changed(None, window, cx);
@@ -1473,12 +1576,12 @@ impl Editor {
             let row = state.read(cx).value().trim().parse::<usize>().ok();
             match e {
                 InputEvent::PressEnter { .. } => {
-                    let n = this.open.as_ref().map_or(0, |o| o.work.segments().len());
+                    let n = this.open.as_ref().map_or(0, |o| o.work.total());
                     this.go_to = None;
                     let row = row.filter(|row| (1..=n).contains(row));
                     let row = row.and_then(|r| {
                         let o = this.open.as_mut()?;
-                        let id = o.work.segments().get(r - 1)?.id;
+                        let id = o.work.numbered(r)?;
                         o.work.reveal(id)
                     });
                     match row {
@@ -1587,54 +1690,6 @@ impl Editor {
         cx.notify();
     }
 
-    /// While a key is being chosen, the next key pressed is it. Whether the key was taken.
-    fn key_chosen(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
-        self.pace.pressed();
-        let Some(command) = self.choosing_key else {
-            return false;
-        };
-        let written = commands::written(key);
-        if key.key == "escape" {
-            self.choosing_key = None;
-        } else if matches!(key.key.as_str(), "backspace" | "delete") && !key.modifiers.modified() {
-            self.give_key(command, String::new(), cx);
-        } else if !commands::allowed(key) {
-            self.say_bad(
-                tw("settings.keys.not_allowed", &[&commands::shown(&written)]),
-                cx,
-            );
-        } else if let Some(other) = commands::who_has(&written, &self.settings, command) {
-            self.say_bad(
-                tw(
-                    "settings.keys.taken",
-                    &[&commands::shown(&written), &other.label()],
-                ),
-                cx,
-            );
-        } else {
-            self.give_key(command, written, cx);
-        }
-        cx.notify();
-        true
-    }
-
-    fn give_key(&mut self, command: Command, key: String, cx: &mut Context<Self>) {
-        self.choosing_key = None;
-        if key == command.usual_key() {
-            self.settings.keys.remove(command.name());
-        } else {
-            self.settings.keys.insert(command.name().to_owned(), key);
-        }
-        self.save_settings(cx);
-        self.bind_keys(cx);
-    }
-
-    pub fn bind_keys(&mut self, cx: &mut Context<Self>) {
-        // not while a key press is on its way through the ones there are
-        let settings = self.settings.clone();
-        cx.defer(move |cx| commands::bind(&settings, cx));
-    }
-
     pub fn role_name(role: Role) -> String {
         t(match role {
             Role::Works(Step::Translator) => "role.translator",
@@ -1644,7 +1699,7 @@ impl Editor {
         })
     }
 
-    fn note(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+    pub fn note(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let look = self.look;
         let note = self.note.as_ref()?;
         let bar = if note.bad { look.error } else { look.accent };
@@ -1705,12 +1760,13 @@ impl Render for Editor {
         let look = self.look;
         let this = cx.entity().downgrade();
         let page = match self.page {
-            Page::Start => self.start_page(window, cx).into_any_element(),
+            Page::Start => self.start_page(cx).into_any_element(),
             Page::Grid => self.grid_page(window, cx).into_any_element(),
             Page::Settings => self.settings_page(cx).into_any_element(),
             Page::Add => self.add_page(cx),
             Page::Marks => self.marks_page(cx),
             Page::Pseudo => self.pseudo_page(cx),
+            Page::Review => self.review_page(cx),
             Page::Memories => self.memories_page(cx),
             Page::Fill => self.fill_page(cx),
             Page::Analysis => self.analysis_page(cx),
@@ -1719,6 +1775,11 @@ impl Render for Editor {
             Page::Entry => self.entry_page(cx),
             Page::Checks => self.checks_page(cx),
             Page::Limits => self.limits_page(cx),
+            Page::NewView => self.new_view_page(cx),
+            Page::Views => self.views_page(cx),
+            Page::Home => self.home_page(cx),
+            Page::Panes => self.panes_page(cx),
+            Page::Keys => self.keys_page(cx),
         };
         div()
             .id("editor")
@@ -1732,6 +1793,8 @@ impl Render for Editor {
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
                 if this.picker.is_some() {
                     this.close_picker(window, cx);
+                } else if this.tag_box.is_some() {
+                    this.close_tag_box(window, cx);
                 } else if this.finder.is_some() {
                     this.close_finder(window, cx);
                 } else if this.page == Page::Entry {
@@ -1761,7 +1824,9 @@ impl Render for Editor {
             .child(page)
             .children(self.finder_box(cx))
             .children(self.picker_box(cx))
+            .children(self.tag_popup(cx))
             .children(self.note(cx))
+            .children(self.drag_cover(cx))
             // painted last: here the picture is complete
             .child(
                 canvas(

@@ -32,6 +32,8 @@ pub struct Key {
     pub id: SegmentId,
     pub source: (usize, usize),
     pub target: (usize, usize),
+    /// Characters that were taken out and are shown.
+    pub taken: usize,
     pub show: Show,
 }
 
@@ -71,6 +73,16 @@ impl Extent {
         }
         out.tags = tags;
         out
+    }
+
+    /// With so many characters more.
+    fn with(mut self, characters: usize) -> Self {
+        let (most, likely) = width('n');
+        #[allow(clippy::cast_precision_loss)]
+        let n = characters as f32;
+        self.most += most * n;
+        self.likely += likely * n;
+        self
     }
 
     /// One line for certain.
@@ -183,7 +195,10 @@ impl Heights {
                 Row {
                     key,
                     source: Extent::of(source, key.show),
-                    target: target.map(|t| Extent::of(t, key.show)).unwrap_or_default(),
+                    target: target
+                        .map(|t| Extent::of(t, key.show))
+                        .unwrap_or_default()
+                        .with(key.taken),
                     foot,
                     height: 0.,
                     known: false,
@@ -363,6 +378,7 @@ mod tests {
             id,
             source: (text.chars().len(), text.tags().len()),
             target: (0, 0),
+            taken: 0,
             show: SHOW,
         }
     }

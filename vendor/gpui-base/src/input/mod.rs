@@ -120,7 +120,7 @@ pub use highlighting::{
 pub use indent::TabSize;
 pub use input::{Input, InputState};
 pub use kind::{
-    EditorExtras, EditorMode, InputExtras, InputMode, InputModeKind, MultiLineMode, TextareaExtras,
+    EditorExtras, EditorMode, InlineNote, InputExtras, InputMode, InputModeKind, MultiLineMode, TextareaExtras,
     TextareaMode,
 };
 pub(crate) use language::EditorLanguage;

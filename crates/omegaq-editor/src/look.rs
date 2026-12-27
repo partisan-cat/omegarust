@@ -42,6 +42,10 @@ pub struct Look {
     pub error_fill: Rgba,
     /// Tags are red in every theme (Guido's decision, not the specification's lavender).
     pub tag: Rgba,
+    /// Whose tracked change it is.
+    pub authors: [Rgba; 6],
+    /// Behind highlighted text.
+    pub highlights: [Rgba; 5],
 }
 
 fn colour(theme: &str, name: &str) -> Option<Rgba> {
@@ -76,6 +80,21 @@ impl Look {
             error_text: c("error-text"),
             error_fill: c("error-fill"),
             tag: rgb(0xC0504D),
+            authors: [
+                c("author-1"),
+                c("author-2"),
+                c("author-3"),
+                c("author-4"),
+                c("author-5"),
+                c("author-6"),
+            ],
+            highlights: [
+                c("highlight-1"),
+                c("highlight-2"),
+                c("highlight-3"),
+                c("highlight-4"),
+                c("highlight-5"),
+            ],
         }
     }
 

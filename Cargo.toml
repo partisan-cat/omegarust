@@ -4,7 +4,7 @@ members = ["crates/*"]
 exclude = ["trials", "vendor"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-or-later"
@@ -21,6 +21,7 @@ panic = "deny"
 
 [profile.release]
 lto = "thin"
+strip = true
 
 # the editor, built quickly while working on it
 [profile.quick]

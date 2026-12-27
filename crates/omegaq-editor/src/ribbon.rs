@@ -19,7 +19,7 @@ struct Group {
     commands: &'static [Command],
 }
 
-const TABS: [(&str, &[Group]); 3] = [
+const TABS: [(&str, &[Group]); 4] = [
     (
         "tab.home",
         &[
@@ -44,6 +44,7 @@ const TABS: [(&str, &[Group]); 3] = [
                 commands: &[
                     Command::Pick,
                     Command::NextTag,
+                    Command::EditTag,
                     Command::CopySource,
                     Command::Clear,
                     Command::Undo,
@@ -96,6 +97,49 @@ const TABS: [(&str, &[Group]); 3] = [
         ],
     ),
     (
+        "tab.review",
+        &[
+            Group {
+                name: "group.tracking",
+                big: 1,
+                commands: &[
+                    Command::TrackChanges,
+                    Command::ShowChanges,
+                    Command::NextChange,
+                ],
+            },
+            Group {
+                name: "group.changes",
+                big: 2,
+                commands: &[
+                    Command::Accept,
+                    Command::Reject,
+                    Command::AcceptSegment,
+                    Command::RejectSegment,
+                    Command::AcceptDocument,
+                    Command::RejectDocument,
+                ],
+            },
+            Group {
+                name: "group.highlight",
+                big: 0,
+                commands: &[
+                    Command::Highlight1,
+                    Command::Highlight2,
+                    Command::Highlight3,
+                    Command::Highlight4,
+                    Command::Highlight5,
+                    Command::NoHighlight,
+                ],
+            },
+            Group {
+                name: "group.review_files",
+                big: 0,
+                commands: &[Command::ExportReview, Command::ImportReview],
+            },
+        ],
+    ),
+    (
         "tab.view",
         &[
             Group {
@@ -112,9 +156,20 @@ const TABS: [(&str, &[Group]); 3] = [
                 ],
             },
             Group {
+                name: "group.views",
+                big: 0,
+                commands: &[Command::NewView, Command::RenewView, Command::Views],
+            },
+            Group {
                 name: "group.window",
                 big: 0,
-                commands: &[Command::Look, Command::Ribbon, Command::Settings],
+                commands: &[
+                    Command::Panes,
+                    Command::Keys,
+                    Command::Settings,
+                    Command::Look,
+                    Command::Ribbon,
+                ],
             },
         ],
     ),
@@ -132,8 +187,9 @@ const TABS: [(&str, &[Group]); 3] = [
             },
             Group {
                 name: "group.documents",
-                big: 0,
+                big: 1,
                 commands: &[
+                    Command::Home,
                     Command::AddDocuments,
                     Command::Export,
                     Command::ExportTo,
@@ -160,6 +216,12 @@ const TABS: [(&str, &[Group]); 3] = [
         ],
     ),
 ];
+
+/// All groups: the tab, the name, and the commands.
+pub fn groups() -> impl Iterator<Item = (&'static str, &'static str, &'static [Command])> {
+    let tabs = TABS.iter();
+    tabs.flat_map(|(tab, groups)| groups.iter().map(move |g| (*tab, g.name, g.commands)))
+}
 
 impl Editor {
     pub fn ribbon(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -275,6 +337,8 @@ impl Editor {
             Command::MatchColumn => self.settings.match_column,
             Command::FilterBar => self.settings.filter,
             Command::Spelling => self.settings.spelling,
+            Command::ShowChanges => self.settings.changes,
+            Command::TrackChanges => self.open.as_ref().is_some_and(|o| o.work.tracks()),
             Command::Ribbon => self.settings.ribbon,
             Command::FixSource => self.open.as_ref().is_some_and(|o| o.fixing),
             _ => false,
@@ -315,12 +379,19 @@ impl Editor {
             .h(px(20.))
             .px_1()
             .gap(px(6.))
-            .child(
-                Icon::empty()
-                    .path(command.icon())
+            .child(match command.highlight() {
+                // the colour it marks with
+                Some(n) => div()
                     .size(px(14.))
-                    .text_color(look.text2),
-            )
+                    .rounded(px(2.))
+                    .bg(look.highlights[usize::from(n - 1)]),
+                None => div().child(
+                    Icon::empty()
+                        .path(command.icon())
+                        .size(px(14.))
+                        .text_color(look.text2),
+                ),
+            })
             .child(div().whitespace_nowrap().child(command.short()))
     }
 

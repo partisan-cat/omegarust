@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::{
+    collections::{HashMap, HashSet},
     io::{BufRead as _, BufReader},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -10,11 +11,14 @@ use std::{
 
 use omegaq_core::{
     Language, Text,
+    filter::{Filter, Known, Order as SortOrder},
     formats::{Mark, Options},
     limits::{From, Gives, LimitRule, Limits},
-    project::{Cutting, Origin, Overwrite, Project, Severity, Unconfirmed},
+    project::{Cutting, Origin, Overwrite, Project, Segment, Severity, Taken, Unconfirmed},
     pseudo::Pseudo,
+    review::{self, Kind},
     tm::Fill,
+    view::Conditions,
     workflow::{Order, Role, Step},
 };
 
@@ -226,6 +230,7 @@ fn confirmations_follow_the_roles() {
         "segment.locked"
     );
     p.comment(1, &es, "Why?").unwrap();
+    assert_eq!(p.all_comments(&es).unwrap()[&1], ["Why?"]);
     p.add_lqa_error(1, &es, "Accuracy", Severity::Major, "wrong")
         .unwrap();
     assert_eq!(p.comments(1, &es).unwrap()[0].text, "Why?");
@@ -624,7 +629,7 @@ fn what_is_marked_can_be_taken_out_of_the_translations() {
     let po = "msgid \"Hi {name}!\"\nmsgstr \"\"\n\nmsgid \"[b]Go[/b] now\"\nmsgstr \"\"\n\n\
               msgid \"{n} left\"\nmsgstr \"\"\n";
     add(&mut p, "a.po", po);
-    let rules = ["braces", "square-open", "square-close"].map(|n| Mark::ready(n).unwrap());
+    let rules = ["braces", "square"].map(|n| Mark::ready(n).unwrap());
     p.set_marks(1, &rules).unwrap();
     let (es, de) = (lang("es-AR"), lang("de"));
     let of = |p: &Project, text: &str, to: &str, language: &Language| {
@@ -656,7 +661,7 @@ fn what_is_marked_can_be_taken_out_of_the_translations() {
     assert!(exported(&p, "es-AR").contains("msgstr \"¡Hola!\""));
     // the rules are there still, and the tags come back
     let mut rules = p.options(1).unwrap().marks;
-    assert!(rules.len() == 3 && rules.iter().all(|r| !r.on));
+    assert!(rules.len() == 2 && rules.iter().all(|r| !r.on));
     rules.iter_mut().for_each(|r| r.on = true);
     p.set_marks(1, &rules).unwrap();
     assert_eq!(p.segments(1, &es).unwrap()[1].source.tags().len(), 2);
@@ -747,7 +752,7 @@ fn a_project_and_its_tms() {
     let db = rusqlite::Connection::open(f.project()).unwrap();
     db.execute_batch(
         "DROP TABLE memories; DROP TABLE term_bases; DROP TABLE qa_ignored; \
-         ALTER TABLE units DROP COLUMN look; ALTER TABLE units DROP COLUMN room; PRAGMA user_version = 1;",
+         ALTER TABLE units DROP COLUMN look; ALTER TABLE units DROP COLUMN room; DROP TABLE highlights; DROP TABLE views; ALTER TABLE translations DROP COLUMN tracked; ALTER TABLE documents DROP COLUMN removed; ALTER TABLE documents DROP COLUMN removed_at; ALTER TABLE documents DROP COLUMN removed_by; PRAGMA user_version = 1;",
     )
     .unwrap();
     drop(db);
@@ -971,4 +976,381 @@ fn terms_and_what_qa_finds() {
     assert!(!p.ignored(&es).unwrap().has(&found[1], target.as_ref()));
     p.set_locked(found[0].segment, &es, true).unwrap();
     assert_eq!(p.to_check(1, 0, &es).unwrap().len(), items.len() - 1);
+}
+
+/// What a segment's cell shows, with its tracked changes.
+fn marked(p: &Project, id: i64) -> String {
+    let s = p.segment(id, &lang("es")).unwrap();
+    let plain = s.target().map(Text::written).unwrap_or_default();
+    s.tracked.map_or(plain, |t| t.marked())
+}
+
+#[test]
+fn a_reviewers_changes_are_tracked() {
+    let folder = Folder::new("tracked");
+    let es = lang("es");
+    let mut p = new(&folder.project(), &["es"]);
+    add(&mut p, "a.po", PO);
+    let one = id(&p, "es", "One.");
+    // the translator's are not
+    p.confirm(one, &es, T, Order::SameTime, Some(&"Uno solo.".into()))
+        .unwrap();
+    assert_eq!(marked(&p, one), "Uno solo.");
+    drop(p);
+    let mut p = Project::open(&folder.project(), "Bob").unwrap();
+    p.keep_draft(one, &es, R1, &"Una sola.".into()).unwrap();
+    assert_eq!(marked(&p, one), "[-Uno solo-]{+Una sola+}.");
+    p.keep_draft(one, &es, R1, &"Una solo.".into()).unwrap();
+    p.confirm(one, &es, R1, Order::SameTime, None).unwrap();
+    assert_eq!(marked(&p, one), "[-Uno-]{+Una+} solo.");
+    // the other parts of the program see only the text
+    assert!(exported(&p, "es").contains("Una solo."));
+    // accepted: the text stays, and so do the confirmations
+    let all = |_: &omegaq_core::tracked::Change| true;
+    assert_eq!(p.decide(&es, R1, &[one], true, all).unwrap(), 1);
+    let s = p.segment(one, &es).unwrap();
+    assert!(s.tracked.is_none() && s.draft.is_none() && s.confirmed[1].is_some());
+    p.undo().unwrap();
+    assert_eq!(marked(&p, one), "[-Uno-]{+Una+} solo.");
+    // rejected: the old text is there again, as a draft
+    assert_eq!(p.decide(&es, R1, &[one], false, all).unwrap(), 1);
+    let s = p.segment(one, &es).unwrap();
+    assert_eq!((s.draft, s.tracked), (Some("Uno solo.".into()), None));
+    p.undo().unwrap();
+    assert_eq!(marked(&p, one), "[-Uno-]{+Una+} solo.");
+    // not over a later confirmation
+    p.confirm(one, &es, R2, Order::SameTime, None).unwrap();
+    assert!(p.decide(&es, R1, &[one], true, all).is_err());
+
+    // joined and split, the marks stay
+    let two = id(&p, "es", "Two.");
+    p.keep_draft(two, &es, R1, &"Dos veces.".into()).unwrap();
+    assert_eq!(marked(&p, two), "Dos{+ veces+}.");
+    let joined = p.join(two, &es, R1).unwrap();
+    assert_eq!(marked(&p, joined), "Dos{+ veces+}. Tres.");
+    let at = "Two.".len();
+    let [first, _] = p.split(joined, &es, R1, at).unwrap();
+    assert_eq!(marked(&p, first), "Dos{+ veces+}. Tres.");
+
+    // each project says whose changes are tracked
+    p.set_tracks(Step::Translator, true).unwrap();
+    p.set_tracks(Step::Reviewer1, false).unwrap();
+    drop(p);
+    let p = Project::open(&folder.project(), "Bob").unwrap();
+    assert_eq!(
+        [T, R1, R2, Role::Lqa].map(|r| p.tracks(r)),
+        [true, false, true, false]
+    );
+}
+
+#[test]
+fn highlights_are_kept_beside_the_texts() {
+    let folder = Folder::new("highlights");
+    let es = lang("es");
+    let mut p = new(&folder.project(), &["es"]);
+    add(&mut p, "a.po", PO);
+    let one = id(&p, "es", "One.");
+    let (source, target): (Text, Text) = ("One.".into(), "Uno.".into());
+    p.highlight(one, &es, false, &source, 0..3, Some(2))
+        .unwrap();
+    let all = p.highlight(one, &es, true, &target, 0..4, Some(1)).unwrap();
+    assert_eq!(all.len(), 2);
+    // part of it another colour, part of it none
+    p.highlight(one, &es, true, &target, 1..2, Some(5)).unwrap();
+    p.highlight(one, &es, true, &target, 3..4, None).unwrap();
+    drop(p);
+    let mut p = Project::open(&folder.project(), "Bob").unwrap();
+    let there = |p: &Project, id: i64, text: &Text| -> Vec<(usize, usize, u8)> {
+        let all = p.highlights(&es).unwrap().remove(&id).unwrap_or_default();
+        let mut out: Vec<_> = (all.iter().filter(|h| h.target))
+            .filter_map(|h| h.range(text).map(|r| (r.start, r.end, h.colour)))
+            .collect();
+        out.sort_unstable();
+        out
+    };
+    assert_eq!(there(&p, one, &target), [(0, 1, 1), (1, 2, 5), (2, 3, 1)]);
+    assert_eq!(p.highlights(&es).unwrap()[&one][0].by, "Ana");
+    assert!(exported(&p, "es").contains("Uno."));
+    // they go along when segments are joined
+    let joined = p.join(one, &es, T).unwrap();
+    let text = p.segment(joined, &es).unwrap().target().cloned().unwrap();
+    assert_eq!(there(&p, joined, &text).len(), 3);
+    p.undo().unwrap();
+    assert_eq!(there(&p, one, &target).len(), 3);
+}
+
+#[test]
+fn review_files_go_out_and_come_back() {
+    let folder = Folder::new("review");
+    let es = lang("es");
+    let mut p = new(&folder.project(), &["es"]);
+    add(&mut p, "a.po", PO);
+    let one = id(&p, "es", "One.");
+    let two = id(&p, "es", "Two.");
+    let copy = id(&p, "es", "Copy %s now.");
+    p.confirm(one, &es, T, Order::SameTime, None).unwrap();
+    let mut text = p.segment(copy, &es).unwrap().source;
+    p.keep_draft(copy, &es, T, &text).unwrap();
+    p.comment(two, &es, "Right?").unwrap();
+    let options = |kind| review::Options {
+        kind,
+        names: true,
+        protect: true,
+    };
+
+    // as it went out: nothing changes
+    for kind in Kind::ALL {
+        let bytes = p.review("a.po", &[1], &es, None, options(kind)).unwrap();
+        let back = review::read(&bytes).unwrap();
+        assert!(back.len() > 2, "{kind:?}");
+        let taken = p.take_review(&es, R1, &back, "Rita").unwrap();
+        let nothing = Taken {
+            rows: back.len(),
+            ..Taken::default()
+        };
+        assert_eq!(taken, nothing, "{kind:?}");
+    }
+
+    // Rita corrects it in Word, which tracks it
+    let edit = |bytes: &[u8], part: &str, from: &str, to: &str| -> Vec<u8> {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for i in 0..archive.len() {
+            let mut file = archive.by_index(i).unwrap();
+            let name = file.name().unwrap().into_owned();
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut file, &mut text).unwrap();
+            if name == part {
+                assert!(text.contains(from), "{from}");
+                text = text.replace(from, to);
+            }
+            out.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut out, text.as_bytes()).unwrap();
+        }
+        out.finish().unwrap().into_inner()
+    };
+    let bytes = p
+        .review("a.po", &[1], &es, None, options(Kind::Word))
+        .unwrap();
+    let words = "<w:t xml:space=\"preserve\">Uno.</w:t></w:r>";
+    let rita = "w:id=\"900\" w:author=\"Rita\" w:date=\"2026-12-26T10:00:00Z\"";
+    let better = format!(
+        "<w:t>Uno</w:t></w:r><w:ins {rita}><w:r><w:rPr><w:highlight w:val=\"yellow\"/></w:rPr><w:t> solo</w:t></w:r></w:ins>\
+         <w:del {rita}><w:r><w:delText>.</w:delText></w:r></w:del>"
+    );
+    let bytes = edit(&bytes, "word/document.xml", words, &better);
+    let back = review::read(&bytes).unwrap();
+    let taken = p.take_review(&es, R1, &back, "Guido").unwrap();
+    assert_eq!((taken.changed, taken.first), (1, Some(one)));
+    assert_eq!(marked(&p, one), "Uno{+ solo+}[-.-]");
+    let tracked = p.segment(one, &es).unwrap().tracked.unwrap();
+    assert_eq!(tracked.changes()[0].by, "Rita");
+    let colours = p.highlights(&es).unwrap().remove(&one).unwrap();
+    assert_eq!((colours.len(), colours[0].colour), (1, 1));
+    // the same file again changes nothing, since it is older now
+    let again = p.take_review(&es, R1, &back, "Guido").unwrap();
+    assert_eq!((again.changed, again.newer.len()), (0, 0));
+    p.undo().unwrap();
+    assert_eq!(marked(&p, one), "Uno.");
+    // and what somebody changed here meanwhile is not written over
+    p.keep_draft(one, &es, T, &"Uno, mío.".into()).unwrap();
+    let taken = p.take_review(&es, R1, &back, "Guido").unwrap();
+    assert_eq!(taken.newer, [("a.po".to_owned(), 2)]);
+    assert_eq!(marked(&p, one), "Uno, mío.");
+
+    // Excel says only what is there now; a comment more is taken once
+    let bytes = p
+        .review("a.po", &[1], &es, None, options(Kind::Excel))
+        .unwrap();
+    let bytes = edit(&bytes, "xl/worksheets/sheet1.xml", ">Dos.<", ">Las dos.<");
+    let sheet = "xl/worksheets/sheet1.xml";
+    let bytes = edit(&bytes, sheet, "Ana: Right?", "Ana: Right?\nYes, both");
+    let back = review::read(&bytes).unwrap();
+    let taken = p.take_review(&es, R1, &back, "Rita").unwrap();
+    assert_eq!((taken.changed, taken.comments), (1, 1));
+    assert_eq!(marked(&p, two), "[-Dos-]{+Las dos+}.");
+    let comments = p.comments(two, &es).unwrap();
+    assert_eq!(
+        (comments[1].by.as_str(), comments[1].text.as_str()),
+        ("Rita", "Yes, both")
+    );
+
+    // XLIFF: the tag comes back, and a state confirms
+    let bytes = p
+        .review("a.po", &[1], &es, None, options(Kind::Xliff20))
+        .unwrap();
+    let file = String::from_utf8(bytes).unwrap();
+    let target = "<target xml:space=\"preserve\">Copy <ph";
+    let at = file.find(target).unwrap();
+    let state = file[..at].rfind("state=\"initial\"").unwrap();
+    let mut file = file.replacen(target, "<target xml:space=\"preserve\">Copie <ph", 1);
+    file.replace_range(state..state + 15, "state=\"translated\"");
+    let back = review::read(file.as_bytes()).unwrap();
+    let taken = p.take_review(&es, T, &back, "Tom").unwrap();
+    assert_eq!((taken.changed, taken.confirmed), (1, 1), "{file}");
+    text = Text::from_spelled("Copie %s now.", &text);
+    let s = p.segment(copy, &es).unwrap();
+    assert_eq!(
+        (s.translation, s.confirmed[0].is_some()),
+        (Some(text), true)
+    );
+
+    // in another project the numbers are other segments
+    let other = Folder::new("review-other");
+    let mut q = new(&other.project(), &["es"]);
+    add(
+        &mut q,
+        "b.po",
+        "msgid \"\"\nmsgstr \"Language: es\\n\"\n\nmsgid \"Other\"\nmsgstr \"Otro\"\n",
+    );
+    let taken = q.take_review(&es, T, &back, "Tom").unwrap();
+    assert_eq!((taken.missing, taken.changed), (taken.rows, 0));
+}
+
+#[test]
+fn a_view_has_segments_of_several_documents() {
+    let f = Folder::new("views");
+    let mut p = new(&f.project(), &["es"]);
+    let es = lang("es");
+    add(&mut p, "a.txt", "Open. Close.\n\nOpen.\n\nNew game\n");
+    add(&mut p, "b.txt", "Close.\n\nLast words. The end.\n");
+    let all = |p: &Project| -> Vec<Segment> {
+        let of = |d| p.segments(d, &es).unwrap();
+        of(1).into_iter().chain(of(2)).collect()
+    };
+    let none = HashSet::new();
+    let known = Known {
+        role: T,
+        rates: &HashMap::new(),
+        commented: &none,
+        lqa: &none,
+        highlighted: &none,
+        found: &none,
+        measurer: None,
+    };
+    let texts = |p: &Project, ids: &[i64]| -> Vec<String> {
+        let all = all(p);
+        let one = |id: &i64| all.iter().find(|s| s.id == *id).unwrap().source.spelled();
+        ids.iter().map(one).collect()
+    };
+    let choose = |p: &Project, c: &Conditions| c.choose(&all(p), &[], &known).unwrap();
+    let glued = choose(&p, &Conditions::default());
+    assert_eq!(glued.len(), 7);
+    let repeated = Conditions {
+        at_least: 2,
+        one_of_each: true,
+        ..Conditions::default()
+    };
+    assert_eq!(texts(&p, &choose(&p, &repeated)), ["Open.", "Close."]);
+    let last = Conditions {
+        filter: Filter {
+            order: SortOrder::SourceZa,
+            ..Filter::default()
+        },
+        from: 2,
+        to: 4,
+        ..Conditions::default()
+    };
+    let ids = choose(&p, &last);
+    assert_eq!(texts(&p, &ids), ["Open.", "New game", "Close."]);
+
+    let id = p.add_view(&es, " Mine ", &last, &ids, 4).unwrap();
+    let taken = p.add_view(&es, "mine", &last, &ids, 4).unwrap_err();
+    assert_eq!(taken.key, "view.name_taken");
+    let error = p.add_view(&es, "", &last, &ids, 4).unwrap_err();
+    assert_eq!(error.key, "view.no_name");
+    let error = p.add_view(&es, "x", &last, &[], 0).unwrap_err();
+    assert_eq!(error.key, "view.empty");
+
+    // joined, split and undone: the view goes along
+    let [first, second] = p
+        .split(id_of(&all(&p), "New game"), &es, T, "New ".len())
+        .unwrap();
+    let now = |p: &Project| p.views(&es).unwrap().remove(0);
+    assert_eq!(
+        texts(&p, &now(&p).segments),
+        ["Open.", "New", "game", "Close."]
+    );
+    p.join(first, &es, T).unwrap();
+    assert_eq!(
+        texts(&p, &now(&p).segments),
+        ["Open.", "New game", "Close."]
+    );
+    assert!(!now(&p).segments.contains(&second));
+    p.undo().unwrap();
+    p.undo().unwrap();
+    assert_eq!(now(&p).segments, ids);
+
+    p.rename_view(&es, id, "Other").unwrap();
+    p.renew_view(id, &glued, 9).unwrap();
+    drop(p);
+    let mut p = Project::open(&f.project(), "Ana").unwrap();
+    let v = now(&p);
+    assert_eq!((v.name.as_str(), v.words), ("Other", 9));
+    assert_eq!((v.conditions, v.segments), (last, glued));
+    p.remove_view(id).unwrap();
+    assert!(p.views(&es).unwrap().is_empty());
+    p.add_view(&es, "Mine", &repeated, &ids, 1).unwrap();
+    p.check().unwrap();
+    drop(p);
+    // others have their own
+    let p = Project::open(&f.project(), "Ben").unwrap();
+    assert!(p.views(&es).unwrap().is_empty());
+}
+
+fn id_of(all: &[Segment], source: &str) -> i64 {
+    all.iter()
+        .find(|s| s.source.spelled() == source)
+        .unwrap()
+        .id
+}
+
+#[test]
+fn a_tag_changed_inside_goes_out_as_it_is_now() {
+    let f = Folder::new("inside");
+    let mut p = new(&f.project(), &["es"]);
+    let es = lang("es");
+    let files = [
+        (
+            "a.html",
+            "<p>Read <a href=\"/en/help\" title=\"Help\">more</a> now<br>.</p>",
+            "<a href=\"/es/ayuda\" title=\"Help\">",
+            "Leé <a href=\"/es/ayuda\" title=\"Ayuda\">más</a> ahora<br>.",
+        ),
+        (
+            "strings.xml",
+            "<resources><string name=\"a\">Read <a href=\"x?a=1&amp;b=2\">more</a> now</string></resources>",
+            "<a href=\"y?a=1&amp;b=2\">",
+            "Leé <a href=\"y?a=1&amp;b=2\">más</a> ahora",
+        ),
+    ];
+    for (n, (name, text, code, _)) in files.iter().enumerate() {
+        add(&mut p, name, text);
+        let document = i64::try_from(n).unwrap() + 1;
+        let format = p.documents().unwrap()[n].format;
+        for s in p.segments(document, &es).unwrap() {
+            let text = match s.source.spelled().as_str() {
+                "Help" => "Ayuda".into(),
+                long => {
+                    let long = long.replace("Read", "Leé").replace("more", "más");
+                    let new = Text::from_spelled(&long.replace("now", "ahora"), &s.source);
+                    let code = format.changed_tag(&s.source.tags()[0], code).unwrap();
+                    new.with_code(0, &code)
+                }
+            };
+            p.confirm(s.id, &es, T, Order::SameTime, Some(&text))
+                .unwrap();
+        }
+        let out = p.export(document, &es, Unconfirmed::Translation).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains(files[n].3), "{out}");
+    }
+    // one that would break the file does not go in, whoever put it there
+    let s = p.segments(2, &es).unwrap().remove(0);
+    let bad = s.target().unwrap().clone().with_code(0, "<b><c>");
+    p.confirm(s.id, &es, T, Order::SameTime, Some(&bad))
+        .unwrap();
+    let out = p.export(2, &es, Unconfirmed::Translation).unwrap();
+    assert!(!String::from_utf8(out).unwrap().contains("<c>"));
 }

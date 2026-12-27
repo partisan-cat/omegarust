@@ -16,7 +16,7 @@ const MOST: u64 = 1 << 30;
 /// Nor is a package of more parts.
 const PARTS: usize = 100_000;
 
-pub(super) struct Package<'a> {
+pub(crate) struct Package<'a> {
     archive: ZipArchive<Cursor<&'a [u8]>>,
     /// What is still allowed to come out of it.
     left: u64,
@@ -98,8 +98,20 @@ pub(super) fn with_parts(bytes: &[u8], new: &HashMap<String, Vec<u8>>) -> Result
     Ok(out.into_inner())
 }
 
+/// A new package with these parts, in this order.
+pub(crate) fn made_of(parts: &[(String, String)]) -> Result<Vec<u8>> {
+    let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (name, contents) in parts {
+        out.start_file(name.as_str(), options)
+            .map_err(|e| wrong(&e))?;
+        out.write_all(contents.as_bytes()).map_err(|e| wrong(&e))?;
+    }
+    Ok(out.finish().map_err(|e| wrong(&e))?.into_inner())
+}
+
 /// Whether the bytes start as those of a package do.
-pub(super) fn looks_like(bytes: &[u8]) -> bool {
+pub(crate) fn looks_like(bytes: &[u8]) -> bool {
     bytes.starts_with(b"PK\x03\x04")
 }
 

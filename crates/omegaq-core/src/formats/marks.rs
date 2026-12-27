@@ -9,6 +9,7 @@ use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
+use super::ready::HALVES;
 pub use super::ready::{Group, READY, Ready};
 use crate::{Error, Result, Text, segmentation::Pattern, text::PLACE};
 
@@ -16,7 +17,8 @@ use crate::{Error, Result, Text, segmentation::Pattern, text::PLACE};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum MarkKind {
-    /// As it is written: `</x>` closes, `<x/>` stands alone, `<x>` opens; all else stands alone.
+    /// As it is written, also in square and curly brackets: `</x>` closes, `<x/>` stands alone, `<x>` opens; all else
+    /// stands alone. One that opens and is never closed is the same as one that stands alone.
     #[default]
     Auto,
     Opening,
@@ -41,11 +43,16 @@ impl MarkKind {
     /// Never [`MarkKind::Auto`].
     pub(crate) fn of(self, code: &str) -> Self {
         match self {
-            Self::Auto if code.starts_with("</") => Self::Closing,
-            Self::Auto if code.starts_with('<') && code.ends_with('>') && !code.ends_with("/>") => {
-                Self::Opening
+            Self::Auto => {
+                let inside = [('<', '>'), ('[', ']'), ('{', '}')]
+                    .into_iter()
+                    .find_map(|(a, z)| code.strip_prefix(a)?.strip_suffix(z));
+                match inside {
+                    Some(inside) if inside.starts_with('/') => Self::Closing,
+                    Some(inside) if !inside.ends_with('/') => Self::Opening,
+                    _ => Self::Alone,
+                }
             }
-            Self::Auto => Self::Alone,
             known => known,
         }
     }
@@ -87,6 +94,8 @@ impl Mark {
     /// # Errors
     /// When there is none.
     pub fn ready(name: &str) -> Result<Self> {
+        let half = HALVES.iter().find(|(_, half, _)| *half == name);
+        let name = half.map_or(name, |(_, _, whole)| whole);
         let found = READY.iter().find(|r| r.name == name);
         found.map(Self::from).ok_or_else(|| {
             let all = READY.map(|r| r.name).join(", ");
@@ -127,6 +136,30 @@ impl Mark {
             kind: self.kind,
         })
     }
+}
+
+/// Puts one rule in the place of two that are Java's for the opening and the closing tags of a kind.
+#[must_use]
+pub fn whole_pairs(rules: Vec<Mark>) -> Vec<Mark> {
+    let mut out: Vec<Mark> = Vec::with_capacity(rules.len());
+    for rule in rules {
+        let half = HALVES
+            .iter()
+            .find(|(pattern, ..)| *pattern == rule.pattern && rule.kind != MarkKind::Alone);
+        let whole = half.and_then(|(_, _, whole)| Mark::ready(whole).ok());
+        let rule = match whole {
+            Some(whole) => Mark {
+                on: rule.on,
+                ..whole
+            },
+            None => rule,
+        };
+        match out.iter_mut().find(|r| r.pattern == rule.pattern) {
+            Some(there) => there.on |= rule.on,
+            None => out.push(rule),
+        }
+    }
+    out
 }
 
 /// A rule, ready to look for something.
@@ -286,7 +319,7 @@ fn holds(rule: &Ready) -> &'static str {
         "urls" => {
             "https://x.org/{0}  https://x.org/%{x}  https://x.org/%s  https://x.org/${x}/x.png"
         }
-        "square-open" => "[url={0}]  [url=%s]  [url=https://x.org/x]",
+        "square" => "[url={0}]  [url=%s]  [url=https://x.org/x]",
         _ => "",
     }
 }
@@ -324,7 +357,7 @@ pub fn read_rules(json: &[u8]) -> Result<Vec<Mark>> {
     if out.is_empty() {
         return Err(Error::new("marks.no_rules", &[&""]));
     }
-    Ok(out)
+    Ok(whole_pairs(out))
 }
 
 /// A file with these rules, which the Java version reads too.
@@ -403,13 +436,22 @@ mod tests {
     #[test]
     fn rules_go_to_a_file_and_come_back() {
         let mut rules = vec![
-            Mark::ready("square-open").unwrap(),
+            Mark {
+                kind: MarkKind::Opening,
+                ..Mark::own(r"\[a\]").unwrap()
+            },
             Mark::own(r"~[a-z]~").unwrap(),
         ];
         rules[1].on = false;
         let file = write_rules("Mine", &rules);
         assert!(file.contains("\"kind\": \"OPENING\"") && file.contains("\"enabled\": false"));
         assert_eq!(read_rules(file.as_bytes()).unwrap(), rules);
+        // Java's two halves of a pair are one rule here
+        let halves = br#"{"rules": [{"pattern": "\\[[A-Za-z][A-Za-z0-9_]*(=[^\\[\\]]*)?\\]", "kind": "OPENING"},
+            {"pattern": "x+"}, {"pattern": "\\[/[A-Za-z][A-Za-z0-9_]*\\]", "kind": "CLOSING"}]}"#;
+        let halves = read_rules(halves).unwrap();
+        assert_eq!(halves.len(), 2);
+        assert_eq!(halves[0], Mark::ready("square-close").unwrap());
         // a project's of the Java version
         let java = br#"{"format": 1, "attachments": [{"filter": "*", "template": "Game", "rules":
             [{"name": "x", "pattern": "x+", "kind": "STANDALONE", "enabled": true}]}], "untagged": []}"#;

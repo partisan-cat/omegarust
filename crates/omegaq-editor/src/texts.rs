@@ -62,12 +62,16 @@ mod tests {
             let made = ["command.", "ribbon.", "language."]
                 .iter()
                 .any(|p| key.starts_with(p));
+            let kind = key.strip_prefix("review.kind.");
+            let mut kinds = omegaq_core::review::Kind::ALL.iter();
+            let made = made || kind.is_some_and(|name| kinds.any(|k| k.name() == name));
             // of these the code, or the core, has only the end
             let core = concat!(
                 include_str!("../../omegaq-core/src/formats/marks.rs"),
                 include_str!("../../omegaq-core/src/formats/ready.rs"),
                 include_str!("../../omegaq-core/src/formats/detect.rs"),
                 include_str!("../../omegaq-core/src/pick.rs"),
+                include_str!("../../omegaq-core/src/segmentation/own.rs"),
                 include_str!("../../omegaq-core/src/limits/mod.rs"),
             );
             let bands = include_str!("../../omegaq-core/src/tm/analysis.rs");
@@ -88,6 +92,11 @@ mod tests {
                 "find.",
                 "pick.",
                 "limits.",
+                "review.",
+                "pane.",
+                "cut.",
+                "details.",
+                "project.head.",
             ];
             let end = ends.iter().find_map(|p| key.strip_prefix(p));
             let end = end.map(|e| format!("\"{}\"", e.rsplit('.').next().unwrap()));

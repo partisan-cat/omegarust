@@ -10,7 +10,7 @@ use gpui_kit::{
     component::{
         Icon, Sizable as _,
         button::{Button, ButtonVariants as _},
-        input::{Input, InputEvent, InputState, TextDecoration},
+        input::{Input, InputEvent, InputState},
         switch::Switch,
         tooltip::Tooltip,
     },
@@ -23,6 +23,7 @@ use omegaq_core::{
 };
 
 use crate::{
+    changes::Clothed,
     editor::{Editor, Page, Side},
     entry::EntryForm,
     faces::View,
@@ -42,7 +43,7 @@ pub struct Terms {
     /// Which reading it is: an older one that ends later is not wanted any more.
     number: u64,
     pub hits: Vec<Hit>,
-    hits_for: Option<SegmentId>,
+    pub hits_for: Option<SegmentId>,
 }
 
 /// The entries of a term base, on their page.
@@ -67,12 +68,7 @@ pub fn file_name(path: &Path) -> String {
 }
 
 /// Lines under the terms of the open source.
-pub fn underlined(
-    view: &View,
-    text: &omegaq_core::Text,
-    hits: &[Hit],
-    look: Look,
-) -> Vec<TextDecoration> {
+pub fn underlined(view: &View, text: &omegaq_core::Text, hits: &[Hit], look: Look) -> Vec<Clothed> {
     let style = HighlightStyle {
         underline: Some(UnderlineStyle {
             thickness: px(1.),
@@ -88,7 +84,7 @@ pub fn underlined(
         // the longest one, where one term is in another
         if part.start >= end && !part.is_empty() {
             end = part.end;
-            out.push(TextDecoration::new(part, style));
+            out.push((part, style));
         }
     }
     out
@@ -154,8 +150,6 @@ impl Editor {
 
     /// The terms of the open segment, underlined in its source.
     pub fn find_terms(&mut self, cx: &mut Context<Self>) {
-        let show = self.settings.show();
-        let look = self.look;
         let Some(o) = &mut self.open else {
             return;
         };
@@ -169,12 +163,7 @@ impl Editor {
             };
             o.terms.hits_for = o.terms.glossary.as_ref().map(|_| s.id);
         }
-        if !o.fixing {
-            let seen = crate::faces::view(&s.source, &s.source, show);
-            let mut all = seen.decorations(s.face);
-            all.extend(underlined(&seen, &s.source, &o.terms.hits, look));
-            self.source.update(cx, |s, cx| s.set_decorations(all, cx));
-        }
+        self.dress_open(cx);
         cx.notify();
     }
 
@@ -215,7 +204,7 @@ impl Editor {
             return say("terms.opening");
         };
         if o.terms.hits.is_empty() {
-            return say(if glossary.is_empty() {
+            return say(if glossary.bases().next().is_none() {
                 "terms.no_base"
             } else {
                 "terms.none"

@@ -20,6 +20,9 @@ use crate::{
     texts::{t, tw},
 };
 
+/// Where new versions are.
+const NEWER: &str = "https://github.com/partisan-cat/omegarust/releases";
+
 impl Editor {
     pub fn settings_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let look = self.look;
@@ -164,7 +167,24 @@ impl Editor {
                 })
                 .ok();
             });
-        let keys: Vec<_> = Command::all().map(|c| self.key_line(c, cx)).collect();
+        let notices = std::env::current_exe().ok();
+        let notices = notices.and_then(|p| Some(p.parent()?.join("THIRD-PARTY.txt")));
+        let about = div()
+            .flex()
+            .gap_2()
+            .children(notices.filter(|p| p.is_file()).map(|path| {
+                Button::new("notices")
+                    .small()
+                    .label(t("settings.notices"))
+                    .on_click(move |_, _, cx| cx.open_with_system(&path))
+            }))
+            .child(
+                Button::new("newer")
+                    .small()
+                    .label(t("settings.newer"))
+                    .tooltip(NEWER)
+                    .on_click(|_, _, cx| cx.open_url(NEWER)),
+            );
         div()
             .size_full()
             .flex()
@@ -221,6 +241,11 @@ impl Editor {
                         t("settings.text_size"),
                         String::new(),
                         size.into_any_element(),
+                    ))
+                    .child(line(
+                        t("library.folder"),
+                        self.library().root().display().to_string(),
+                        self.library_button(cx).into_any_element(),
                     ))
                     .child(title("settings.editing"))
                     .child(line(
@@ -289,71 +314,29 @@ impl Editor {
                             ),
                     )
                     .child(title("settings.keys"))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .items_center()
-                            .pb_1()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(11.))
-                                    .text_color(look.text3)
-                                    .child(t("settings.keys.help")),
-                            )
-                            .child(
-                                Button::new("usual-keys")
-                                    .small()
-                                    .label(t("settings.keys.usual"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.settings.keys.clear();
-                                        this.save_settings(cx);
-                                        this.bind_keys(cx);
-                                    })),
-                            ),
-                    )
-                    .children(keys)
+                    .child(line(
+                        t("command.keys"),
+                        String::new(),
+                        Button::new("keys")
+                            .small()
+                            .label(t("ribbon.keys"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.begin_keys(window, cx);
+                            }))
+                            .into_any_element(),
+                    ))
+                    .child(title("settings.about"))
+                    .child(line(
+                        tw("settings.version", &[&env!("CARGO_PKG_VERSION")]),
+                        t("settings.licence"),
+                        about.into_any_element(),
+                    ))
                     .children(self.pace.summary().map(|(n, ms)| {
                         div()
                             .pt_4()
                             .text_size(px(11.))
                             .text_color(look.text3)
                             .child(tw("settings.pace", &[&n, &format!("{ms:.1}")]))
-                    })),
-            )
-    }
-
-    fn key_line(&self, command: Command, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let look = self.look;
-        let choosing = self.choosing_key == Some(command);
-        let key = command.key_shown(&self.settings);
-        let label = if choosing {
-            t("settings.keys.press")
-        } else if key.is_empty() {
-            t("settings.keys.none")
-        } else {
-            key
-        };
-        div()
-            .flex()
-            .justify_between()
-            .items_center()
-            .py(px(3.))
-            .border_b_1()
-            .border_color(look.border)
-            .child(command.label())
-            .child(
-                Button::new(command.name())
-                    .small()
-                    .ghost()
-                    .accessibility_label(tw("settings.keys.of", &[&command.label(), &label]))
-                    .label(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let again = this.choosing_key == Some(command);
-                        this.choosing_key = (!again).then_some(command);
-                        cx.notify();
                     })),
             )
     }

@@ -2,3 +2,5 @@
 *.cmd text eol=crlf
 # test files whose line ends matter
 tools/answer-key/formats/* -text
+*.sh text eol=lf
+*.ico binary

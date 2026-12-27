@@ -3,10 +3,16 @@
 
 use std::{collections::BTreeMap, path::PathBuf};
 
-use omegaq_core::{files::person_folder, project::Unconfirmed};
+use omegaq_core::{
+    files::person_folder,
+    library::{Making, Template},
+    project::Unconfirmed,
+    segmentation::OwnRules,
+    tm::analysis::Weights,
+};
 use serde::{Deserialize, Serialize};
 
-use crate::faces::Show;
+use crate::{commands::Command, faces::Show, layout::Layout};
 
 /// How Left and Right move in Hebrew or Arabic that has English words or numbers in it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,7 +52,12 @@ pub struct Settings {
     /// What nobody confirmed is not in the exported files.
     pub only_confirmed: bool,
     pub ribbon: bool,
+    /// The panes about the open segment are seen.
     pub side: bool,
+    /// Where they are.
+    pub layout: Layout,
+    /// The layouts that were kept, by name.
+    pub layouts: BTreeMap<String, Layout>,
     /// Each row shows the rate of its best match.
     pub match_column: bool,
     /// The filter above the segments.
@@ -57,6 +68,20 @@ pub struct Settings {
     pub grammar: bool,
     /// Where it is: its `languagetool-server.jar`, or the address of a server.
     pub languagetool: String,
+    /// Tracked changes are seen in the texts.
+    pub changes: bool,
+    /// How much the words of each band of the analysis count.
+    pub weights: Weights,
+    /// Where the library is, if it is not in its usual place.
+    pub library: Option<PathBuf>,
+    /// The new TMs and term bases of the last new project.
+    pub new_tms: Making,
+    pub new_terms: Making,
+    /// Rules for cutting documents into segments that were kept, by name.
+    pub cuts: BTreeMap<String, OwnRules>,
+    /// Where the window was, when it was closed: left, top, width, height.
+    pub window: Option<[f32; 4]>,
+    pub maximized: bool,
     /// Keys that are not the usual ones: the command, and its key (empty: none).
     pub keys: BTreeMap<String, String>,
     /// The languages of the last new project: the next one often has the same.
@@ -80,11 +105,21 @@ impl Default for Settings {
             only_confirmed: false,
             ribbon: true,
             side: true,
+            layout: Layout::default(),
+            layouts: BTreeMap::new(),
             match_column: true,
             filter: true,
             spelling: true,
             grammar: false,
             languagetool: String::new(),
+            changes: true,
+            weights: Weights::default(),
+            library: None,
+            new_tms: Template::default().tms,
+            new_terms: Template::default().terms,
+            cuts: BTreeMap::new(),
+            window: None,
+            maximized: false,
             keys: BTreeMap::new(),
             source: "en".to_owned(),
             targets: String::new(),
@@ -119,6 +154,9 @@ impl Settings {
             self.text_size = Self::default().text_size;
         }
         self.recent.truncate(RECENT);
+        self.layout = self.layout.checked();
+        let kept = std::mem::take(&mut self.layouts).into_iter();
+        self.layouts = kept.map(|(name, l)| (name, l.checked())).collect();
         self
     }
 
@@ -138,6 +176,15 @@ impl Settings {
         self.recent.retain(|p| *p != path);
         self.recent.insert(0, path);
         self.recent.truncate(RECENT);
+    }
+
+    /// Gives a command another key, or none.
+    pub fn give_key(&mut self, command: Command, key: String) {
+        if key == command.usual_key() {
+            self.keys.remove(command.name());
+        } else {
+            self.keys.insert(command.name().to_owned(), key);
+        }
     }
 
     pub fn show(&self) -> Show {

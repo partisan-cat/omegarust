@@ -220,6 +220,26 @@ impl<M: InputModeKind> InputBaseState<M> {
     ) {
         self.token_presentation.hover_listener = hover_listener;
     }
+    /// OmegaQ: tells soft wrap the widths of the tokens and of the notes between the characters.
+    pub(crate) fn sync_inline_metrics(&mut self, cx: &mut gpui::Context<Self>) {
+        let tokens = self
+            .token_layout_cache
+            .as_ref()
+            .filter(|_| self.tokens_visible())
+            .map(|cache| cache.metrics.clone())
+            .unwrap_or_default();
+        let notes = M::note_metrics(self);
+        let all = if notes.is_empty() {
+            tokens
+        } else {
+            let mut all: Vec<_> = tokens.iter().chain(notes).cloned().collect();
+            // a note goes before the token at its place; two notes stay in their order
+            all.sort_by_key(|(range, _)| (range.start, range.end));
+            all.into()
+        };
+        self.display_map.set_inline_metrics(all, cx);
+    }
+
     pub(super) fn tokens_visible(&self) -> bool {
         !self.masked
             && !self.token_presentation.secret

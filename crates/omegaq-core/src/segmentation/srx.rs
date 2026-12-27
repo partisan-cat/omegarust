@@ -5,7 +5,7 @@
 //! Copyright (C) 2000-2006 Keith Godfrey, Maxym Mykhalchuk and Henry Pijffers; 2008-2015 Alex Buloichik, Aaron
 //! Madlon-Kay and others; GPL-3.0-or-later, <https://www.omegat.org/>.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, fmt::Write as _};
 
 use quick_xml::{Reader, events::Event};
 
@@ -38,14 +38,65 @@ pub struct RulesFile {
     sets: Vec<(String, Vec<RawRule>)>,
 }
 
-#[derive(Default, Clone)]
-struct RawRule {
-    breaks: bool,
-    before: String,
-    after: String,
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct RawRule {
+    pub breaks: bool,
+    pub before: String,
+    pub after: String,
 }
 
 impl RulesFile {
+    /// One without rules, in which every set that is for a language counts.
+    pub(super) fn empty() -> Self {
+        Self {
+            cascade: true,
+            maps: Vec::new(),
+            sets: Vec::new(),
+        }
+    }
+
+    /// Puts a set for all languages before the others.
+    pub(super) fn put_first(&mut self, name: &str, rules: Vec<RawRule>) {
+        self.cascade = true;
+        self.maps.insert(0, (".*".to_owned(), name.to_owned()));
+        self.sets.insert(0, (name.to_owned(), rules));
+    }
+
+    /// As an SRX file.
+    pub(super) fn write(&self) -> String {
+        let quoted = |s: &str| quick_xml::escape::escape(s).into_owned();
+        // spaces and line ends as they are
+        let mut out = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<srx xmlns=\"http://www.lisa.org/srx20\" version=\"2.0\">\n\
+             <header segmentsubflows=\"yes\" cascade=\"{}\"/>\n<body>\n<languagerules>\n",
+            if self.cascade { "yes" } else { "no" }
+        );
+        for (name, rules) in &self.sets {
+            let _ = writeln!(out, "<languagerule languagerulename=\"{}\">", quoted(name));
+            for r in rules {
+                let _ = writeln!(
+                    out,
+                    "<rule break=\"{}\"><beforebreak>{}</beforebreak><afterbreak>{}</afterbreak></rule>",
+                    if r.breaks { "yes" } else { "no" },
+                    quoted(&r.before),
+                    quoted(&r.after)
+                );
+            }
+            out.push_str("</languagerule>\n");
+        }
+        out.push_str("</languagerules>\n<maprules>\n");
+        for (pattern, name) in &self.maps {
+            let _ = writeln!(
+                out,
+                "<languagemap languagepattern=\"{}\" languagerulename=\"{}\"/>",
+                quoted(pattern),
+                quoted(name)
+            );
+        }
+        out.push_str("</maprules>\n</body>\n</srx>\n");
+        out
+    }
+
     /// # Errors
     /// When the file is not XML, or not SRX.
     pub fn read(srx: &str) -> Result<Self> {
@@ -206,6 +257,18 @@ mod tests {
     fn the_first_rule_wins() {
         assert_eq!(breaks("en-GB", "Mr. A came. So?"), [11]);
         assert_eq!(breaks("es", "Mr. A came. So?"), [3, 11]);
+    }
+
+    #[test]
+    fn written_and_read_again() {
+        for text in [SMALL, DEFAULT] {
+            let one = RulesFile::read(text).unwrap();
+            let two = RulesFile::read(&one.write()).unwrap();
+            assert_eq!(
+                (one.cascade, &one.maps, &one.sets),
+                (two.cascade, &two.maps, &two.sets)
+            );
+        }
     }
 
     #[test]

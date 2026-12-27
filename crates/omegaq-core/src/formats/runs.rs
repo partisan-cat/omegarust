@@ -955,7 +955,7 @@ impl Paragraph {
             }
         }
         let mut looks = vec![self.looks[self.base].clone()];
-        let pieces = sound(new, self.source.tags(), true);
+        let pieces = sound(new, self.source.tags(), true, None);
         w.runs |= pieces.iter().any(|p| matches!(p, Sound::Face(..)));
         for piece in pieces {
             let i = match piece {
@@ -973,7 +973,7 @@ impl Paragraph {
                     w.look = looks.last().unwrap_or(&self.looks[self.base]).clone();
                     continue;
                 }
-                Sound::Tag(i) => i,
+                Sound::Tag(i) | Sound::Changed(i, _) => i,
             };
             w.flush();
             match &self.actions[i] {

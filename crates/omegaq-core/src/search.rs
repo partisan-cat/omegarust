@@ -4,7 +4,11 @@
 
 use std::ops::Range;
 
-use crate::{Error, Result, Text, segmentation::Pattern, text::PLACE};
+use crate::{
+    Error, Result, Text,
+    segmentation::Pattern,
+    text::{PLACE, Piece},
+};
 
 /// What is looked for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -102,6 +106,51 @@ impl Search {
             .collect()
     }
 
+    /// Where it is when the tags count as they are written: `{name}`, `<b>`. A place that has a part of a tag has all of
+    /// it. This only finds: a tag that was changed would not be the source's any more.
+    #[must_use]
+    pub fn hits_with_tags(&self, text: &Text) -> Vec<Hit> {
+        let mut written = String::new();
+        // where each piece begins, as written and in the text
+        let mut pieces = Vec::new();
+        let mut at = 0;
+        for piece in text.pieces() {
+            let (code, len) = match piece {
+                Piece::Tag(t) => (t.code.as_str(), None),
+                Piece::Chars(s) => (s, Some(s.len())),
+            };
+            pieces.push((written.len(), at, len));
+            written.push_str(code);
+            at += len.unwrap_or(PLACE.len_utf8());
+        }
+        let place = |written: usize, end: bool| {
+            let before = |p: &&(usize, usize, Option<usize>)| {
+                if end { p.0 < written } else { p.0 <= written }
+            };
+            let Some(&(from, at, len)) = pieces.iter().rev().find(before) else {
+                return 0;
+            };
+            match len {
+                Some(_) => at + written - from,
+                None if end => at + PLACE.len_utf8(),
+                None => at,
+            }
+        };
+        let mut out: Vec<Hit> = Vec::new();
+        for (a, b) in self.pattern.find_all(&written) {
+            let range = place(a, false)..place(b, true);
+            // two in one tag are one place
+            let new = out.last().is_none_or(|h| h.range.end <= range.start);
+            if b > a && new {
+                out.push(Hit {
+                    range,
+                    new: String::new(),
+                });
+            }
+        }
+        out
+    }
+
     fn new_for(&self, chars: &str, groups: &[Option<(usize, usize)>]) -> String {
         if !self.regex {
             return self.replace.clone();
@@ -194,6 +243,27 @@ mod tests {
         );
         // it would take the tag with it
         assert_eq!(all(&t, "the .aved", "x", "r"), t.spelled());
+    }
+
+    #[test]
+    fn inside_of_tags() {
+        let mut t = Text::from("é ");
+        t.push_numbered(TagKind::Marked, "{name}", 1);
+        t.push_numbered(TagKind::Open, "<a href=\"name\">", 2);
+        t.push_str("name it");
+        t.push_numbered(TagKind::Close, "</a>", 2);
+        let found = |find: &str| {
+            let hits = search(find, "", "").unwrap().hits_with_tags(&t);
+            hits.iter()
+                .map(|h| t.slice(h.range.clone()).spelled())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(search("name", "", "").unwrap().hits(&t).len(), 1);
+        assert_eq!(found("name").len(), 3);
+        assert_eq!(found("é {na"), ["é {name}"]);
+        assert_eq!(found("t</a>"), ["t</g2>"]);
+        assert_eq!(found("it"), ["it"]);
+        assert!(found("nothing").is_empty());
     }
 
     #[test]

@@ -14,7 +14,7 @@ mod display_map;
 mod inline_line;
 mod visual_row;
 pub(crate) use cell_index::{CellIndex, CellWidths, WINDOWED_LINE_MIN_BYTES, glyphs_on_grid};
-pub(crate) use inline_line::{InlineFragment, InputLine, LineLevels};
+pub(crate) use inline_line::{FragmentLines, InlineFragment, InputLine, LineLevels};
 mod fold_map;
 mod folding;
 mod spacer_map;

@@ -2,8 +2,10 @@
 //! OmegaQ's translation editor.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod changes;
 mod commands;
 mod concordance;
+mod cutting;
 mod editor;
 mod entry;
 mod faces;
@@ -11,6 +13,10 @@ mod filter;
 mod grammar;
 mod grid;
 mod heights;
+mod home;
+mod inside;
+mod keys;
+mod layout;
 mod limits;
 mod look;
 mod marking;
@@ -18,28 +24,58 @@ mod matches;
 mod options;
 mod pace;
 mod pages;
+mod panes;
 mod pick;
 mod quality;
 mod reading;
 mod replace;
+mod reviewing;
 mod ribbon;
 mod settings;
 mod side;
 mod spelling;
 mod start;
 mod tags;
+mod tagwindow;
 mod terms;
 mod texts;
+mod views;
+mod weights;
+mod wizard;
 mod work;
 
 use std::path::PathBuf;
 
 use editor::Editor;
 use gpui_kit::{
-    AppContext as _, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions, assets::AllAssets,
-    px, size,
+    App, AppContext as _, Bounds, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions,
+    assets::AllAssets, point, px, size,
 };
 use settings::Settings;
+
+/// Where the window was the last time, if that is still on a screen; or else in the middle.
+fn place(settings: &Settings, cx: &App) -> WindowBounds {
+    let before = settings.window.map(|[x, y, w, h]| Bounds {
+        origin: point(px(x), px(y)),
+        size: size(px(w.max(720.)), px(h.max(420.))),
+    });
+    // enough of its top to take hold of it
+    let seen = before.filter(|b| {
+        let top = Bounds {
+            origin: b.origin,
+            size: size(b.size.width, px(30.)),
+        };
+        cx.displays().iter().any(|d| {
+            let both = d.bounds().intersect(&top);
+            both.size.width > px(200.) && both.size.height > px(20.)
+        })
+    });
+    match seen {
+        Some(b) if settings.maximized => WindowBounds::Maximized(b),
+        Some(b) => WindowBounds::Windowed(b),
+        None => WindowBounds::centered(None, size(px(1360.), px(840.)), cx),
+    }
+}
 
 fn main() {
     let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
@@ -54,7 +90,7 @@ fn main() {
         })
         .detach();
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, size(px(1360.), px(840.)), cx)),
+            window_bounds: Some(place(&settings, cx)),
             window_min_size: Some(size(px(720.), px(420.))),
             titlebar: Some(TitlebarOptions {
                 title: Some(texts::t("app.title").into()),

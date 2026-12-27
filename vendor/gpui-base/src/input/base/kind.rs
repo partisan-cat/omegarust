@@ -28,7 +28,7 @@ use ropey::Rope;
 
 use super::decorations::DecorationCollections;
 use super::line_decorations::LineDecorationProviders;
-use super::lsp::{ContextMenuContent, HoverDefinition, Inlay, InlineCompletion};
+use super::lsp::{ContextMenuContent, HoverDefinition, Inlay, InlayHints, InlineCompletion};
 use super::spacers::SpacerProvider;
 use crate::input::{
     GutterDecoration, HighlightStyleResolver, InputEdit, InputHighlighter, LineDecoration,
@@ -62,6 +62,22 @@ pub(crate) mod sealed {
             &[]
         }
 
+        /// OmegaQ: the widths of the notes of a textarea, to be measured beside its tokens.
+        fn note_metrics(_state: &InputBaseState<Self>) -> &[(std::ops::Range<usize>, gpui::Pixels)]
+        where
+            Self: InputModeKind,
+        {
+            &[]
+        }
+
+        /// OmegaQ: the edge at which a line without letters starts.
+        fn neutral_align(_state: &InputBaseState<Self>) -> gpui::TextAlign
+        where
+            Self: InputModeKind,
+        {
+            gpui::TextAlign::Left
+        }
+
         /// Gives soft wrap the width of each inlay hint before layout.
         fn sync_inlay_hint_widths(
             _state: &mut InputBaseState<Self>,
@@ -75,7 +91,35 @@ pub(crate) mod sealed {
 }
 
 impl sealed::Sealed for InputMode {}
-impl sealed::Sealed for TextareaMode {}
+impl sealed::Sealed for TextareaMode {
+    fn inlay_hints(state: &InputBaseState<Self>) -> &[Inlay] {
+        &state.extras.notes.inlays
+    }
+
+    fn note_metrics(state: &InputBaseState<Self>) -> &[(std::ops::Range<usize>, gpui::Pixels)] {
+        &state.extras.note_metrics
+    }
+
+    fn neutral_align(state: &InputBaseState<Self>) -> gpui::TextAlign {
+        if state.extras.rtl {
+            gpui::TextAlign::Right
+        } else {
+            gpui::TextAlign::Left
+        }
+    }
+
+    fn sync_inlay_hint_widths(
+        state: &mut InputBaseState<Self>,
+        window: &mut Window,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+        let soft_wrap = state.soft_wrap;
+        if let Some(metrics) = state.extras.notes.metrics(soft_wrap, window) {
+            state.extras.note_metrics = metrics;
+            state.sync_inline_metrics(cx);
+        }
+    }
+}
 
 /// The modes whose layout spans more than one line: [`TextareaMode`] and
 /// [`EditorMode`].
@@ -453,6 +497,7 @@ impl InputModeKind for TextareaMode {
 
     fn reset_annotations(state: &mut InputBaseState<Self>) {
         state.extras.decorations.clear();
+        state.extras.notes.clear();
     }
 
     fn adjust_annotations(
@@ -461,6 +506,7 @@ impl InputModeKind for TextareaMode {
         new_len: usize,
     ) {
         state.extras.adjust_for_edit(range, new_len);
+        state.extras.notes.adjust(range, new_len);
     }
 
     fn adjust_annotations_batch(
@@ -468,6 +514,46 @@ impl InputModeKind for TextareaMode {
         edits: &[(std::ops::Range<usize>, usize)],
     ) {
         state.extras.adjust_for_edits(edits);
+        state.extras.notes.adjust_batch(edits);
+    }
+}
+
+/// OmegaQ: a text that a textarea shows between its characters and that is no part of what it holds: it is never
+/// selected, copied, saved or typed in. The caret steps over it and is drawn after it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineNote {
+    /// A UTF-8 byte offset into the text.
+    pub offset: usize,
+    pub text: gpui::SharedString,
+    pub style: gpui::HighlightStyle,
+}
+
+impl InputBaseState<TextareaMode> {
+    /// OmegaQ: whether a line without letters, or without anything, starts at the right.
+    pub fn set_rtl(&mut self, rtl: bool, cx: &mut gpui::Context<Self>) {
+        if self.extras.rtl != rtl {
+            self.extras.rtl = rtl;
+            cx.notify();
+        }
+    }
+
+    /// Replaces the notes shown between the characters. They move with later edits; one whose place is deleted goes.
+    pub fn set_inline_notes(&mut self, notes: Vec<InlineNote>, cx: &mut gpui::Context<Self>) {
+        let mut inlays: Vec<Inlay> = notes
+            .into_iter()
+            .filter(|note| !note.text.is_empty() && note.offset <= self.text.len())
+            .map(|note| Inlay {
+                offset: note.offset,
+                label: note.text.replace(['\n', '\r', '\t'], " ").into(),
+                caret_before: false,
+                style: Some(note.style),
+            })
+            .collect();
+        inlays.sort_by_key(|inlay| inlay.offset);
+        if self.extras.notes.inlays != inlays {
+            self.extras.notes.set(inlays);
+            cx.notify();
+        }
     }
 }
 
@@ -478,6 +564,10 @@ impl InputModeKind for TextareaMode {
 pub struct TextareaExtras {
     pub(crate) decorations: Vec<TextDecoration>,
     pub(crate) revision: u64,
+    /// OmegaQ: see [`InlineNote`].
+    pub(crate) notes: InlayHints,
+    pub(crate) note_metrics: Rc<[(std::ops::Range<usize>, gpui::Pixels)]>,
+    pub(crate) rtl: bool,
 }
 
 impl InputExtras for TextareaExtras {

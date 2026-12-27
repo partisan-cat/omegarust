@@ -1,4 +1,6 @@
 target/
+# what omegaq-pack makes
+dist/
 # where the build goes on this computer (written by tools/first-setup.cmd)
 .cargo/config.toml
 .SynologyWorkingDirectory/

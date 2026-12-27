@@ -142,8 +142,9 @@ impl Who {
     }
 }
 
-/// `20261225T093000Z` as milliseconds since 1970.
-fn time(s: &str) -> Option<i64> {
+/// `20261225T093000Z` or `2026-12-25T09:30:00Z` as milliseconds since 1970.
+#[must_use]
+pub fn time(s: &str) -> Option<i64> {
     let digits: String = s.chars().filter(char::is_ascii_digit).collect();
     if digits.len() < 8 {
         return None;

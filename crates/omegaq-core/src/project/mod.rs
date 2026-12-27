@@ -8,11 +8,16 @@ mod cuts;
 mod documents;
 mod edit;
 mod export;
+mod highlights;
+mod home;
 mod marks;
 mod memories;
 mod quality;
 mod read;
+mod review;
+mod track;
 mod undo;
+mod views;
 
 use std::{
     collections::HashMap,
@@ -25,14 +30,19 @@ use rusqlite::{
     Connection, OpenFlags, OptionalExtension as _, Savepoint, config::DbConfig, params,
 };
 
+pub use cuts::next_is_hidden;
 use cuts::own_cut;
 pub use documents::{Added, Cutting, Document};
 pub use edit::{Origin, Severity};
 pub use export::{TooLong, Unconfirmed};
+pub use highlights::{Highlight, Highlights};
+pub use home::{Details, NewLanguage, Removed, Stand};
 pub use marks::TakenOut;
 pub use memories::{Attached, Overwrite, Own, context, contexts, entry};
 pub use quality::Ignored;
 pub use read::{Comment, Confirmed, Event, LqaError, Segment};
+pub use review::Taken;
+pub use views::View;
 
 use crate::{
     Error, Language, Result, Tag, Text,
@@ -43,11 +53,20 @@ use crate::{
 /// "OmQ1": says that an `SQLite` file is one of ours.
 const APPLICATION: i32 = 0x4F6D_5131;
 /// The version of `schema.sql`. A file with a higher one was made by a newer program.
-const SCHEMA: i32 = 5;
+const SCHEMA: i32 = 8;
 /// What version 3 has more than 2.
 const LOOK: &str = "ALTER TABLE units ADD COLUMN look TEXT;";
 /// What version 5 has more: a column. Its limits are among the values of `project`.
 const ROOM: &str = "ALTER TABLE units ADD COLUMN room TEXT;";
+/// What version 6 has more, besides the table of the highlights.
+const TRACKED: &str = "ALTER TABLE translations ADD COLUMN tracked TEXT;";
+
+const OPEN_TO_EARLIER: &str = "open_to_earlier";
+
+/// What version 8 has more: a document can be taken out and put back.
+const REMOVED: &str = "ALTER TABLE documents ADD COLUMN removed TEXT; \
+     ALTER TABLE documents ADD COLUMN removed_at INTEGER; \
+     ALTER TABLE documents ADD COLUMN removed_by INTEGER REFERENCES people;";
 
 /// The ids of the database. They are never used again for something else.
 pub type DocumentId = i64;
@@ -70,6 +89,13 @@ pub struct Project {
     together: bool,
     /// What says how long the translations may be, ready for use.
     finder: Finder,
+    /// The steps whose changes are tracked.
+    tracks: [bool; 3],
+    /// An earlier role may change what a later one has confirmed.
+    open_to_earlier: bool,
+    /// The segment and the language of the last draft, and the draft it had before, if nothing else was changed since:
+    /// more of it is one change.
+    drafted: Option<(SegmentId, i64, Option<Text>)>,
 }
 
 impl std::fmt::Debug for Project {
@@ -211,7 +237,18 @@ impl Project {
                 steps += table("term_bases");
                 steps += table("qa_ignored");
             }
-            steps += ROOM;
+            if version < 5 {
+                steps += ROOM;
+            }
+            if version < 6 {
+                steps += TRACKED;
+                steps += table("highlights");
+                steps += "CREATE INDEX highlights_of_segment ON highlights (segment, language);";
+            }
+            if version < 7 {
+                steps += table("views");
+            }
+            steps += REMOVED;
             db.execute_batch(&format!(
                 "BEGIN; {steps} PRAGMA user_version = {SCHEMA}; COMMIT;"
             ))?;
@@ -276,10 +313,29 @@ impl Project {
             undo: Vec::new(),
             together: false,
             finder: Finder::default(),
+            tracks: [false; 3],
+            open_to_earlier: false,
+            drafted: None,
             db,
         };
         project.finder = project.limits()?.finder();
+        project.tracks = project.read_tracks()?;
+        project.open_to_earlier = project.value(OPEN_TO_EARLIER)?.is_some_and(|v| v == "1");
         Ok(project)
+    }
+
+    /// Whether an earlier role may change what a later one has confirmed, which takes back the later confirmations.
+    #[must_use]
+    pub fn open_to_earlier(&self) -> bool {
+        self.open_to_earlier
+    }
+
+    /// # Errors
+    /// When the file cannot be written.
+    pub fn set_open_to_earlier(&mut self, open: bool) -> Result<()> {
+        self.set_value(OPEN_TO_EARLIER, if open { "1" } else { "0" })?;
+        self.open_to_earlier = open;
+        Ok(())
     }
 
     #[must_use]

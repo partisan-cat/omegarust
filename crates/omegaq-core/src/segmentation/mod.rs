@@ -3,11 +3,13 @@
 //!
 //! Follows OmegaT's `Segmenter` (see [`srx`] for its authors), so that both programs cut alike.
 
+pub mod own;
 mod pattern;
 pub mod srx;
 
 use std::{collections::BTreeSet, ops::Range};
 
+pub use own::{After, OwnRules, SplitRule};
 pub use pattern::Pattern;
 pub use srx::{Rules, RulesFile};
 

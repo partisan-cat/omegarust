@@ -11,12 +11,20 @@ use super::{
     edit::{Entry, Origin},
     from_place, now, place, tags_of,
     undo::Before,
+    views::in_views,
 };
 use crate::{
     Error, Language, Result, Text,
     segmentation::{between, is_space},
+    tracked::Tracked,
     workflow::{Role, Step},
 };
+
+/// Why segments are not joined when the second does not stand right after the first in the list that a person sees.
+#[must_use]
+pub fn next_is_hidden() -> Error {
+    Error::new("cut.next_hidden", &[])
+}
 
 /// Where a segment is in its unit.
 struct Range {
@@ -78,6 +86,18 @@ impl Project {
             (x, y) => x.or(y).cloned(),
         };
         let whole = together(a.target(), b.target());
+        let tracked = (a.tracked.is_some() || b.tracked.is_some()).then(|| {
+            let of = |s: &Segment| {
+                let text = s.target().cloned().unwrap_or_default();
+                s.tracked.clone().unwrap_or_else(|| Tracked::of(&text))
+            };
+            let mut out = of(&a);
+            if a.target().is_some() && b.target().is_some() {
+                out.push(Tracked::of(&space.into()));
+            }
+            out.push(of(&b));
+            out
+        });
         // half of it not registered: neither is the whole
         let registered = a.draft.is_none()
             && b.draft.is_none()
@@ -93,7 +113,15 @@ impl Project {
         let mut before = Before::of(&self.db, target, &[a.id, b.id])?.with_cut(&self.db, a.unit)?;
         let (tx, person) = self.change()?;
         let new = new_segment(&tx, a.unit, at_a.first, at_b.last, &[a.id, b.id])?;
-        put(&tx, new, target, person, whole.as_ref(), registered)?;
+        put(
+            &tx,
+            new,
+            target,
+            person,
+            whole.as_ref(),
+            registered,
+            tracked.as_ref(),
+        )?;
         for s in kept {
             let n = s as usize + 1;
             tx.execute(
@@ -112,6 +140,8 @@ impl Project {
         for old in [a.id, b.id] {
             before.moved.extend(take_along(&tx, old, new, target)?);
         }
+        in_views(&tx, target, &[a.id, b.id], &[new])?;
+        before.replaced = Some((vec![a.id, b.id], vec![new]));
         record(&tx, new, target, person, "joined", step, whole.as_ref())?;
         tx.commit()?;
         self.keep(before);
@@ -148,7 +178,16 @@ impl Project {
         let first = new_segment(&tx, old.unit, range.first, range.first + end, &[id])?;
         let second = new_segment(&tx, old.unit, range.first + start, range.last, &[id])?;
         let registered = old.draft.is_none();
-        put(&tx, first, target, person, old.target(), registered)?;
+        let tracked = old.tracked.as_ref();
+        put(
+            &tx,
+            first,
+            target,
+            person,
+            old.target(),
+            registered,
+            tracked,
+        )?;
         let ids = segments.iter().flat_map(|s: &Segment| {
             if s.id == id {
                 vec![first, second]
@@ -158,6 +197,8 @@ impl Project {
         });
         own_cut(&tx, old.unit, target, ids)?;
         before.moved = take_along(&tx, id, first, target)?;
+        in_views(&tx, target, &[id], &[first, second])?;
+        before.replaced = Some((vec![id], vec![first, second]));
         record(&tx, first, target, person, "split", step, old.target())?;
         tx.commit()?;
         self.keep(before);
@@ -193,6 +234,7 @@ fn put(
     person: i64,
     text: Option<&Text>,
     registered: bool,
+    tracked: Option<&Tracked>,
 ) -> Result<()> {
     let columns = if registered {
         "text, tags"
@@ -201,8 +243,8 @@ fn put(
     };
     tx.execute(
         &format!(
-            "INSERT INTO translations (segment, language, changed_by, changed_at, origin, {columns}) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)"
+            "INSERT INTO translations (segment, language, changed_by, changed_at, origin, {columns}, tracked) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
         ),
         params![
             segment,
@@ -211,7 +253,8 @@ fn put(
             now(),
             text.map(|_| Origin::Typed.name()),
             text.map(Text::chars),
-            text.and_then(tags_of)
+            text.and_then(tags_of),
+            tracked.map(Tracked::to_json)
         ],
     )?;
     Ok(())
@@ -237,7 +280,7 @@ pub(super) fn own_cut(
     Ok(())
 }
 
-/// Comments and LQA errors go with the text. Which ones went, for [`Before::moved`].
+/// Comments, LQA errors and highlights go with the text. Which ones went, for [`Before::moved`].
 fn take_along(
     tx: &Connection,
     old: SegmentId,
@@ -245,7 +288,7 @@ fn take_along(
     language: i64,
 ) -> Result<Vec<(&'static str, i64, SegmentId)>> {
     let mut out = Vec::new();
-    for table in ["comments", "lqa_errors"] {
+    for table in ["comments", "lqa_errors", "highlights"] {
         let mut q = tx.prepare(&format!(
             "UPDATE {table} SET segment = ? WHERE segment = ? AND language = ? RETURNING id"
         ))?;

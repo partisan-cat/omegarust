@@ -268,7 +268,7 @@ impl Editor {
                 // the matches beside it stay in sight
                 .top(px(200.))
                 .left(px(20.))
-                .right(px(if self.settings.side { 346. } else { 20. }))
+                .right(px(20. + self.side_width()))
                 .bottom(px(44.))
                 .flex()
                 .flex_col()

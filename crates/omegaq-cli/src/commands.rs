@@ -17,8 +17,10 @@ use omegaq_core::{
         marks::{Found, READY, add_rule, count, read_rules},
         read_file,
     },
-    project::{Cutting, Document, Origin, Project, Segment, Unconfirmed},
+    library::{Library, Making, Template},
+    project::{Cutting, Document, Origin, Overwrite, Project, Segment, Unconfirmed},
     pseudo::Pseudo,
+    segmentation::{After, OwnRules, SplitRule, own},
     tm::tmx::date,
     workflow::{Order, Role, Step},
 };
@@ -27,7 +29,7 @@ use crate::{
     args::Args,
     memories, quality,
     reading::{self, Reading},
-    text,
+    reviewing, text,
 };
 
 /// Why a command stopped, as it is told.
@@ -77,7 +79,8 @@ pub fn run(words: impl Iterator<Item = OsString>) -> Done {
         "tm-export" => return memories::export(&mut args),
         "tags" | "tm-use" | "matches" | "concordance" | "analyse" | "pretranslate" | "import"
         | "info" | "list" | "confirm" | "join" | "split" | "lock" | "unlock" | "history"
-        | "pseudo" | "export" | "check" | "terms-use" | "terms" | "qa" | "limits" => {}
+        | "pseudo" | "export" | "check" | "terms-use" | "terms" | "qa" | "limits"
+        | "review-out" | "review-in" | "add-language" | "save-template" => {}
         _ => return fail("unknown", &[&command]),
     }
     let person = person(&mut args);
@@ -85,6 +88,8 @@ pub fn run(words: impl Iterator<Item = OsString>) -> Done {
     let mut project = Project::open(&path, &person)?;
     match command.as_str() {
         "import" => import(&mut project, &mut args),
+        "save-template" => save_template(&project, &path, &mut args),
+        "add-language" => add_language(&mut project, &mut args),
         "tags" => tags(&mut project, &mut args),
         "tm-use" => memories::attach(&mut project, &path, &mut args),
         "matches" => memories::matches(&project, &path, &mut args),
@@ -95,6 +100,8 @@ pub fn run(words: impl Iterator<Item = OsString>) -> Done {
         "terms" => quality::terms(&project, &path, &mut args),
         "qa" => quality::qa(&project, &path, &mut args),
         "limits" => quality::limits(&mut project, &path, &mut args),
+        "review-out" => reviewing::out(&project, &path, &mut args),
+        "review-in" => reviewing::back(&mut project, &mut args),
         "info" => info(&project, &args),
         "list" => list(&project, &mut args),
         "pseudo" => pseudo(&project, &path, &mut args),
@@ -115,6 +122,20 @@ fn person(args: &mut Args) -> String {
         .or_else(|| std::env::var("USERNAME").ok())
         .or_else(|| std::env::var("USER").ok())
         .unwrap_or_else(|| "?".to_owned())
+}
+
+fn add_language(project: &mut Project, args: &mut Args) -> Done {
+    let all = languages(&args.words("LANGUAGE")?)?;
+    args.end()?;
+    let added = project.together(|p| {
+        all.iter()
+            .map(|l| p.add_language(l))
+            .collect::<Result<Vec<_>, _>>()
+    })?;
+    for new in added {
+        say(&text("language.added", &[&new.language, &new.translations]));
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn languages(codes: &str) -> Result<Vec<Language>, Failure> {
@@ -158,20 +179,110 @@ pub fn documents(project: &Project, args: &mut Args) -> Result<Vec<Document>, Fa
     }
 }
 
+/// The library in a folder. A project finds its TMs from anywhere, so the folder must not start at the open one.
+fn library(folder: String) -> Library {
+    let folder = PathBuf::from(folder);
+    Library::new(std::path::absolute(&folder).unwrap_or(folder))
+}
+
 fn new(args: &mut Args) -> Done {
     let person = person(args);
     let path = args.path("PROJECT")?;
-    let Some(from) = args.value("from") else {
+    let place = args.value("library").map(library);
+    let template = args.value("template").map(PathBuf::from);
+    let with = template.is_some();
+    let template = match template {
+        Some(file) => Template::read(&file)?,
+        // without one, nothing more than what is asked for
+        None => Template {
+            tms: Making {
+                new: false,
+                ..Template::default().tms
+            },
+            terms: Making {
+                new: false,
+                ..Template::default().terms
+            },
+            ..Template::default()
+        },
+    };
+    let from = args
+        .value("from")
+        .unwrap_or_else(|| template.source.clone());
+    if from.is_empty() {
         return fail("missing", &[&"new", &"--from"]);
-    };
-    let Some(to) = args.value("to") else {
+    }
+    let to = args
+        .value("to")
+        .unwrap_or_else(|| template.targets.join(","));
+    if to.is_empty() {
         return fail("missing", &[&"new", &"--to"]);
-    };
+    }
     let name = args.value("name").unwrap_or_else(|| stem(&path));
+    let mut files = Vec::new();
+    while let Some(file) = args.next() {
+        files.push(PathBuf::from(file));
+    }
     args.end()?;
-    let project = Project::create(&path, &name, &from.parse()?, &languages(&to)?, &person)?;
+    if with && place.is_none() {
+        return fail("missing", &[&"new --template", &"--library"]);
+    }
+    let mut project = Project::create(&path, &name, &from.parse()?, &languages(&to)?, &person)?;
+    for file in &files {
+        let bytes = read_file(file)?;
+        project.add_document(
+            &file_name(file),
+            &bytes,
+            &template.options(),
+            &template.cutting(),
+        )?;
+    }
     let to = joined(project.targets());
     say(&text("new.done", &[&path.display(), project.source(), &to]));
+    if let Some(library) = place {
+        let done = template.set_up(&mut project, &library)?;
+        for made in &done.made {
+            let key = if made.was_there {
+                "new.used"
+            } else {
+                "new.made"
+            };
+            say(&text(key, &[&made.name]));
+        }
+        for wrong in &done.wrong {
+            say(&wrong.to_string());
+        }
+        if let Some(how) = template.pretranslate {
+            let languages: Vec<Language> = project.targets().cloned().collect();
+            let documents = project.documents()?;
+            memories::fill(
+                &mut project,
+                &path,
+                &languages,
+                &documents,
+                Role::Works(Step::Translator),
+                how,
+                Overwrite::Nothing,
+            )?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Keeps what a project has as a template.
+fn save_template(project: &Project, path: &Path, args: &mut Args) -> Done {
+    let name = args.words("NAME")?;
+    let Some(library) = args.value("library") else {
+        return fail("missing", &[&"save-template", &"--library"]);
+    };
+    args.end()?;
+    let library = self::library(library);
+    let template = Template {
+        name,
+        ..Template::of(project, path, &library)?
+    };
+    library.save_template(&template)?;
+    say(&text("template.saved", &[&template.name]));
     Ok(ExitCode::SUCCESS)
 }
 
@@ -197,7 +308,7 @@ fn import(project: &mut Project, args: &mut Args) -> Done {
             srx: String::from_utf8(read_file(&path)?)?,
         }
     } else {
-        Cutting::Sentences
+        Cutting::Own(own_rules(args)?)
     };
     let marks = marks(args)?.unwrap_or_default();
     let header = !args.flag("no-header");
@@ -226,6 +337,30 @@ fn import(project: &mut Project, args: &mut Args) -> Done {
         file = args.next().map(PathBuf::from);
     }
     Ok(code)
+}
+
+/// The rules of `--split`, `--split-after`, `--never-after` and `--no-sentences`.
+fn own_rules(args: &mut Args) -> Result<OwnRules, Failure> {
+    let mut out = OwnRules {
+        alone: args.flag("no-sentences"),
+        ..OwnRules::default()
+    };
+    if let Some(names) = args.value("split") {
+        for name in names.split(',').map(str::trim) {
+            let rule = SplitRule::ready(name).ok_or_else(|| {
+                let known: Vec<&str> = own::READY.iter().map(|r| r.name).collect();
+                Failure(text("split.unknown", &[&name, &known.join(", ")]))
+            })?;
+            out.rules.push(rule);
+        }
+    }
+    for (option, split) in [("split-after", true), ("never-after", false)] {
+        if let Some(typed) = args.value(option) {
+            let after = After::Typed(typed);
+            out.rules.push(SplitRule { split, after });
+        }
+    }
+    Ok(out)
 }
 
 /// The rules of `--tags`, `--tag` and `--tag-rules`; `None` if none of them is there.

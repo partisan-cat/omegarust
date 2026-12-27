@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Documents: put in a project, and listed.
 
-use std::path::Path;
+use std::{borrow::Cow, collections::BTreeMap, path::Path};
 
-use rusqlite::{OptionalExtension as _, params};
+use rusqlite::{Connection, OptionalExtension as _, params};
 
 use super::{DocumentId, Project, now, person_id, place, tags_of};
 use crate::{
     Error, Language, Result, Text,
     formats::{Contents, Format, Options, Unit},
-    segmentation::{self, Rules},
+    segmentation::{self, OwnRules, Rules},
 };
 
 /// How a document's paragraphs are cut into segments.
@@ -22,6 +22,8 @@ pub enum Cutting {
     Paragraphs,
     /// By rules of its own, the contents of an SRX file. They are kept in the project under this name.
     Rules { name: String, srx: String },
+    /// By rules that somebody made for these documents.
+    Own(OwnRules),
 }
 
 /// What came in with a document.
@@ -151,69 +153,18 @@ impl Project {
                 segments += ids.len();
             }
 
-            let mut by = None;
             for (language, takes, rules, _) in &targets {
-                if !takes {
-                    continue;
-                }
-                let one;
-                let unit = if unit.targets.is_empty() {
-                    unit
-                } else {
-                    let code = targets_of.iter().find(|(id, _)| id == language);
-                    let of = |l: &Option<Language>| match l {
-                        Some(l) => code.is_some_and(|(_, c)| c == l),
-                        None => targets_of.len() == 1,
-                    };
-                    one = Unit {
-                        target: unit
-                            .targets
-                            .iter()
-                            .find(|(l, _)| of(l))
-                            .map(|(_, t)| t.clone()),
-                        ..unit.clone()
-                    };
-                    &one
-                };
-                let Some((whole, parts)) = translations(unit, ranges.len(), rules.as_deref())
-                else {
+                let code = targets_of.iter().find(|(id, _)| id == language);
+                let Some((_, code)) = code.filter(|_| *takes) else {
                     continue;
                 };
-                tx.prepare_cached("INSERT INTO file_translations VALUES (?, ?, ?, ?, ?, ?)")?
-                    .execute(params![
-                        unit_id,
-                        language,
-                        whole.chars(),
-                        tags_of(&whole),
-                        unit.fuzzy,
-                        parts.is_some()
-                    ])?;
-                // a guess of the file is a draft: it is not exported, and does not go to the memory
-                let columns = if unit.fuzzy {
-                    "draft, draft_tags"
-                } else {
-                    "text, tags"
+                let place = Place {
+                    unit: unit_id,
+                    segments: &ids,
+                    language: *language,
                 };
-                for (segment, part) in ids.iter().zip(parts.into_iter().flatten()) {
-                    let Some(part) = part else {
-                        continue;
-                    };
-                    tx.prepare_cached(&format!(
-                        "INSERT INTO translations (segment, language, origin, {columns}) VALUES (?, ?, 'file', ?, ?)"
-                    ))?
-                    .execute(params![segment, language, part.chars(), tags_of(&part)])?;
-                    // confirmed in the file: by whom it says, and by those before
-                    for step in 1..=unit.level.min(3) {
-                        let by = match by {
-                            Some(by) => by,
-                            None => *by.insert(person_id(&tx, &unit.by)?),
-                        };
-                        tx.prepare_cached(&format!(
-                            "UPDATE translations SET by{step} = ?, at{step} = ? WHERE segment = ? AND language = ?"
-                        ))?
-                        .execute(params![by, now(), segment, language])?;
-                    }
-                }
+                let unit = cut_like(unit, code, targets_of.len() > 1);
+                put_translations(&tx, &unit, &place, rules.as_deref())?;
             }
         }
         tx.commit()?;
@@ -226,7 +177,7 @@ impl Project {
     }
 
     /// Whether the file's translations are for this language.
-    fn takes(&self, contents: &Contents, target: &Language) -> bool {
+    pub(super) fn takes(&self, contents: &Contents, target: &Language) -> bool {
         // a table says for each translation which language it is
         if contents.units.iter().any(|u| !u.targets.is_empty()) {
             return true;
@@ -242,7 +193,13 @@ impl Project {
 
     /// The id of the rules, which are put in the project if they are new.
     fn rules_for(&mut self, cutting: &Cutting) -> Result<Option<i64>> {
+        let own;
         let (name, srx) = match cutting {
+            Cutting::Own(rules) if rules.is_empty() => ("default", None),
+            Cutting::Own(rules) => {
+                own = (rules.name(), rules.srx()?);
+                (own.0.as_str(), Some(&own.1))
+            }
             Cutting::Paragraphs => return Ok(None),
             Cutting::Sentences => ("default", None),
             Cutting::Rules { name, srx } => (name.as_str(), Some(srx)),
@@ -260,6 +217,13 @@ impl Project {
             (None, Some(srx)) => {
                 // refused here if they are not valid
                 segmentation::RulesFile::read(srx)?.for_language(&self.source)?;
+                if let Cutting::Own(rules) = cutting {
+                    // as they were made, since an SRX file does not say it
+                    let mut all = self.own_rules()?;
+                    all.insert(name.to_owned(), rules.clone());
+                    let json = serde_json::to_string(&all).unwrap_or_default();
+                    self.set_value("cuts", &json)?;
+                }
                 self.db.execute(
                     "INSERT INTO rules (name, srx) VALUES (?, ?)",
                     params![name, srx],
@@ -270,14 +234,39 @@ impl Project {
         }
     }
 
+    fn own_rules(&self) -> Result<BTreeMap<String, OwnRules>> {
+        self.value("cuts")?.map_or_else(
+            || Ok(BTreeMap::new()),
+            |json| {
+                serde_json::from_str(&json).map_err(|_| Error::new("project.damaged", &[&"cuts"]))
+            },
+        )
+    }
+
+    /// The rules of one's own that a document was cut by; `None` when it was not cut at all.
+    ///
+    /// # Errors
+    /// When there is no such document, or the file cannot be read.
+    pub fn cutting(&self, document: DocumentId) -> Result<Option<OwnRules>> {
+        let name: Option<String> = self.db.query_row(
+            "SELECT r.name FROM documents d LEFT JOIN rules r ON r.id = d.rules WHERE d.id = ?",
+            [document],
+            |r| r.get(0),
+        )?;
+        let Some(name) = name else {
+            return Ok(None);
+        };
+        Ok(Some(self.own_rules()?.remove(&name).unwrap_or_default()))
+    }
+
     /// The documents, in the order they came in.
     ///
     /// # Errors
     /// When the project file cannot be read.
     pub fn documents(&self) -> Result<Vec<Document>> {
-        let mut q = self
-            .db
-            .prepare_cached("SELECT id, name, format FROM documents ORDER BY id")?;
+        let mut q = self.db.prepare_cached(
+            "SELECT id, name, format FROM documents WHERE removed IS NULL ORDER BY id",
+        )?;
         let mut rows = q.query([])?;
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
@@ -297,6 +286,77 @@ impl Project {
     pub fn document(&self, name: &str) -> Result<Option<Document>> {
         Ok(self.documents()?.into_iter().find(|d| d.name == name))
     }
+}
+
+/// Where a unit's translation into a language goes.
+pub(super) struct Place<'a> {
+    pub unit: i64,
+    pub segments: &'a [i64],
+    pub language: i64,
+}
+
+/// A row of a table with the translation into this language only; every other unit as it is.
+pub(super) fn cut_like<'a>(unit: &'a Unit, language: &Language, several: bool) -> Cow<'a, Unit> {
+    if unit.targets.is_empty() {
+        return Cow::Borrowed(unit);
+    }
+    let of = |l: &Option<Language>| l.as_ref().map_or(!several, |l| l == language);
+    let target = unit.targets.iter().find(|(l, _)| of(l));
+    Cow::Owned(Unit {
+        target: target.map(|(_, t)| t.clone()),
+        ..unit.clone()
+    })
+}
+
+/// Puts the translation of a unit that was in the file in its segments. Says how many got one.
+pub(super) fn put_translations(
+    tx: &Connection,
+    unit: &Unit,
+    place: &Place<'_>,
+    rules: Option<&Rules>,
+) -> Result<usize> {
+    let Some((whole, parts)) = translations(unit, place.segments.len(), rules) else {
+        return Ok(0);
+    };
+    tx.prepare_cached("INSERT INTO file_translations VALUES (?, ?, ?, ?, ?, ?)")?
+        .execute(params![
+            place.unit,
+            place.language,
+            whole.chars(),
+            tags_of(&whole),
+            unit.fuzzy,
+            parts.is_some()
+        ])?;
+    // a guess of the file is a draft: it is not exported, and does not go to the memory
+    let columns = if unit.fuzzy {
+        "draft, draft_tags"
+    } else {
+        "text, tags"
+    };
+    let mut done = 0;
+    let mut by = None;
+    for (segment, part) in place.segments.iter().zip(parts.into_iter().flatten()) {
+        let Some(part) = part else {
+            continue;
+        };
+        tx.prepare_cached(&format!(
+            "INSERT INTO translations (segment, language, origin, {columns}) VALUES (?, ?, 'file', ?, ?)"
+        ))?
+        .execute(params![segment, place.language, part.chars(), tags_of(&part)])?;
+        done += 1;
+        // confirmed in the file: by whom it says, and by those before
+        for step in 1..=unit.level.min(3) {
+            let by = match by {
+                Some(by) => by,
+                None => *by.insert(person_id(tx, &unit.by)?),
+            };
+            tx.prepare_cached(&format!(
+                "UPDATE translations SET by{step} = ?, at{step} = ? WHERE segment = ? AND language = ?"
+            ))?
+            .execute(params![by, now(), segment, place.language])?;
+        }
+    }
+    Ok(done)
 }
 
 fn cut_source(unit: &Unit, rules: Option<&Rules>) -> Vec<std::ops::Range<usize>> {

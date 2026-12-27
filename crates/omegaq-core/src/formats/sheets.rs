@@ -225,7 +225,7 @@ fn cell(tree: &Tree<'_>, id: usize, column: u32, strings: &[String]) -> Cell {
 }
 
 /// The cells of the file.
-pub(super) fn grid(bytes: &[u8]) -> Result<Grid> {
+pub(crate) fn grid(bytes: &[u8]) -> Result<Grid> {
     let mut package = Package::open(bytes)?;
     let book = book(&mut package)?;
     let strings = strings(&mut package, &book)?;

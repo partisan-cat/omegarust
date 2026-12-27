@@ -106,6 +106,7 @@ pub fn detect<'a>(texts: impl IntoIterator<Item = &'a Text>) -> Vec<Suggestion> 
     let mut all: Vec<Candidate> = Vec::new();
     let mut taken = Vec::new();
     let mut closed = HashSet::new();
+    let mut pairs = HashSet::new();
     for (i, ready) in READY.iter().enumerate() {
         let Ok(rule) = Mark::from(ready).compiled() else {
             continue;
@@ -113,6 +114,8 @@ pub fn detect<'a>(texts: impl IntoIterator<Item = &'a Text>) -> Vec<Suggestion> 
         let mut one = Candidate::new(String::new(), String::new(), ready.kind, []);
         // "<empty>" and "<Unnamed>" may be words that people see
         let mut only_words = ready.name == "html";
+        // tags of both halves are hardly ever text
+        let (mut opens, mut closes) = (HashSet::new(), HashSet::new());
         for t in &texts {
             let chars = t.chars();
             for (from, to) in rule.pattern.find_all(chars) {
@@ -121,13 +124,28 @@ pub fn detect<'a>(texts: impl IntoIterator<Item = &'a Text>) -> Vec<Suggestion> 
                     one.seen += 1;
                     only_words &= !is_markup(code);
                     one.length += code.chars().count();
-                    if ready.kind == MarkKind::Closing && !closed.contains(code) {
-                        closed.insert(code.to_owned());
+                    let name = code.trim_matches(|c: char| !c.is_alphanumeric());
+                    match ready.kind.of(code) {
+                        MarkKind::Closing => {
+                            closes.insert(name.to_owned());
+                            if !closed.contains(code) {
+                                closed.insert(code.to_owned());
+                            }
+                        }
+                        MarkKind::Opening => {
+                            let end = name.find(|c: char| !c.is_alphanumeric() && c != '_');
+                            opens.insert(name[..end.unwrap_or(name.len())].to_owned());
+                        }
+                        _ => {}
                     }
                 }
             }
         }
-        one.sure = ready.sure && !only_words;
+        let paired = !opens.is_disjoint(&closes);
+        if paired {
+            pairs.insert(ready.name);
+        }
+        one.sure = (ready.sure || paired) && !only_words;
         if only_words {
             one.doubt = Some(Doubt::Words);
         }
@@ -150,7 +168,7 @@ pub fn detect<'a>(texts: impl IntoIterator<Item = &'a Text>) -> Vec<Suggestion> 
     }
     all.sort_by_cached_key(Candidate::order);
     let mut all = in_order(all);
-    openers_first(&mut all);
+    pairs_first(&mut all, &pairs);
     let rules: Vec<Mark> = all.iter().map(|c| c.mark.clone()).collect();
     let found = count(&rules, texts);
     all.into_iter()
@@ -222,19 +240,15 @@ impl AsRef<Mark> for Candidate {
     }
 }
 
-/// Where a kind of tag has closing ones, those that open go before the rules that would take them for a name:
-/// `{b}` and `{/b}`.
-fn openers_first(all: &mut Vec<Candidate>) {
-    for (open, close, others) in [
-        ("curly-open", "curly-close", ["braces", "format-fields"]),
-        (
-            "square-open",
-            "square-close",
-            ["square-small", "square-capitals"],
-        ),
+/// Where a kind of tag goes in pairs, its rule goes before those that would take the opening ones for a name: `{b}` and
+/// `{/b}`.
+fn pairs_first(all: &mut Vec<Candidate>, pairs: &HashSet<&str>) {
+    for (pair, others) in [
+        ("curly", ["braces", "format-fields"]),
+        ("square", ["square-small", "square-capitals"]),
     ] {
         let at = |all: &[Candidate], name: &str| all.iter().position(|c| c.mark.name == name);
-        let (Some(from), Some(_)) = (at(all, open), at(all, close)) else {
+        let Some(from) = at(all, pair).filter(|_| pairs.contains(pair)) else {
             continue;
         };
         let to = others.iter().filter_map(|o| at(all, o)).min();
@@ -332,33 +346,26 @@ fn brackets(texts: &[String], closed: &HashSet<String>) -> Result<Vec<Candidate>
             let words: Vec<&str> = words.keys().map(|w| w.as_str()).collect();
             format!(r"(?:{})(?![A-Za-z0-9_\-])", words.join("|"))
         };
-        let named = |key: &str, words: &BTreeMap<&String, &Seen>, slash: &str| {
-            let all = words.keys().map(|w| format!("{open}{slash}{w}{close}"));
+        let named = |key: &str, words: &BTreeMap<&String, &Seen>| {
+            let all = words.keys().map(|w| format!("{open}{w}{close}"));
             text(key, &[&some(all, 4)])
         };
         let pairs = of(true);
         if !pairs.is_empty() {
             out.push(Candidate::new(
-                named("detect.opening", &pairs, ""),
-                format!("{o}{}{}{c}", any(&pairs), rest(&pairs)),
-                MarkKind::Opening,
-                pairs.values().flat_map(|s| &s.opening),
+                named("detect.pairs", &pairs),
+                format!("{o}/?{}{}{c}", any(&pairs), rest(&pairs)),
+                MarkKind::Auto,
+                pairs
+                    .values()
+                    .flat_map(|s| s.opening.iter().chain(&s.closing)),
             ));
-            let closing = Candidate::new(
-                named("detect.closing", &pairs, "/"),
-                format!("{o}/{}{c}", any(&pairs)),
-                MarkKind::Closing,
-                pairs.values().flat_map(|s| &s.closing),
-            );
-            if closing.seen > 0 {
-                out.push(closing);
-            }
         }
         let single = of(false);
         if !single.is_empty() {
             let seen = || single.values().flat_map(|s| &s.opening);
             let mut one = Candidate::new(
-                named("detect.codes", &single, ""),
+                named("detect.codes", &single),
                 format!("{o}{}{}/?{c}", any(&single), rest(&single)),
                 MarkKind::Alone,
                 seen(),
@@ -530,10 +537,7 @@ mod tests {
         assert_eq!(names(&["$count of %1$s"]), ["printf", "dollar"]);
         // one is enough for some
         assert_eq!(names(&["You have {0}", "A [word]"]), ["braces"]);
-        assert_eq!(
-            names(&["{b}Hi{/b} {name}", "{i}You{/i}"]),
-            ["curly-open", "curly-close"]
-        );
+        assert_eq!(names(&["{b}Hi{/b} {name}", "{i}You{/i}"]), ["curly"]);
         assert!(names(&["Nothing here.", "50% discount, a < b"]).is_empty());
         // what the file's format has marked already
         let mut t = Text::from("a ");
@@ -552,10 +556,14 @@ mod tests {
         assert_eq!(of("[icon]").1, 2);
         assert_eq!(of("~r~").1, 3);
         assert_eq!(of("^PLAYER").2, ["^PLAYER", "^OTHER", "^THIRD_1"]);
-        // the closing one is of a ready-made rule
+        // one rule for both halves
         let pairs = detect([&Text::from("[c:red]A[/c] and [c:blue]B[/c]")]);
-        assert!(pairs.len() == 2 && pairs.iter().all(|p| p.found.tags == 2));
-        assert_eq!(pairs[0].mark.kind, MarkKind::Opening);
+        assert!(pairs.len() == 1 && pairs[0].found.tags == 4, "{pairs:?}");
+        assert_eq!(pairs[0].mark.kind, MarkKind::Auto);
+        // both halves are there, so it is no text; a name in brackets may be
+        let pair = &detect([&Text::from("[b]A[/b]")])[0];
+        assert!(pair.sure && pair.mark.name == "square");
+        assert!(!detect([&Text::from("[all] and [none]")])[0].sure);
         // every rule is one that can be used
         let texts = [
             "Take [note a] or [note b]",

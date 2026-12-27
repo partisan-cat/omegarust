@@ -629,6 +629,13 @@ impl<'a> Checker<'a> {
                 _ => order = true,
             }
         }
+        for (at, own) in &check.changed {
+            let Some(tag) = target.tags().get(*at) else {
+                continue;
+            };
+            let message = text("qa.tag.changed", &[&tag.code, &own.code]);
+            self.add(out, item, Check::ChangedTags, message, &tag.code);
+        }
         // in the same order, but for bold and the like, which go where their words go
         let own = |t: &Text| -> Vec<(String, u32)> {
             t.tags()

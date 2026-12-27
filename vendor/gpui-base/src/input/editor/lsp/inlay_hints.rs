@@ -54,6 +54,8 @@ pub struct Inlay {
     /// Whether the caret at `offset`, and text typed there, goes before the
     /// hint rather than after it.
     pub(crate) caret_before: bool,
+    /// OmegaQ: how it is drawn; `None`: in the muted colour.
+    pub(crate) style: Option<gpui::HighlightStyle>,
 }
 
 /// The inlay hints of the text, and what soft wrap was last told about them.
@@ -71,7 +73,7 @@ pub(crate) struct InlayHints {
 }
 
 impl InlayHints {
-    fn set(&mut self, inlays: Vec<Inlay>) {
+    pub(crate) fn set(&mut self, inlays: Vec<Inlay>) {
         self.inlays = inlays;
         self.version += 1;
     }
@@ -164,6 +166,7 @@ fn inlays_from_response(text: &Rope, hints: Vec<InlayHint>) -> Vec<Inlay> {
                 // A label is drawn as a single line.
                 label: label.replace(['\n', '\r'], " ").into(),
                 caret_before: hint.kind != Some(InlayHintKind::PARAMETER),
+                style: None,
             }
         })
         .collect();
@@ -219,12 +222,25 @@ impl InputBaseState<EditorMode> {
     /// its hints are drawn. Worked out again only when the hints, the font or
     /// the soft wrap setting changed.
     pub(crate) fn sync_inlay_hint_widths(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(metrics) = self.extras.lsp.inlay_hints.metrics(self.soft_wrap, window) {
+            self.display_map.set_inline_metrics(metrics, cx);
+        }
+    }
+}
+
+impl InlayHints {
+    /// The width of each inlay, if they may have changed since this was last asked.
+    pub(crate) fn metrics(
+        &mut self,
+        soft_wrap: bool,
+        window: &mut Window,
+    ) -> Option<Rc<[(Range<usize>, Pixels)]>> {
         let style = window.text_style();
         let font_size = style.font_size.to_pixels(window.rem_size());
-        let hints = &mut self.extras.lsp.inlay_hints;
-        let key = (hints.version, self.soft_wrap, style.font(), font_size);
+        let hints = self;
+        let key = (hints.version, soft_wrap, style.font(), font_size);
         if hints.synced.as_ref() == Some(&key) {
-            return;
+            return None;
         }
         if hints
             .synced
@@ -236,7 +252,7 @@ impl InputBaseState<EditorMode> {
         hints.synced = Some(key);
 
         // Without soft wrap, the widths change no row.
-        let metrics: Rc<[(Range<usize>, Pixels)]> = if self.soft_wrap {
+        Some(if soft_wrap {
             let mut widths = HashMap::new();
             let metrics = hints
                 .inlays
@@ -262,8 +278,7 @@ impl InputBaseState<EditorMode> {
             metrics
         } else {
             Rc::from([])
-        };
-        self.display_map.set_inline_metrics(metrics, cx);
+        })
     }
 }
 
@@ -290,6 +305,7 @@ mod tests {
             offset,
             label: label.to_string().into(),
             caret_before,
+            style: None,
         }
     }
 

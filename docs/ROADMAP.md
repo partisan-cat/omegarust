@@ -261,6 +261,11 @@ Linux screen, not on Windows yet.
 
 **Gate B, done when** you have done one real, paid job entirely in the Rust Editor, and would rather do the next one in it too. This is release 1.
 
+**First part built on 26 December 2026**: tracked changes, highlights and review files. Seen on a virtual Linux screen, not on
+Windows yet. **Second part, the same day**: views, panes and layouts, and the page with the keys. **Third
+part, the same day**: the inside of a tag (F7), installer, portable version and Linux archive, made by GitHub (`RELEASING.md`). **Still
+open:** moving over (Guido, 2026-12-26: not yet), signing (when the repository is public), and the Mac.
+
 ### 7. Projects and resources
 
 - The new-project wizard, templates, project home, languages added later.
@@ -272,6 +277,13 @@ Linux screen, not on Windows yet.
 **memoQ:** [Resources](https://docs.memoq.com/current/en/Concepts/concepts-resources.html), [Project home](https://docs.memoq.com/current/en/Workspace/project-home-translations-pm.html), [Pre-translate and statistics](https://docs.memoq.com/current/en/Workspace/pre-translate-and-statistics.html).
 
 **Done when** you have set up a project in several languages from a template, and its analysis equals Java’s word for word.
+
+**First part built on 26 December 2026**: segmentation rules of one's own when documents come in, the page of the project (progress,
+languages added later, documents renamed, removed and put back), and weighted words. Seen on a virtual Linux screen, not on Windows yet.
+**Second part, the same day**: the library as a folder, new projects in four steps, templates, pre-translation of all languages.
+**27 December 2026**, from Guido's first tests: Find in tags, comments and string IDs; a window for the tag rules, with one rule for both
+halves of a pair; Undo for drafts; whether an earlier role may change what a later one confirmed.
+**Next:** the page of the library with editors for TMs and term bases, then the dashboard.
 
 ### 8. Advanced PM work
 
@@ -343,6 +355,41 @@ Asked for by Guido on 25 December 2026. They have no date; each can go with the 
 - **Query sheet** (near module 8, Google Sheets): a segment is connected, by its string ID or its source, to a sheet of
   queries, in Google Sheets or in an XLSX file, and information goes both ways. Translators see at once whether there is
   a query for that string, or add one with a click.
+
+### Ideas from other tools
+
+Looked up on 27 December 2026, for Guido to choose from. Nothing here is promised or has a module until he does. Sources:
+[Cattitude](https://www.c4ttitude.com/) (its site could not be opened from here: from search results and
+[Nimdzi](https://www.nimdzi.com/tms/cattitude/)), [Phrase](https://support.phrase.com/), [Crowdin](https://support.crowdin.com/online-editor/),
+[Weblate](https://docs.weblate.org/).
+
+**Closest to translating games**
+
+1. **Matches that respect the length limit** (Cattitude): a 100% match that is too long for this string is not offered as one.
+2. **Screenshots beside the string** (Crowdin, Cattitude, Weblate): a folder of pictures, matched by string ID or by the text in them; the
+   window follows the open segment.
+3. **Corrections back into the client's sheet by string ID** (Cattitude): only what changed since a date. Goes with the LQA report.
+4. **Questions and answers from a shared sheet, under the segment** (Cattitude): what the wish for a query sheet describes.
+5. **Terms per platform by themselves** (Cattitude): the entry says PS, Xbox, Switch, and the string ID decides. OmegaQ already limits a term
+   to IDs with `[ID: PS]`; new would be a list of platforms for the project, and a QA check.
+6. **Known terms put into a fuzzy match** (Cattitude): "Take the sword" becomes "Take the shield" when only a term differs.
+7. **"The source changed after this was confirmed"** (Crowdin): a filter and a QA check. Goes with updated documents (module 8).
+8. **Neighbours by string ID** (Weblate): all strings of `menu.settings.*`, wherever they are.
+
+**Small things for the editor**
+
+9. Any command by its name, with Ctrl+K (Crowdin). 10. Copy only the tags and codes of the source (Crowdin). 11. The segment in the project's
+other languages, in a pane (Phrase, Crowdin). 12. Comments of a kind (question, mistake in the source, missing context) that can be
+closed (Crowdin). 13. A pane of special characters for each language (Phrase, Weblate). 14. QA mistakes corrected with one click where
+only one correction is possible (Crowdin). 15. Plural and gender forms of ICU messages as texts of their own (Phrase, Crowdin).
+
+**For the project manager**
+
+16. Time spent on each segment (Phrase). 17. All languages side by side, one column each (Crowdin). 18. How the number of words has changed
+since the project was made (Crowdin). 19. Search and replace in several TMs at once, by string ID (Cattitude).
+
+**Only with a machine or an AI service**, so each needs a decision about clients' texts first: shorten a translation to its limit,
+explain a string, translate it back, check quality.
 
 ## What is carried over, and what is left behind
 

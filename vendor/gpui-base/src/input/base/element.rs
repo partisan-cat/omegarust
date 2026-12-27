@@ -33,6 +33,8 @@ use crate::{
 
 use super::{
     GutterColumn, InputBaseState, PrepaintCaretGeometry, RangeDecorationStyle, TextDecoration,
+    display_map::FragmentLines,
+    lsp::Inlay,
     layout::{LastLayout, WhitespaceIndicators},
     mode::LayoutMode,
     tab_stops::{expand_tabs, expanded_width, tab_stop_width},
@@ -1854,7 +1856,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                         // A range of a row with both directions can be seen in several places.
                         let mut spans = visual.spans(start_ix.min(end) - offset..end_ix - offset);
                         if newline {
-                            spans.push(if line.start_align() == TextAlign::Right {
+                            spans.push(if line.align == TextAlign::Right {
                                 (-last_layout.space_width, px(0.))
                             } else {
                                 (shaped.width, shaped.width + last_layout.space_width)
@@ -3079,9 +3081,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 }
                 return Default::default();
             }
-            self.state.update(cx, |state, cx| {
-                state.display_map.set_inline_metrics(Rc::from([]), cx)
-            });
+            self.state
+                .update(cx, |state, cx| state.sync_inline_metrics(cx));
             let mut exit = self.state.update(cx, |state, _| {
                 state.token_bounds.clear();
                 state.reconcile_token_hover()
@@ -3221,9 +3222,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                         .unwrap_or_default();
                 }
             }
-            let metrics = cache.metrics.clone();
             state.token_layout_cache = Some(cache);
-            state.display_map.set_inline_metrics(metrics, cx);
+            state.sync_inline_metrics(cx);
             if state.mode.is_auto_grow() {
                 let rows = state.mode.rows();
                 state.mode.update_auto_grow(&state.display_map);
@@ -3244,10 +3244,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
     ) -> Vec<LineLayout> {
         use crate::input::display_map::{InlineFragment, InputLine, LineLevels};
         let spans = state.token_spans();
-        let cache = state
-            .token_layout_cache
-            .as_ref()
-            .expect("tokens measured before shaping");
+        let cache = state.token_layout_cache.as_ref();
+        let note_style = window.text_style();
+        let note_color = state.editor_style.muted_foreground;
         let mut run_offset = 0;
         last_layout
             .visible_buffer_lines
@@ -3281,7 +3280,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                              fragments: &mut Vec<InlineFragment>,
                              window: &mut Window| {
                     let pieces = match &levels {
-                        Some(levels) => levels.pieces(&text, part),
+                        // OmegaQ: and where the style changes, so that each piece has one
+                        Some(levels) => levels
+                            .pieces(&text, part)
+                            .into_iter()
+                            .flat_map(|piece| cut_by_runs(runs, run_offset, piece))
+                            .collect(),
                         None => vec![part],
                     };
                     for piece in pieces {
@@ -3289,10 +3293,15 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                             .as_ref()
                             .and_then(|levels| levels.mirrored(&text, &piece))
                             .unwrap_or(&text[piece.clone()]);
+                        let mut own_runs = runs_for_range(runs, run_offset, &piece);
+                        let own = match own_runs.as_mut_slice() {
+                            [run] if levels.is_some() => FragmentLines::taken_from(run),
+                            _ => None,
+                        };
                         let shaped = window.text_system().shape_line(
                             shown.to_owned().into(),
                             font_size,
-                            &runs_for_range(runs, run_offset, &piece),
+                            &own_runs,
                             None,
                         );
                         let width = shaped.width;
@@ -3304,14 +3313,48 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                             cells: None,
                             caret_before: false,
                             rtl: false,
+                            lines: own,
                         });
                         *x += width;
                     }
                 };
-                for range in ranges {
+                let row_count = ranges.len();
+                for (row_ix, range) in ranges.into_iter().enumerate() {
                     let mut fragments = Vec::new();
                     let mut offset = range.start;
                     let mut x = px(0.);
+                    // the notes of this row: one where a line wraps is at the start of the next row
+                    let row_end = line_start + range.end + usize::from(row_ix + 1 == row_count);
+                    let notes = M::inlay_hints(state);
+                    let from = notes.partition_point(|n| n.offset < line_start + range.start);
+                    let to = notes.partition_point(|n| n.offset < row_end);
+                    let mut notes = notes[from..to].iter().peekable();
+                    let note = |at: usize,
+                                note: &Inlay,
+                                x: &mut Pixels,
+                                fragments: &mut Vec<InlineFragment>,
+                                window: &mut Window| {
+                        let mut run = note_run(note, &note_style, note_color);
+                        let own = FragmentLines::taken_from(&mut run);
+                        let label = window.text_system().shape_line(
+                            note.label.clone(),
+                            font_size,
+                            &[run],
+                            None,
+                        );
+                        let width = label.width;
+                        fragments.push(InlineFragment {
+                            range: at - range.start..at - range.start,
+                            x: *x,
+                            width,
+                            text: Some(label),
+                            cells: None,
+                            caret_before: note.caret_before,
+                            rtl: false,
+                            lines: own,
+                        });
+                        *x += width;
+                    };
                     let first =
                         spans.partition_point(|s| s.range().end <= line_start + range.start);
                     for span in spans[first..]
@@ -3319,10 +3362,22 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                         .take_while(|s| s.range().start < line_start + range.end)
                     {
                         let local = span.range().start - line_start..span.range().end - line_start;
+                        while let Some(n) =
+                            notes.next_if(|n| n.offset - line_start <= local.start)
+                        {
+                            let at = n.offset - line_start;
+                            if offset < at {
+                                shape(offset..at, range.start, &mut x, &mut fragments, window);
+                                offset = at;
+                            }
+                            note(at, n, &mut x, &mut fragments, window);
+                        }
                         if offset < local.start {
                             shape(offset..local.start, range.start, &mut x, &mut fragments, window);
                         }
-                        let width = cache.widths.get(span.token()).copied().unwrap_or_default();
+                        let width = cache
+                            .and_then(|cache| cache.widths.get(span.token()).copied())
+                            .unwrap_or_default();
                         fragments.push(InlineFragment {
                             range: local.start - range.start..local.end - range.start,
                             x,
@@ -3331,9 +3386,18 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                             cells: None,
                             caret_before: false,
                             rtl: false,
+                            lines: None,
                         });
                         x += width;
                         offset = local.end;
+                    }
+                    for n in notes {
+                        let at = (n.offset - line_start).max(offset);
+                        if offset < at {
+                            shape(offset..at, range.start, &mut x, &mut fragments, window);
+                            offset = at;
+                        }
+                        note(at, n, &mut x, &mut fragments, window);
                     }
                     if offset < range.end {
                         shape(offset..range.end, range.start, &mut x, &mut fragments, window);
@@ -3357,6 +3421,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 LineLayout::new()
                     .inline_lines(lines)
                     .wrap_indent(wrap_indent)
+                    .with_background(has_background(runs))
             })
             .collect()
     }
@@ -3526,7 +3591,17 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         window: &mut Window,
     ) -> Vec<LineLayout> {
         let is_single_line = state.is_single_line();
-        if state.tokens_visible() {
+        // OmegaQ: right-to-left text that is not all in one style goes this way too
+        let styled = |run: &TextRun| {
+            run.underline.is_some() || run.strikethrough.is_some() || run.background_color.is_some()
+        };
+        if state.tokens_visible()
+            || (M::MULTI_LINE
+                && !M::CODE_EDITOR
+                && state.text.len() > 0
+                && (runs.len() > 1 || runs.iter().any(styled) || !M::inlay_hints(state).is_empty())
+                && crate::input::display_map::LineLevels::new(&state.text.to_string(), &[]).is_some())
+        {
             return Self::layout_token_lines(state, last_layout, font_size, runs, window);
         }
 
@@ -3554,6 +3629,39 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         }
 
         // Empty to use placeholder, the placeholder is not in the wrapper map.
+        if state.text.len() == 0 && !M::inlay_hints(state).is_empty() {
+            // OmegaQ: all of it was taken out, and that is shown
+            let style = window.text_style();
+            let color = state.editor_style.muted_foreground;
+            let mut x = px(0.);
+            let fragments = M::inlay_hints(state)
+                .iter()
+                .map(|note| {
+                    let mut run = note_run(note, &style, color);
+                    let lines = FragmentLines::taken_from(&mut run);
+                    let label = window.text_system().shape_line(
+                        note.label.clone(),
+                        font_size,
+                        &[run],
+                        None,
+                    );
+                    let width = label.width;
+                    x += width;
+                    crate::input::display_map::InlineFragment {
+                        range: 0..0,
+                        x: x - width,
+                        width,
+                        text: Some(label),
+                        cells: None,
+                        caret_before: false,
+                        rtl: false,
+                        lines,
+                    }
+                })
+                .collect();
+            let line = crate::input::display_map::InputLine::inline("".into(), fragments);
+            return vec![LineLayout::new().inline_lines(smallvec::smallvec![line])];
+        }
         if state.text.len() == 0 {
             let placeholder_text = display_text.to_string();
             let mut placeholder_lines = SmallVec::new();
@@ -3711,6 +3819,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                             text: Some(text),
                             caret_before: false,
                             rtl: false,
+                            lines: None,
                             cells: None,
                         });
                         x += width;
@@ -3719,10 +3828,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     let Some(inlay) = inlay else {
                         continue;
                     };
-                    let run = TextRun {
-                        color: inlay_color,
-                        ..inlay_style.to_run(inlay.label.len())
-                    };
+                    let mut run = note_run(inlay, &inlay_style, inlay_color);
+                    let own = FragmentLines::taken_from(&mut run);
                     let label = window.text_system().shape_line(
                         inlay.label.clone(),
                         font_size,
@@ -3737,6 +3844,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                         text: Some(label),
                         caret_before: inlay.caret_before,
                         rtl: false,
+                        lines: own,
                         cells: None,
                     });
                     x += width;
@@ -4094,6 +4202,32 @@ fn snap_caret_to_device_pixels(bounds: Bounds<Pixels>, scale_factor: f32) -> Bou
     Bounds::new(point(x, bounds.origin.y), size(width, bounds.size.height))
 }
 
+/// The parts of a piece of a line that have one style each.
+fn cut_by_runs(runs: &[TextRun], line_offset: usize, piece: Range<usize>) -> Vec<Range<usize>> {
+    let mut at = piece.start;
+    runs_for_range(runs, line_offset, &piece)
+        .iter()
+        .map(|run| {
+            at += run.len;
+            at - run.len..at
+        })
+        .collect()
+}
+
+/// How an inlay hint, or a note of OmegaQ, is drawn.
+fn note_run(note: &Inlay, style: &gpui::TextStyle, color: Hsla) -> TextRun {
+    let run = style.to_run(note.label.len());
+    match note.style {
+        Some(own) => TextRun {
+            color: own.color.unwrap_or(run.color),
+            strikethrough: own.strikethrough,
+            underline: own.underline,
+            ..run
+        },
+        None => TextRun { color, ..run },
+    }
+}
+
 /// A debug function to print points as SVG path.
 #[allow(unused)]
 fn print_points_as_svg_path(
@@ -4253,6 +4387,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             self.state.update(cx, |state, cx| {
                 let rows = state.display_map.wrap_row_count();
                 state.display_map.set_font(font, text_size, cx);
+                // OmegaQ: the notes take their room before the height is known
+                M::sync_inlay_hint_widths(state, window, cx);
                 if state.display_map.wrap_row_count() != rows {
                     state.mode.update_auto_grow(&state.display_map);
                 }
@@ -4647,7 +4783,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             line.align = if state.is_single_line() || state.is_code_editor() {
                 state.text_align
             } else {
-                line.start_align()
+                line.start_align(M::neutral_align(state))
             };
         }
 
@@ -4871,7 +5007,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                     line.align = if state.is_single_line() || state.is_code_editor() {
                         state.text_align
                     } else {
-                        line.start_align()
+                        line.start_align(M::neutral_align(state))
                     };
                 }
                 last_layout.lines = Rc::new(lines);

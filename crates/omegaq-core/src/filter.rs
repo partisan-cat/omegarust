@@ -7,6 +7,7 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
+use serde::{Deserialize, Serialize};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 use crate::{
@@ -21,8 +22,8 @@ use crate::{
 macro_rules! named {
     ($(#[$doc:meta])* $type:ident { $($(#[$one:meta])* $name:ident = $key:literal,)* }) => {
         $(#[$doc])*
-        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-        pub enum $type { $($(#[$one])* $name,)* }
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        pub enum $type { $($(#[$one])* #[serde(rename = $key)] $name,)* }
 
         impl $type {
             pub const ALL: &[Self] = &[$(Self::$name,)*];
@@ -51,6 +52,9 @@ named! {
         Locked = "locked",
         Found = "found",
         Commented = "commented",
+        /// With tracked changes.
+        Tracked = "tracked",
+        Highlighted = "highlighted",
         Lqa = "lqa",
         Repeated = "repeated",
         NotRepeated = "not_repeated",
@@ -94,7 +98,8 @@ named! {
 }
 
 /// What a filter lets through.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Filter {
     pub source: String,
     pub target: String,
@@ -113,6 +118,7 @@ pub struct Known<'a> {
     pub rates: &'a HashMap<SegmentId, u8>,
     pub commented: &'a HashSet<SegmentId>,
     pub lqa: &'a HashSet<SegmentId>,
+    pub highlighted: &'a HashSet<SegmentId>,
     /// Those in which QA found something that nobody ignored.
     pub found: &'a HashSet<SegmentId>,
     /// For what may only be so wide.
@@ -194,14 +200,25 @@ impl Filter {
         Search::new(&wanted).map(Some)
     }
 
-    /// The places of the segments that are shown, in their order.
+    /// The places of the segments that are shown, in their order. With `among`, only those places are looked at, and
+    /// theirs is the order when no other is asked for.
     ///
     /// # Errors
     /// When one of the regular expressions is not valid.
-    pub fn apply(&self, segments: &[Segment], known: &Known<'_>) -> Result<Vec<usize>> {
+    pub fn apply(
+        &self,
+        segments: &[Segment],
+        among: Option<&[usize]>,
+        known: &Known<'_>,
+    ) -> Result<Vec<usize>> {
         let (source, target) = (self.search(&self.source)?, self.search(&self.target)?);
         let mut times: HashMap<&Text, usize> = HashMap::new();
-        for s in segments.iter().filter(|s| !s.header) {
+        let all: Vec<usize> = match among {
+            Some(places) => places.to_vec(),
+            None => (0..segments.len()).collect(),
+        };
+        let looked_at = all.iter().filter_map(|&i| segments.get(i));
+        for s in looked_at.filter(|s| !s.header) {
             *times.entry(&s.source).or_default() += 1;
         }
         let repeated = |s: &Segment| times.get(&s.source).copied().unwrap_or(1);
@@ -222,6 +239,8 @@ impl Filter {
                 State::Locked => s.locked,
                 State::Found => known.found.contains(&s.id),
                 State::Commented => known.commented.contains(&s.id),
+                State::Tracked => s.tracked.is_some(),
+                State::Highlighted => known.highlighted.contains(&s.id),
                 State::Lqa => known.lqa.contains(&s.id),
                 State::Repeated => repeated(s) > 1,
                 State::NotRepeated => repeated(s) < 2,
@@ -249,9 +268,11 @@ impl Filter {
                 Scope::Context => search.is_in(&s.name) || search.is_in(&s.context),
             })
         };
-        let mut rows: Vec<usize> = (0..segments.len())
+        let mut rows: Vec<usize> = (all.into_iter())
             .filter(|&i| {
-                let s = &segments[i];
+                let Some(s) = segments.get(i) else {
+                    return false;
+                };
                 (self.states.is_empty() || self.states.iter().any(|&state| is(s, state)))
                     && has(source.as_ref(), s, Some(&s.source))
                     && has(target.as_ref(), s, s.target())
@@ -361,10 +382,11 @@ mod tests {
             rates: &rates,
             commented: &commented,
             lqa: &lqa,
+            highlighted: &HashSet::new(),
             found: &found,
             measurer: None,
         };
-        let rows = |f: Filter| f.apply(&segments, &known).unwrap();
+        let rows = |f: Filter| f.apply(&segments, None, &known).unwrap();
         let states = |s: &[State]| {
             rows(Filter {
                 states: s.to_vec(),
@@ -385,7 +407,7 @@ mod tests {
                 regex,
                 ..Filter::default()
             };
-            filter.apply(&segments, &known)
+            filter.apply(&segments, None, &known)
         };
         assert_eq!(text("bow", "", Scope::Text, false).unwrap(), [2, 3]);
         assert_eq!(text("bow", "^a", Scope::Text, true).unwrap(), [2]);

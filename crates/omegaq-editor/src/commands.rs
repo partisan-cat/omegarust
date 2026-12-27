@@ -63,6 +63,30 @@ pub enum Command {
     FilterBar,
     Pick,
     Spelling,
+    TrackChanges,
+    ShowChanges,
+    NextChange,
+    Accept,
+    Reject,
+    AcceptSegment,
+    RejectSegment,
+    AcceptDocument,
+    RejectDocument,
+    Highlight1,
+    Highlight2,
+    Highlight3,
+    Highlight4,
+    Highlight5,
+    NoHighlight,
+    ExportReview,
+    ImportReview,
+    NewView,
+    RenewView,
+    Views,
+    Panes,
+    Keys,
+    EditTag,
+    Home,
 }
 
 /// The action that every key and menu item sends.
@@ -97,7 +121,7 @@ const fn about(
     }
 }
 
-const ALL: [About; 51] = [
+const ALL: [About; 75] = [
     about(Command::Confirm, "confirm", "ctrl-enter", "circle-check"),
     about(
         Command::TakeBack,
@@ -180,6 +204,36 @@ const ALL: [About; 51] = [
     about(Command::FilterBar, "filter_bar", "", "list-filter"),
     about(Command::Pick, "pick", "ctrl-shift-q", "list-plus"),
     about(Command::Spelling, "spelling", "", "spell-check"),
+    about(Command::TrackChanges, "track_changes", "", "pencil-line"),
+    about(Command::ShowChanges, "show_changes", "", "eye"),
+    about(
+        Command::NextChange,
+        "next_change",
+        "alt-shift-n",
+        "skip-forward",
+    ),
+    about(Command::Accept, "accept", "alt-shift-a", "check"),
+    about(Command::Reject, "reject", "alt-shift-r", "x"),
+    about(Command::AcceptSegment, "accept_segment", "", "check-check"),
+    about(Command::RejectSegment, "reject_segment", "", "list-x"),
+    about(Command::AcceptDocument, "accept_document", "", "file-check"),
+    about(Command::RejectDocument, "reject_document", "", "file-x"),
+    // the keys of the Java version
+    about(Command::Highlight1, "highlight_1", "alt-1", "highlighter"),
+    about(Command::Highlight2, "highlight_2", "alt-2", "highlighter"),
+    about(Command::Highlight3, "highlight_3", "alt-3", "highlighter"),
+    about(Command::Highlight4, "highlight_4", "alt-4", "highlighter"),
+    about(Command::Highlight5, "highlight_5", "alt-5", "highlighter"),
+    about(Command::NoHighlight, "no_highlight", "alt-0", "eraser"),
+    about(Command::ExportReview, "export_review", "", "file-up"),
+    about(Command::ImportReview, "import_review", "", "file-down"),
+    about(Command::NewView, "new_view", "", "layers-plus"),
+    about(Command::RenewView, "renew_view", "", "refresh-cw"),
+    about(Command::Views, "views", "", "layers"),
+    about(Command::Panes, "panes", "", "layout-dashboard"),
+    about(Command::Keys, "keys", "", "keyboard"),
+    about(Command::EditTag, "edit_tag", "f7", "code-xml"),
+    about(Command::Home, "home", "", "folder-kanban"),
 ];
 
 impl Command {
@@ -229,11 +283,28 @@ impl Command {
         shown(self.key(settings))
     }
 
+    /// The colour it marks with, from 1.
+    pub fn highlight(self) -> Option<u8> {
+        match self {
+            Self::Highlight1 => Some(1),
+            Self::Highlight2 => Some(2),
+            Self::Highlight3 => Some(3),
+            Self::Highlight4 => Some(4),
+            Self::Highlight5 => Some(5),
+            _ => None,
+        }
+    }
+
     /// It is about the grid's segments, so it needs an open project.
     pub fn needs_project(self) -> bool {
         !matches!(
             self,
-            Self::NewProject | Self::OpenProject | Self::Settings | Self::Look | Self::Ribbon
+            Self::NewProject
+                | Self::OpenProject
+                | Self::Settings
+                | Self::Look
+                | Self::Ribbon
+                | Self::Keys
         )
     }
 }

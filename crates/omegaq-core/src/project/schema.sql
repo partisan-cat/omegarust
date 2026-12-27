@@ -1,4 +1,4 @@
--- OmegaQ project file, version 5. Texts are UTF-8; places in them are counted in bytes; times are milliseconds since
+-- OmegaQ project file, version 8. Texts are UTF-8; places in them are counted in bytes; times are milliseconds since
 -- 1970 (UTC). A text has U+FFFC where a tag is, and its tags are JSON beside it (see text.rs).
 
 CREATE TABLE project (
@@ -33,7 +33,10 @@ CREATE TABLE documents (
     rules    INTEGER REFERENCES rules, -- NULL: not cut, a segment for each paragraph
     added_at INTEGER NOT NULL,
     added_by INTEGER REFERENCES people,
-    bytes    BLOB NOT NULL             -- the file itself
+    bytes    BLOB NOT NULL,            -- the file itself
+    removed  TEXT,                     -- its name when it was taken out; NULL: it is in the project (not in version 7)
+    removed_at INTEGER,
+    removed_by INTEGER REFERENCES people
 );
 
 CREATE TABLE document_languages (
@@ -134,6 +137,7 @@ CREATE TABLE translations (
     changed_by INTEGER REFERENCES people,
     changed_at INTEGER,
     version    INTEGER NOT NULL DEFAULT 1,
+    tracked    TEXT,                   -- JSON: the text shown, with who added and who took out what (tracked.rs)
     PRIMARY KEY (segment, language)
 ) WITHOUT ROWID;
 
@@ -183,3 +187,30 @@ CREATE TABLE qa_ignored (
     at       INTEGER NOT NULL,
     PRIMARY KEY (segment, language, what, detail, target)
 ) WITHOUT ROWID;
+
+-- Parts of texts that somebody coloured. Version 5 did not have them.
+CREATE TABLE highlights (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    segment  INTEGER NOT NULL REFERENCES segments ON DELETE CASCADE,
+    language INTEGER NOT NULL REFERENCES languages ON DELETE CASCADE,
+    side     INTEGER NOT NULL,         -- 0: the source, 1: the translation
+    first    INTEGER NOT NULL,         -- where it was then: it is looked for again when the text changes
+    colour   INTEGER NOT NULL,         -- 1 to 5
+    text     TEXT NOT NULL,
+    person   INTEGER REFERENCES people,
+    at       INTEGER NOT NULL
+);
+CREATE INDEX highlights_of_segment ON highlights (segment, language);
+
+-- Segments of several documents as one list, for one person in one language. Version 6 did not have them.
+CREATE TABLE views (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    language   INTEGER NOT NULL REFERENCES languages ON DELETE CASCADE,
+    person     INTEGER NOT NULL REFERENCES people,
+    name       TEXT NOT NULL,
+    conditions TEXT NOT NULL,          -- JSON: what decided on the segments, to make it again (view.rs)
+    segments   TEXT NOT NULL,          -- JSON: their ids, in the view's order
+    words      INTEGER NOT NULL,       -- of their sources, when it was made
+    made_at    INTEGER NOT NULL,       -- or made again
+    UNIQUE (language, person, name)
+);

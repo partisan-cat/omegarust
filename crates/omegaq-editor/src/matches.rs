@@ -89,7 +89,7 @@ impl Matches {
 /// Tells the shelf what changed.
 pub fn apply(shelf: &mut Shelf, changes: Option<Changes>) -> Result<(), Error> {
     if let Some(c) = changes {
-        shelf.changed(c.whole.as_deref(), c.segments)?;
+        shelf.changed(&c.whole, c.segments)?;
         shelf.confirmed(&c.confirmed)?;
     }
     Ok(())
@@ -197,7 +197,7 @@ impl Editor {
         let (Some(o), Some(c)) = (&mut self.open, changes) else {
             return;
         };
-        if c.whole.is_some() {
+        if !c.whole.is_empty() {
             o.matches.rates.clear();
             o.matches.rated = 0;
             return;

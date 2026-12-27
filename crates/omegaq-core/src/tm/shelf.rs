@@ -135,7 +135,7 @@ impl Shelf {
             }
         }
         out.changed(
-            None,
+            &[],
             own.into_iter()
                 .map(|o| (o.segment, Some(o.entry)))
                 .collect(),
@@ -160,24 +160,26 @@ impl Shelf {
             .map(|(path, writes, m)| (path.as_path(), m.name(), *writes))
     }
 
-    /// Segments that have another translation now, or none. If they are all of a document's, its name is given: then
+    /// Segments that have another translation now, or none. If they are all of some documents', their names are given: then
     /// the entries of the segments that are not among them go, since those are not there any more.
     ///
     /// # Errors
     /// Only when there is no memory left.
     pub fn changed(
         &mut self,
-        whole: Option<&str>,
+        whole: &[String],
         segments: Vec<(SegmentId, Option<Entry>)>,
     ) -> Result<()> {
         let ids = &mut self.own_ids;
         self.own.together(|m| {
-            if let Some(document) = whole {
+            if !whole.is_empty() {
                 let there: HashSet<SegmentId> = segments.iter().map(|(id, _)| *id).collect();
                 let gone: Vec<SegmentId> = ids
                     .iter()
                     // what the file has for older sources stays (see `Own`)
-                    .filter(|(id, k)| **id > 0 && k.document == document && !there.contains(id))
+                    .filter(|(id, k)| {
+                        **id > 0 && whole.contains(&k.document) && !there.contains(id)
+                    })
                     .map(|(id, _)| *id)
                     .collect();
                 for id in gone {
@@ -398,14 +400,14 @@ mod tests {
         assert_eq!(errors[0].key, "tm.missing");
         // the other segment has the same translation
         assert_eq!(s.find(&wanted(1, "Level 1"), 50, 9).unwrap().len(), 1);
-        s.changed(None, vec![(2, None)]).unwrap();
+        s.changed(&[], vec![(2, None)]).unwrap();
         assert!(s.find(&wanted(1, "Level 1"), 50, 9).unwrap().is_empty());
         assert_eq!(s.rate(&wanted(3, "Level 1")).unwrap(), Some(100));
         let offers = s.find(&wanted(3, "Level 2"), 50, 9).unwrap();
         assert_eq!(offers[0].found.rate, 99);
         assert_eq!(offers[0].fitted(&"Level 2".into()).spelled(), "Nivel 2");
         let one = |id, target: &str| vec![(id, Some(entry("Level 2", target, "b.po")))];
-        s.changed(None, one(4, "Etapa 2")).unwrap();
+        s.changed(&[], one(4, "Etapa 2")).unwrap();
         let how = Filling {
             lowest: 100,
             sure_from: 100,
@@ -413,7 +415,7 @@ mod tests {
         };
         let fill = s.fill(&wanted(5, "Level 2"), &how).unwrap().unwrap();
         assert_eq!((fill.text.chars(), fill.sure), ("Etapa 2", true));
-        s.changed(None, one(6, "Nivel 2")).unwrap();
+        s.changed(&[], one(6, "Nivel 2")).unwrap();
         let fill = s.fill(&wanted(5, "Level 2"), &how).unwrap().unwrap();
         assert!(fill.unclear && !fill.sure);
         assert!(s.fill(&wanted(5, "Level 3"), &how).unwrap().is_none());
@@ -435,7 +437,7 @@ mod tests {
         };
         assert_eq!(s.concordance(&options).unwrap().hits.len(), 3);
         // segment 4 is not in its document any more
-        s.changed(Some("b.po"), one(6, "Nivel 2")).unwrap();
+        s.changed(&["b.po".into()], one(6, "Nivel 2")).unwrap();
         assert_eq!(s.concordance(&options).unwrap().hits.len(), 2);
     }
 }

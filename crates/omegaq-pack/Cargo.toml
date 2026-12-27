@@ -1,0 +1,18 @@
+[package]
+name = "omegaq-pack"
+description = "Makes what people install: the installer for Windows, the portable version, the archive for Linux."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# the packing itself, for zip
+flate2 = "1"
+serde_json = "1"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }

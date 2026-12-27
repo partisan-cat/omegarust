@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Puts the icon and the version in the program for Windows. (That it knows high-resolution screens, the toolkit's own
+//! manifest says.)
+
+use std::{env, error::Error, fs, path::Path};
+
+fn main() -> Result<(), Box<dyn Error>> {
+    println!("cargo::rerun-if-changed=build.rs");
+    println!("cargo::rerun-if-changed=data/icon.ico");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return Ok(());
+    }
+    let version = env::var("CARGO_PKG_VERSION")?;
+    let numbers = version
+        .split('-')
+        .next()
+        .unwrap_or_default()
+        .replace('.', ",");
+    let icon = Path::new(&env::var("CARGO_MANIFEST_DIR")?).join("data/icon.ico");
+    let icon = icon.display().to_string().replace('\\', "/");
+    let value = |key: &str, value: &str| format!("      VALUE \"{key}\", \"{value}\\0\"\n");
+    let values = [
+        value("FileDescription", "OmegaQ Editor"),
+        value("ProductName", "OmegaQ Editor"),
+        value("OriginalFilename", "OmegaQ Editor.exe"),
+        value("LegalCopyright", "GPL-3.0-or-later"),
+        value("FileVersion", &version),
+        value("ProductVersion", &version),
+    ]
+    .concat();
+    let text = format!(
+        "1 ICON \"{icon}\"\n\
+         1 VERSIONINFO\nFILEVERSION {numbers},0\nPRODUCTVERSION {numbers},0\nFILEOS 0x40004\nFILETYPE 1\nBEGIN\n  \
+         BLOCK \"StringFileInfo\"\n  BEGIN\n    BLOCK \"040904b0\"\n    BEGIN\n{values}    END\n  END\n  \
+         BLOCK \"VarFileInfo\"\n  BEGIN\n    VALUE \"Translation\", 0x409, 1200\n  END\nEND\n"
+    );
+    let file = Path::new(&env::var("OUT_DIR")?).join("about.rc");
+    fs::write(&file, text)?;
+    // the program works without them
+    if let Err(e) = embed_resource::compile(file, embed_resource::NONE).manifest_optional() {
+        println!("cargo::warning=The icon and the version are not in the program: {e}");
+    }
+    Ok(())
+}

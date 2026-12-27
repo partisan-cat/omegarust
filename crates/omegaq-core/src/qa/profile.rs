@@ -122,6 +122,7 @@ checks! {
     Capital "INITIAL_CAPITAL" Punctuation Warning "qa.check.capital",
     MissingTags "MISSING_TAGS" Tags Error "qa.check.missing_tags",
     ExtraTags "EXTRA_TAGS" Tags Error "qa.check.extra_tags",
+    ChangedTags "CHANGED_TAGS" Tags Warning "qa.check.changed_tags",
     TagOrder "TAG_ORDER" Tags Warning "qa.check.tag_order",
     TermNotUsed "TERM_NOT_USED" Terms Warning "qa.check.term",
     ForbiddenWords "FORBIDDEN_WORDS" Terms Error "qa.check.words",

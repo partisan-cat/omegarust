@@ -24,10 +24,12 @@ use omegaq_core::{
 };
 
 use crate::{
+    changes::{dress, seen as seen_changes},
     commands::{Command, Do},
     editor::{Editor, Side},
     faces::{style, view},
     heights::{Measures, WholeList, time_for},
+    layout::Dock,
     limits::width_note,
     look::Look,
     matches::rate_colour,
@@ -45,7 +47,12 @@ const RATE: f32 = 60.;
 /// The commands of the right-click menu, in groups.
 const MENU: [&[Command]; 4] = [
     &[Command::Confirm, Command::TakeBack, Command::DiscardDraft],
-    &[Command::CopySource, Command::Clear, Command::NextTag],
+    &[
+        Command::CopySource,
+        Command::Clear,
+        Command::NextTag,
+        Command::EditTag,
+    ],
     &[Command::Join, Command::Split],
     &[Command::Lock],
 ];
@@ -53,8 +60,8 @@ const MENU: [&[Command]; 4] = [
 /// A row's texts and state, taken out of the project to draw it.
 struct Row {
     ix: usize,
-    /// Its number in the document, from 0.
-    place: usize,
+    /// Its number in the document or view.
+    number: usize,
     open: bool,
     source: Text,
     target: Text,
@@ -66,7 +73,6 @@ struct Row {
     limit: Option<u32>,
     /// What it takes in its box, if it has one.
     width: Option<Measured>,
-    face: Face,
     starts: bool,
     header: bool,
     id: i64,
@@ -79,7 +85,7 @@ impl Row {
         let target = typed.or(s.target()).cloned().unwrap_or_default();
         Self {
             ix,
-            place: ix,
+            number: ix + 1,
             open,
             source: s.source.clone(),
             begun: typed.is_some() || s.target().is_some(),
@@ -89,7 +95,6 @@ impl Row {
             done: s.confirmed.each_ref().map(Option::is_some),
             limit: s.max_length,
             width: None,
-            face: s.face,
             starts: s.starts,
             header: s.header,
             id: s.id,
@@ -121,7 +126,7 @@ impl Row {
 }
 
 impl Editor {
-    pub fn grid_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn grid_page(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.picture += 1;
         // boxes of rows out of sight for some pictures go
         let keep = self.picture.saturating_sub(30);
@@ -131,10 +136,8 @@ impl Editor {
         let look = self.look;
         let ribbon = self.ribbon(cx);
         let bar = self.bar(cx);
-        let side = self
-            .settings
-            .side
-            .then(|| self.side_pane(window, cx).into_any_element());
+        let side = self.dock(Dock::Side, cx);
+        let bottom = self.dock(Dock::Bottom, cx);
         let status = self.status(cx);
         let quality = self.quality_panel(cx);
         let replacer = self.replace_panel(cx);
@@ -281,6 +284,7 @@ impl Editor {
             .child(bar)
             .children(filter)
             .child(div().flex_1().min_h_0().flex().child(grid).children(side))
+            .children(bottom)
             .children(quality)
             .children(replacer)
             .child(status)
@@ -302,27 +306,57 @@ impl Editor {
                 .accessibility_label(format!("{tip}: {label}"))
                 .dropdown_caret(true)
         };
-        let name = o
-            .work
-            .document()
-            .map(|d| d.name.clone())
-            .unwrap_or_default();
+        let view = o.work.view().map(|v| v.id);
+        let name = match (o.work.view(), o.work.document()) {
+            (Some(view), _) => view.name.clone(),
+            (None, document) => document.map(|d| d.name.clone()).unwrap_or_default(),
+        };
+        let views: Vec<(i64, String)> = {
+            let all = o.work.views().iter();
+            all.map(|v| (v.id, v.name.clone())).collect()
+        };
+        let icon = if view.is_some() {
+            "layers"
+        } else {
+            "file-text"
+        };
         let names: Vec<String> = o.work.documents().iter().map(|d| d.name.clone()).collect();
         let (at, now) = (o.work.document_index(), o.work.language().clone());
-        let documents = pick("document", "file-text", name, &t("bar.document")).dropdown_menu({
+        let documents = pick("document", icon, name, &t("bar.document")).dropdown_menu({
             let (this, now) = (this.clone(), now.clone());
             move |mut menu: PopupMenu, _, _| {
                 for (i, name) in names.iter().enumerate() {
                     let (this, now) = (this.clone(), now.clone());
-                    menu = menu.item(PopupMenuItem::new(name.clone()).checked(i == at).on_click(
-                        move |_, window, cx| {
-                            this.update(cx, |this, cx| {
-                                this.show_document(i, now.clone(), window, cx);
-                            })
-                            .ok();
-                        },
-                    ));
+                    menu = menu.item(
+                        PopupMenuItem::new(name.clone())
+                            .checked(view.is_none() && i == at)
+                            .on_click(move |_, window, cx| {
+                                this.update(cx, |this, cx| {
+                                    this.show_document(i, now.clone(), window, cx);
+                                })
+                                .ok();
+                            }),
+                    );
                 }
+                menu = menu.separator();
+                for (id, name) in views.clone() {
+                    let this = this.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(name)
+                            .icon(Icon::empty().path("icons/layers.svg"))
+                            .checked(view == Some(id))
+                            .on_click(move |_, window, cx| {
+                                this.update(cx, |this, cx| this.show_view(id, window, cx))
+                                    .ok();
+                            }),
+                    );
+                }
+                let new = Command::NewView;
+                menu = menu.item(
+                    PopupMenuItem::new(new.label())
+                        .icon(Icon::empty().path(new.icon()))
+                        .action(Box::new(Do(new))),
+                );
                 menu.scrollable(true).max_h(px(400.))
             }
         });
@@ -422,10 +456,14 @@ impl Editor {
         let look = self.look;
         let mut parts: Vec<String> = Vec::new();
         if let Some(o) = &self.open {
-            let n = o.work.segments().len();
             if o.work.len() > 0 {
-                let place = o.work.place(o.active);
-                parts.push(tw("status.segment", &[&(place + 1).min(n), &n]));
+                let number = o.work.number(o.active);
+                parts.push(tw("status.segment", &[&number, &o.work.total()]));
+            }
+            if o.work.view().is_some()
+                && let Some((document, number)) = o.work.home_of(o.active)
+            {
+                parts.push(tw("status.document", &[&document.name, &number]));
             }
             if o.chosen.len() > 1 {
                 parts.push(tw("status.chosen", &[&o.chosen.len()]));
@@ -476,8 +514,8 @@ impl Editor {
             return div().into_any_element();
         };
         let mut row = Row::new(s, ix, open, typed);
-        row.place = o.work.place(ix);
-        let total = o.work.segments().len();
+        row.number = o.work.number(ix);
+        let total = o.work.total();
         row.mark = self.mark_of(s.id, typed.or(s.target()));
         let measurer = o.measurer.as_ref();
         row.width = measurer.and_then(|m| m.measure(&row.target, &s.room));
@@ -490,12 +528,12 @@ impl Editor {
         let rate = o.matches.rates.get(&row.id).copied().unwrap_or(0);
 
         let state = row.state();
-        let label = tw("grid.row", &[&(row.place + 1), &total, &state]);
+        let label = tw("grid.row", &[&row.number, &total, &state]);
         let gutter = self.gutter(&row, last_step, chosen, cx);
         let check = if row.target.is_empty() {
             omegaq_core::TagCheck::default()
         } else {
-            row.target.check_tags_in(&row.source, o.work.has_faces())
+            row.target.check_tags_in(&row.source, o.work.has_faces(ix))
         };
         let cell = || {
             div()
@@ -507,8 +545,8 @@ impl Editor {
                 .px_2()
                 .py(px(5.))
         };
-        let source_name = tw("grid.source", &[&(row.place + 1)]);
-        let target_name = tw("grid.target", &[&(row.place + 1), &state]);
+        let source_name = tw("grid.source", &[&row.number]);
+        let target_name = tw("grid.target", &[&row.number, &state]);
         let rtl = (
             tags::right_to_left(&row.source, &from),
             tags::right_to_left(&row.target, &language),
@@ -774,7 +812,7 @@ impl Editor {
                                 look.text3
                             })
                             .when(open, |d| d.font_weight(FontWeight::SEMIBOLD))
-                            .child((row.place + 1).to_string()),
+                            .child((row.number).to_string()),
                     ),
             )
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
@@ -872,7 +910,7 @@ impl Editor {
                 .text_color(colour)
                 .child(text)
         });
-        if check.is_fine() && counter.is_none() && width.is_none() {
+        if check.is_fine() && check.changed.is_empty() && counter.is_none() && width.is_none() {
             return None;
         }
         let ix = row.ix;
@@ -888,6 +926,15 @@ impl Editor {
             };
             let name = tags::facing(&tags::label(tag, short), rtl);
             Some(small(tw(what, &[&name]), look.error_text))
+        });
+        let changed = check.changed.iter().filter_map(|(i, own)| {
+            let tag = row.target.tags().get(*i)?;
+            let short = |code: &str| match code.char_indices().nth(45) {
+                Some((at, _)) => format!("{}…", &code[..at]),
+                None => code.to_owned(),
+            };
+            let text = tw("tags.changed", &[&short(&tag.code), &short(&own.code)]);
+            Some(small(text, look.text2).max_w_full().truncate())
         });
         let seen = |tag: &omegaq_core::Tag| tag.turn().filter(|t| t.whole && self.settings.faces);
         // both halves of a pair that nobody sees are one button
@@ -940,6 +987,7 @@ impl Editor {
                 })
                 .children(missing)
                 .children(wrong)
+                .children(changed)
                 .child(div().flex_1())
                 .children(counter)
                 .children(width),
@@ -960,30 +1008,50 @@ impl Editor {
             Side::Source => &row.source,
             Side::Target => &row.target,
         };
+        let key = (row.id, side);
+        if let Some(o) = &mut self.open
+            && let Some((used, state)) = o.closed.get_mut(&key)
+        {
+            *used = picture;
+            return state.clone();
+        }
         let speller = (side == Side::Target && !row.header)
             .then(|| self.speller_of(&row.source, &row.target))
             .flatten();
-        let mut new = || {
-            cx.new(|cx| {
-                let mut s = TextareaState::new(window, cx)
-                    .auto_grow(1, 200)
-                    .context_menu(false);
-                let seen = view(text, &row.source, show);
-                s.set_value(seen.content.clone(), window, cx);
-                s.set_decorations(seen.decorations(row.face), cx);
-                s.set_spell_checker(speller.clone(), cx);
-                s
-            })
-        };
-        let Some(o) = &mut self.open else {
-            return new();
-        };
-        let (used, state) = o
-            .closed
-            .entry((row.id, side))
-            .or_insert_with(|| (picture, new()));
-        *used = picture;
-        state.clone()
+        let seen = view(text, &row.source, show);
+        let work = self.open.as_ref().map(|o| &o.work);
+        let clothes = work.and_then(|work| {
+            let s = work.get(row.ix)?;
+            let tracked = (side == Side::Target)
+                .then(|| seen_changes(&self.settings, work, s, None))
+                .flatten();
+            let styles = seen.styles(s.face);
+            Some(dress(
+                &seen,
+                text,
+                s,
+                side,
+                styles,
+                tracked.as_ref(),
+                work,
+                self.look,
+            ))
+        });
+        let state = cx.new(|cx| {
+            let mut s = TextareaState::new(window, cx)
+                .auto_grow(1, 200)
+                .context_menu(false);
+            s.set_value(seen.content.clone(), window, cx);
+            if let Some(clothes) = clothes {
+                clothes.put_on(&mut s, cx);
+            }
+            s.set_spell_checker(speller, cx);
+            s
+        });
+        if let Some(o) = &mut self.open {
+            o.closed.insert(key, (picture, state.clone()));
+        }
+        state
     }
 
     /// A press on a text that is not open opens it with the caret where it was pressed.

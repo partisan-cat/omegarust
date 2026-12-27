@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=OmegaQ Editor
+Comment=Translate documents
+Exec=omegaq-editor %F
+Icon=omegaq-editor
+Categories=Office;Translation;
+MimeType=application/x-omegaq-project;
+StartupWMClass=omegaq-editor

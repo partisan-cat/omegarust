@@ -8,8 +8,8 @@ use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension as _, params, types::Value};
 
-use super::{Project, SegmentId, edit::Entry, own_cut, text_from};
-use crate::Result;
+use super::{Project, SegmentId, edit::Entry, own_cut, text_from, views::in_views};
+use crate::{Result, text::Text};
 
 /// How many changes can be taken back.
 const MOST: usize = 200;
@@ -24,6 +24,10 @@ pub(super) struct Before {
     pub cut: Option<(i64, Vec<SegmentId>)>,
     /// Comments and LQA errors that went to another segment: the table, the row, and where it was.
     pub moved: Vec<(&'static str, i64, SegmentId)>,
+    /// Segments, and those that came in their place in the views.
+    pub replaced: Option<(Vec<SegmentId>, Vec<SegmentId>)>,
+    /// It was only a draft: the history does not tell of these.
+    pub draft: bool,
 }
 
 impl Before {
@@ -71,6 +75,9 @@ impl Before {
                 params![segment, row],
             )?;
         }
+        if let Some((old, new)) = &self.replaced {
+            in_views(tx, self.language, new, old)?;
+        }
         if let Some((unit, ids)) = &self.cut {
             own_cut(tx, *unit, self.language, ids.iter().copied())?;
         }
@@ -100,6 +107,9 @@ impl Before {
                 "UPDATE translations SET version = ? WHERE segment = ? AND language = ?",
             )?
             .execute(params![now + 1, segment, self.language])?;
+            if self.draft {
+                continue;
+            }
             let text = tx
                 .prepare_cached(
                     "SELECT text, tags FROM translations WHERE segment = ? AND language = ?",
@@ -130,6 +140,7 @@ impl Before {
 
 impl Project {
     pub(super) fn keep(&mut self, before: Before) {
+        self.drafted = None;
         self.undo.push(vec![before]);
         if self.undo.len() > MOST && !self.together {
             self.undo.remove(0);
@@ -172,18 +183,48 @@ impl Project {
         }
     }
 
+    /// Keeps what was there before a draft: the row, and the draft `was` there. While somebody types, it is saved now
+    /// and then: all of that is one change, and none if it is as it was in the end.
+    pub(super) fn keep_typed(
+        &mut self,
+        before: Before,
+        segment: SegmentId,
+        was: Option<Text>,
+        now: Option<&Text>,
+    ) {
+        match &self.drafted {
+            Some((s, l, first)) if (*s, *l) == (segment, before.language) => {
+                if first.as_ref() == now {
+                    self.undo.pop();
+                    self.drafted = None;
+                }
+            }
+            _ => {
+                let language = before.language;
+                self.keep(before);
+                self.drafted = Some((segment, language, was));
+            }
+        }
+    }
+
+    /// Somebody goes to another segment: what is typed after that is another change.
+    pub fn draft_done(&mut self) {
+        self.drafted = None;
+    }
+
     /// Whether [`Self::undo`] has something to do.
     #[must_use]
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
 
-    /// Takes back the last registering, confirming, locking, joining or splitting since the project was opened. Gives
+    /// Takes back the last draft, registering, confirming, locking, joining or splitting since the project was opened. Gives
     /// one of the segments that are there again, or `None` when there was nothing to take back.
     ///
     /// # Errors
     /// When the project file cannot be written.
     pub fn undo(&mut self) -> Result<Option<SegmentId>> {
+        self.drafted = None;
         let Some(changes) = self.undo.pop() else {
             return Ok(None);
         };

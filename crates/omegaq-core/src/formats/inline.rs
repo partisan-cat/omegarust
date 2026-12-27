@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use super::{
     encoding::Decoded,
+    inside::is_like,
     xml::{Token, Tokens, escape},
 };
 use crate::{Result, Tag, TagKind, Text, Turn, text::Piece};
@@ -17,6 +18,8 @@ pub(super) enum Sound {
     Literal(String),
     /// One of the known tags, by its place among them.
     Tag(usize),
+    /// One of the known tags, by its place, which somebody changed inside: what it is now.
+    Changed(usize, String),
     /// The start or the end of a look that the source does not have.
     Face(Turn, bool),
 }
@@ -39,8 +42,24 @@ impl End {
 
 /// The pieces of a translation as they can go in a file: every pair closed, none crossed, and no tag but the `known`
 /// ones, those of the source. With `faces`, for the formats that can write them, also bold and the like that the source
-/// does not have.
-pub(super) fn sound(text: &Text, known: &[Tag], faces: bool) -> Vec<Sound> {
+/// does not have. A tag that somebody changed inside goes in as it is now where `like` says that it can; elsewhere it is
+/// left out like any that is not known.
+pub(super) fn sound(
+    text: &Text,
+    known: &[Tag],
+    faces: bool,
+    like: Option<fn(&str, &str) -> bool>,
+) -> Vec<Sound> {
+    let changed = |k: &Tag, t: &Tag| {
+        k.kind == t.kind && k.number == t.number && like.is_some_and(|like| like(&k.code, &t.code))
+    };
+    let of = |at: usize, tag: &Tag| {
+        if changed(&known[at], tag) && known[at].code != tag.code {
+            Sound::Changed(at, tag.code.clone())
+        } else {
+            Sound::Tag(at)
+        }
+    };
     let same = |a: &Tag, b: &Tag| {
         a.code == b.code && (a.kind == TagKind::Close) == (b.kind == TagKind::Close)
     };
@@ -48,6 +67,7 @@ pub(super) fn sound(text: &Text, known: &[Tag], faces: bool) -> Vec<Sound> {
         known
             .iter()
             .position(|k| same(k, t) && k.number == t.number)
+            .or_else(|| known.iter().position(|k| changed(k, t)))
             .or_else(|| known.iter().position(|k| same(k, t)))
             // read by an older version, which gave it another name
             .or_else(|| {
@@ -93,7 +113,7 @@ pub(super) fn sound(text: &Text, known: &[Tag], faces: bool) -> Vec<Sound> {
                         .position(|k| k.kind == TagKind::Close && k.number == number);
                     if let Some(close) = close {
                         open.push(End::Known(close));
-                        out.push(Sound::Tag(at));
+                        out.push(of(at, tag));
                     }
                 } else if known[at].kind == TagKind::Close {
                     let like = |e: &End| matches!(e, End::Known(c) if same(&known[*c], tag));
@@ -106,7 +126,7 @@ pub(super) fn sound(text: &Text, known: &[Tag], faces: bool) -> Vec<Sound> {
                         out.extend(open.drain(of..).rev().map(End::sound));
                     }
                 } else {
-                    out.push(Sound::Tag(at));
+                    out.push(of(at, tag));
                 }
             }
         }
@@ -202,11 +222,12 @@ pub(super) fn write_inside(
 ) -> String {
     let mut out = String::new();
     let known = source.tags();
-    for piece in sound(new, known, false) {
+    for piece in sound(new, known, false, Some(|a, b| is_like(a, b, true).is_ok())) {
         match piece {
             Sound::Chars(s) => escape(&escaped(&s), |c| file.has(c), &mut out),
             Sound::Literal(s) => escape(&s, |c| file.has(c), &mut out),
             Sound::Tag(i) => out.push_str(&known[i].code),
+            Sound::Changed(_, code) => out.push_str(&code),
             Sound::Face(..) => {}
         }
     }

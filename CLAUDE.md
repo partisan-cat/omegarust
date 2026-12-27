@@ -11,14 +11,14 @@ commands, explain plainly, and keep "compiled", "ran" and "seen working" apart. 
   out, `marks.rs` tags by rule, `ready.rs` the ready-made rules, `detect.rs` the suggested ones, `foreign.rs` expressions of other programs; `project/` the project file, its tables explained in `schema.sql`; `tm/`: `memory.rs` one
   TM, `words.rs` what texts are compared by, `delta.rs` differences and tags of a match, `shelf.rs` all TMs of a project,
   `analysis.rs`, `concordance.rs`, `tmx.rs`; `terms/`: `base.rs` a file of terms, `find.rs` how one is found,
-  `glossary.rs` all term bases of a project, `tbx.rs` TBX files changed in place; `qa/`: `check.rs` the checks, `profile.rs` which ones; `limits/`: `mod.rs` text styles and rules, `measure.rs` widths in pixels; `grammar.rs` what LanguageTool is asked and what it answers; `workflow.rs` who
+  `glossary.rs` all term bases of a project, `tbx.rs` TBX files changed in place; `qa/`: `check.rs` the checks, `profile.rs` which ones; `limits/`: `mod.rs` text styles and rules, `measure.rs` widths in pixels; `grammar.rs` what LanguageTool is asked and what it answers; `tracked.rs` a text with its tracked changes; `review/` files for Word, Excel and XLIFF that go out and come back; `workflow.rs` who
   confirms).
 - `crates/omegaq-net`: all that uses the network (now `languagetool.rs`, which also starts and ends that program).
 - `crates/omegaq-cli`: the `omegaq` command. People's texts: `data/texts-en.txt` of each.
 - `crates/omegaq-editor`: the editor. `work.rs` the open project, no windows, with tests; `commands.rs` every command
   with its key and picture (ribbon, menus and settings are made from it); `editor.rs` what each command does; `grid.rs`,
   `ribbon.rs`, `side.rs`, `start.rs`, `options.rs`, `pages.rs`, `concordance.rs` the parts of the window; `matches.rs`
-  the work with TMs, `terms.rs` and `entry.rs` term bases, `quality.rs` QA, `filter.rs` the filter bar, `replace.rs` find and replace, `marking.rs` the tag rules, `spelling.rs`, `pick.rs` (AutoPick), `limits.rs` and `grammar.rs` (LanguageTool); a *row* is a place in the list shown, not the document's number; long work goes on beside the window (never search a TM on the window's own thread); colours only from `data/tokens.json`.
+  the work with TMs, `terms.rs` and `entry.rs` term bases, `quality.rs` QA, `filter.rs` the filter bar, `replace.rs` find and replace, `marking.rs` the tag rules, `tagwindow.rs` their window, `spelling.rs`, `pick.rs` (AutoPick), `limits.rs`, `grammar.rs` (LanguageTool), `changes.rs` (tracked changes and highlights: how a box is dressed) and `reviewing.rs`; a *row* is a place in the list shown, not the document's number; long work goes on beside the window (never search a TM on the window's own thread); colours only from `data/tokens.json`.
 - `vendor/gpui-base`: a corrected copy of one part of the toolkit (`CHANGED.md` there). Leave its style as it is.
 - `docs/DECISIONS.md`: Guido's decisions. Read the entry before changing what it covers.
 - The Java version, `C:\OmegaQ\Source`: **read only, never change it from here.** Its `FEATURES.md` and
@@ -82,7 +82,20 @@ Git's own data are in `C:\OmegaRust` (`tools/first-setup.cmd` set this up). Neve
   screen.
 - 2026-12-26: length limits in pixels (`limits/` in the core, `limits.rs` in the editor); widths compared with Java's.
 - 2026-12-26: **module 5 written**: TBX changed in place (`terms/tbx.rs`), expressions of other programs (`formats/foreign.rs`),
-  LanguageTool (`grammar.rs`, `omegaq-net`); seen on a virtual Linux screen. **Next: module 6**, the complete editor.
+  LanguageTool (`grammar.rs`, `omegaq-net`); seen on a virtual Linux screen.
+- 2026-12-26: **first part of module 6 written**: tracked changes, highlights, review files.
+- 2026-12-26: **second part**: views (`view.rs` and `project/views.rs` in the core, `views.rs` in the editor; `Work` holds all segments
+  of the documents in sight, a view is a list of places in them), panes and layouts (`layout.rs`, `panes.rs`), keys (`keys.rs`).
+- 2026-12-26: **third part**: the inside of a tag (`formats/inside.rs` in the core, `inside.rs` in the editor), `crates/omegaq-pack` (installer,
+  portable version, Linux archive, licences) and `.github/workflows/release.yml`; the version is 0.6.0. **Open in module 6:** moving over
+  (Guido: not yet), signing, the Mac. **Next: module 7.**
+- 2026-12-26: **first part of module 7 written**: `segmentation/own.rs` (rules of one's own at import) with the editor's `cutting.rs`,
+  `project/home.rs` (progress, later languages, documents renamed, removed, put back) with the editor's `home.rs`, weighted words
+  (`tm/analysis.rs`, the editor's `weights.rs`); project file version 8. 
+- 2026-12-26: **second part of module 7 written**: `library/` (the folder with TMs, term bases and templates; `template.rs`) with the
+  editor's `wizard.rs`.
+- 2026-12-27: from Guido's tests: Find beside the text, `tagwindow.rs`, `MarkKind::Auto` pairs square and curly tags, drafts can be
+  undone (`project/undo.rs`), `open_to_earlier` (roles). Ideas from other tools are in the roadmap. **Next in module 7:** the page of the library with editors for TMs and term bases, then the dashboard.
 - **Manual tests** (Guido, 2026-12-26: keep them up to date with every delivery): the Claude Doc "OmegaQ in Rust: manual tests",
   https://claude.ai/artifact/PYTwbQEbM4sBXT7RCDSNxM. A new function gets a row; a change to an old one puts its row back
   to "To test". Read his results there before starting on something new.

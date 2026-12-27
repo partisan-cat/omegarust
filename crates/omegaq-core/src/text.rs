@@ -316,7 +316,7 @@ impl Text {
                     }
                 };
                 if kind == MarkKind::Opening {
-                    open.push((name_in(code), number));
+                    open.push((code, number));
                 }
                 out.push_numbered(TagKind::Marked, code, number);
             }
@@ -375,6 +375,15 @@ impl Text {
             out.chars.pop();
         }
         out
+    }
+
+    /// The same text with another code in one of its tags.
+    #[must_use]
+    pub fn with_code(mut self, tag: usize, code: &str) -> Self {
+        if let Some(tag) = self.tags.get_mut(tag) {
+            code.clone_into(&mut tag.code);
+        }
+        self
     }
 
     /// Gives the marks the numbers that the same ones have in `source`.
@@ -492,6 +501,8 @@ pub struct TagCheck {
     pub missing: Vec<Tag>,
     /// What is wrong with the translation's tags, by their place in [`Text::tags`].
     pub wrong: Vec<(usize, TagProblem)>,
+    /// Tags of the translation that somebody changed inside, by their place, with the source's own. That is no mistake.
+    pub changed: Vec<(usize, Tag)>,
 }
 
 impl TagCheck {
@@ -528,6 +539,20 @@ impl Text {
                 out.wrong.push((i, TagProblem::NotInSource));
             }
         }
+        let mut changed = Vec::new();
+        out.wrong.retain(|(i, problem)| {
+            let tag = &self.tags[*i];
+            let mut all = missing.iter();
+            let own = all.position(|t| t.kind == tag.kind && t.number == tag.number);
+            match own.filter(|_| *problem == TagProblem::NotInSource) {
+                Some(at) => {
+                    changed.push((*i, missing.remove(at)));
+                    false
+                }
+                None => true,
+            }
+        });
+        out.changed = changed;
         out.missing = missing;
         // pairs: what a source does (its first half may be in another segment) is no mistake in its translation
         let expected = |tag: &Tag| {
@@ -653,9 +678,15 @@ fn name_in(code: &str) -> &str {
 /// that is not written with a slash.
 fn closed_by(code: &str, open: &[(&str, u32)]) -> Option<usize> {
     let name = name_in(code);
-    let same = open.iter().rposition(|(n, _)| *n == name);
+    let bracket = |code: &str| code.chars().next().filter(|c| "<[{".contains(*c));
+    // {name} is not what </> ends
+    let last = || {
+        open.iter()
+            .rposition(|(o, _)| bracket(o) == bracket(code) || bracket(code).is_none())
+    };
+    let same = open.iter().rposition(|(o, _)| name_in(o) == name);
     let any = name.is_empty() || !code.contains('/');
-    same.or_else(|| open.len().checked_sub(1).filter(|_| any))
+    same.or_else(|| last().filter(|_| any))
 }
 
 /// See [`Text::pieces`].
@@ -691,6 +722,7 @@ impl Tag {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::formats::Mark;
 
     fn sample() -> Text {
         let mut t = Text::from("Press ");
@@ -700,6 +732,26 @@ mod tests {
         t.push_str(" é ");
         t.push_tag(TagKind::Alone, "<br/>");
         t
+    }
+
+    #[test]
+    fn a_tag_that_was_changed_inside() {
+        let mut source = Text::default();
+        source.push_numbered(TagKind::Open, "<a href=\"/en\">", 1);
+        source.push_str("x");
+        source.push_numbered(TagKind::Close, "</a>", 1);
+        source.push_numbered(TagKind::Literal, "%s", 2);
+        let new = source.clone().with_code(0, "<a href=\"/es\">");
+        let new = new.with_code(2, "%1$s");
+        let check = new.check_tags(&source);
+        assert!(check.is_fine(), "{check:?}");
+        let changed: Vec<_> = check.changed.iter().map(|(i, t)| (*i, t.number)).collect();
+        assert_eq!(changed, [(0, 1), (2, 2)]);
+        // a new number: it is not that one
+        let mut other = Text::default();
+        other.push_numbered(TagKind::Literal, "%d", 3);
+        let check = other.check_tags(&source);
+        assert_eq!((check.missing.len(), check.wrong.len()), (3, 1));
     }
 
     #[test]
@@ -792,7 +844,7 @@ mod tests {
     }
 
     fn rules(patterns: &[&str]) -> Vec<Rule> {
-        let own = |p: &&str| crate::formats::Mark::own(p).and_then(|m| m.compiled());
+        let own = |p: &&str| Mark::own(p).and_then(|m| m.compiled());
         patterns.iter().map(|p| own(p).unwrap()).collect()
     }
 
@@ -823,6 +875,20 @@ mod tests {
         assert_eq!(numbers("<b>a</b> <br/> <b>b</b>"), [1, 1, 2, 3, 3]);
         assert_eq!(numbers("<a>[b]c[/b]</> <i> </b>"), [1, 2, 2, 1, 3, 4]);
         assert_eq!(numbers("<c=red>a</c> %on x%off"), [1, 1, 2, 2]);
+        // as written, in any brackets; </> does not end what is in others
+        let written = [Mark::own(r"[\[<{]/?\w*/?[\]>}]")
+            .unwrap()
+            .compiled()
+            .unwrap()];
+        let numbers_as_written = |t: &str| {
+            let t = Text::from(t).marked(&written, &[]).0;
+            t.tags().iter().map(|t| t.number).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            numbers_as_written("[b]a[/b] {i}{n}{/i} [x/]"),
+            [1, 1, 2, 3, 2, 4]
+        );
+        assert_eq!(numbers_as_written("<c>[icon] {name}</>"), [1, 2, 3, 1]);
         // a slash and another name: not its other half
         assert_eq!(numbers("[b]a[/i]"), [1, 2]);
 
