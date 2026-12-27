@@ -481,3 +481,25 @@ says otherwise. They are copied here one by one, when the module that needs them
 - **An earlier role may change what a later one has confirmed, if the project says so**: a tick in step 4 of a new project, on the
   project's page and in templates. Usually it may not (as in Java). If the text changes, the later confirmations are taken back;
   if the same text is confirmed again, they stay.
+- **What is selected in the source and in the translation stays highlighted in both** (Guido): it is what a new term is made of. Going to
+  another segment or a find clears it.
+
+## The page of the library (module 7, third part, 2026-12-27)
+
+- **Everything that Java's Resources window has for TMs, term bases and project templates**, on one page that opens without a project too:
+  new, from a file, entries, add a file's entries, export, copy, rename, delete; who uses it, what was done, earlier versions.
+- **Renaming reaches the projects and templates that use it.** A project is a file anywhere here, not a folder in one place, so the program
+  knows those that were opened on this computer (the last 300). Others say that the TM is missing.
+- **Deleting is in two steps**, as for documents of a project: it can be put back until somebody deletes it for good. In Java it was gone.
+- **Earlier versions**: a copy before entries are changed, deleted or added from a file (for corrections one by one: once for each time the
+  page is opened, and only for TMs). The last ten stay; Java kept all.
+- **A TM is one file while nobody has it open.** Before it is moved, its journal goes into it; if another window has it, that is said.
+- **Corrections in a TM are saved at once**, also when one goes to another entry or leaves. There is no Save for the whole, as in Java.
+- **"Duplicates" are Java's**: the same source and translation, whatever the string ID. Keeping only the newest loses the contexts of the
+  others, so it is never done by itself.
+- **Term bases: duplicates are merged**, not deleted: the newest gets the terms and notes of the others. Entries for other segment IDs
+  (`[ID: PS]`) are no duplicates.
+- The checks of Java's *Check...* (no text, tags that do not match, translation the same as the source, several translations) are choices of
+  the list, so that one sees the entries and not only how many there are.
+- **Not yet**: search and replace in several TMs (Guido's choice 19), term files with other columns, Java's file filter templates, language
+  sets and automation sets.

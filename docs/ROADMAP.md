@@ -283,7 +283,8 @@ languages added later, documents renamed, removed and put back), and weighted wo
 **Second part, the same day**: the library as a folder, new projects in four steps, templates, pre-translation of all languages.
 **27 December 2026**, from Guido's first tests: Find in tags, comments and string IDs; a window for the tag rules, with one rule for both
 halves of a pair; Undo for drafts; whether an earlier role may change what a later one confirmed.
-**Next:** the page of the library with editors for TMs and term bases, then the dashboard.
+**Third part, 27 December 2026**: the page of the library, with the entries of TMs and term bases, earlier versions, who uses what.
+**Next:** the chosen ideas of this module (below), term files with other columns, then the dashboard.
 
 ### 8. Advanced PM work
 
@@ -358,38 +359,30 @@ Asked for by Guido on 25 December 2026. They have no date; each can go with the 
 
 ### Ideas from other tools
 
-Looked up on 27 December 2026, for Guido to choose from. Nothing here is promised or has a module until he does. Sources:
-[Cattitude](https://www.c4ttitude.com/) (its site could not be opened from here: from search results and
-[Nimdzi](https://www.nimdzi.com/tms/cattitude/)), [Phrase](https://support.phrase.com/), [Crowdin](https://support.crowdin.com/online-editor/),
-[Weblate](https://docs.weblate.org/).
+Looked up on 27 December 2026 (Cattitude, Phrase, Crowdin, Weblate). The roadmap as a Claude Doc has all 19 with their sources.
+**Guido chose, the same day:**
 
-**Closest to translating games**
+- Sorting by string ID, A to Z and Z to A (8): the filter bar has it already ("ID or context"). Right after the library page: any command by its name (9; Ctrl+Shift+P, as Ctrl+K is the
+  concordance).
+- Module 7: terms per platform, with a list of platforms in the project and a QA check (5); known terms put into a fuzzy match (6); search
+  and replace in several TMs, also by string ID (19); a pane with the segment in the other languages, off by default (11); how the number
+  of words has changed since the project was made (18).
+- Module 8: "the source changed after this was confirmed", as filter and QA check (7); the query sheet (4); screenshots beside the string (2).
+- With the LQA report: corrections back into the client's sheet by string ID (3).
+- **Not:** matches that respect the length limit (1), copying only the tags (10), kinds of comments (12), special characters (13), QA
+  corrections with one click (14), time per segment (16), all languages side by side (17), anything that needs an AI service.
+- **Plural and gender forms of ICU messages as segments of their own (15)**: yes, with many tests and samples made for it, so that no file
+  is broken on export.
 
-1. **Matches that respect the length limit** (Cattitude): a 100% match that is too long for this string is not offered as one.
-2. **Screenshots beside the string** (Crowdin, Cattitude, Weblate): a folder of pictures, matched by string ID or by the text in them; the
-   window follows the open segment.
-3. **Corrections back into the client's sheet by string ID** (Cattitude): only what changed since a date. Goes with the LQA report.
-4. **Questions and answers from a shared sheet, under the segment** (Cattitude): what the wish for a query sheet describes.
-5. **Terms per platform by themselves** (Cattitude): the entry says PS, Xbox, Switch, and the string ID decides. OmegaQ already limits a term
-   to IDs with `[ID: PS]`; new would be a list of platforms for the project, and a QA check.
-6. **Known terms put into a fuzzy match** (Cattitude): "Take the sword" becomes "Take the shield" when only a term differs.
-7. **"The source changed after this was confirmed"** (Crowdin): a filter and a QA check. Goes with updated documents (module 8).
-8. **Neighbours by string ID** (Weblate): all strings of `menu.settings.*`, wherever they are.
+### New translation technology
 
-**Small things for the editor**
-
-9. Any command by its name, with Ctrl+K (Crowdin). 10. Copy only the tags and codes of the source (Crowdin). 11. The segment in the project's
-other languages, in a pane (Phrase, Crowdin). 12. Comments of a kind (question, mistake in the source, missing context) that can be
-closed (Crowdin). 13. A pane of special characters for each language (Phrase, Weblate). 14. QA mistakes corrected with one click where
-only one correction is possible (Crowdin). 15. Plural and gender forms of ICU messages as texts of their own (Phrase, Crowdin).
-
-**For the project manager**
-
-16. Time spent on each segment (Phrase). 17. All languages side by side, one column each (Crowdin). 18. How the number of words has changed
-since the project was made (Crowdin). 19. Search and replace in several TMs at once, by string ID (Cattitude).
-
-**Only with a machine or an AI service**, so each needs a decision about clients' texts first: shorten a translation to its limit,
-explain a string, translate it back, check quality.
+Looked up on 27 December 2026; items 20 to 29 with sources and advice are in the Claude Doc.
+**Guido chose the same day:** plurals and genders in XLIFF 2.2 (20): yes, with the ICU messages (15). MessageFormat 2 (21) and TM search by
+meaning (23): later. All the others: no; at item 26 he wrote "only with a local model that is not too taxing on the GPU, and off by
+default", which needs a word from him, as it works on the suggestions of 24. What they were: without AI: plurals and
+genders in XLIFF 2.2 (20), MessageFormat 2 (21), a door for assistants, MCP (22), TM search by meaning (23). With a model on the person's
+computer or a service: suggestions from a model of one's choice (24), a local model (25), our QA as a check of its suggestions (26),
+shortening to the limit (27), a second reader for LQA (28), errors in screenshots (29).
 
 ## What is carried over, and what is left behind
 

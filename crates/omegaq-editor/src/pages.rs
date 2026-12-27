@@ -219,6 +219,7 @@ impl Editor {
         let look = self.look;
         let back = t(match self.page {
             Page::Entries | Page::Entry => "page.back.one",
+            Page::Library if self.open.is_none() => "page.back.one",
             _ => "page.back",
         });
         div()
@@ -263,11 +264,8 @@ impl Editor {
         }
         match self.page {
             Page::Entry => return self.leave_entry(window, cx),
-            Page::Entries => {
-                self.browser = None;
-                self.page = Page::Terms;
-                return cx.notify();
-            }
+            Page::Entries => return self.leave_entries(window, cx),
+            Page::TmEntries => return self.leave_tm(window, cx),
             _ => {}
         }
         self.busy = None;
@@ -301,6 +299,7 @@ impl Editor {
             Page::Marks => self.begin_marking(window, cx),
             Page::Analysis => self.analyse(cx),
             Page::Home => self.begin_home(window, cx),
+            Page::Library => self.begin_library(window, cx),
             Page::Checks => self.begin_checks(window, cx),
             Page::Limits => self.begin_limits(window, cx),
             Page::Terms => self.renew_terms(cx),
@@ -724,6 +723,7 @@ impl Editor {
             let this = cx.entity().downgrade();
             let (stored, id) = (a.path.clone(), a.id);
             let (for_import, for_export) = (path.clone(), path.clone());
+            let for_list = path.clone();
             parts.push(
                 div()
                     .py_2()
@@ -756,6 +756,14 @@ impl Editor {
                                         })
                                         .ok();
                                     }),
+                            )
+                            .child(
+                                Button::new(("tm-entries-of", i))
+                                    .small()
+                                    .label(t("bases.open"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_tm(for_list.clone(), None, window, cx);
+                                    })),
                             )
                             .child(
                                 Button::new(("tmx-in", i))

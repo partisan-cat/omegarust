@@ -12,7 +12,7 @@ use omegaq_core::{
     files::write_whole,
     filter::{Filter, Known},
     formats::{Format, Mark, Options, read_file},
-    library::{Library, SetUp, Template},
+    library::{Kind, Library, SetUp, Template},
     limits::Limits,
     project::{
         Attached, Cutting, Details, Document, DocumentId, Highlight, Highlights, Ignored,
@@ -251,6 +251,16 @@ impl Work {
     /// What the project has, for others like it.
     pub fn template(&self, library: &Library) -> Result<Template> {
         Template::of(&self.project, &self.path, library)
+    }
+
+    /// The languages for which the project uses a TM or term base.
+    pub fn uses(&self, kind: Kind, file: &Path) -> Result<Vec<Language>> {
+        self.project.uses(&self.path, kind, file)
+    }
+
+    /// A TM or term base has another name now.
+    pub fn resource_moved(&self, kind: Kind, from: &Path, to: &Path) -> Result<()> {
+        self.project.resource_moved(&self.path, kind, from, to)
     }
 
     /// Whoever types goes to another segment.

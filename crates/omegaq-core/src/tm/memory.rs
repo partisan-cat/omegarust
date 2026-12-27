@@ -104,8 +104,8 @@ pub struct Match {
 
 /// An open TM.
 pub struct Memory {
-    db: Connection,
-    name: String,
+    pub(super) db: Connection,
+    pub(super) name: String,
     source: Language,
     target: Language,
     words: Words,
@@ -157,7 +157,7 @@ fn composed(s: &str) -> String {
 
 /// FNV-1a with 64 bits. It is kept in the file.
 #[allow(clippy::cast_possible_wrap)]
-fn hash(text: &str) -> i64 {
+pub(super) fn hash(text: &str) -> i64 {
     text.bytes().fold(0xCBF2_9CE4_8422_2325_u64, |n, b| {
         (n ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3)
     }) as i64
@@ -403,7 +403,7 @@ impl Memory {
         done
     }
 
-    fn person(&self, name: &str) -> Result<Option<i64>> {
+    pub(super) fn person(&self, name: &str) -> Result<Option<i64>> {
         if name.is_empty() {
             return Ok(None);
         }
@@ -418,7 +418,7 @@ impl Memory {
     }
 
     /// The source's id; it is added if it is new.
-    fn source_id(&mut self, source: &Text) -> Result<SourceId> {
+    pub(super) fn source_id(&mut self, source: &Text) -> Result<SourceId> {
         let spelled = composed(&source.spelled());
         let (hash, tags) = (hash(&spelled), tags_of(source));
         let found = self
@@ -622,9 +622,13 @@ impl Memory {
                 m.db.prepare_cached("DELETE FROM entries WHERE id = ? RETURNING source")?
                     .query_row([id], |r| r.get(0))
                     .optional()?;
-            let Some(source) = source else {
-                return Ok(());
-            };
+            source.map_or(Ok(()), |source| m.drop_source(source))
+        })
+    }
+
+    /// Takes a source out if no entry has it any more.
+    pub(super) fn drop_source(&mut self, source: SourceId) -> Result<()> {
+        self.together(|m| {
             let used: bool =
                 m.db.prepare_cached("SELECT EXISTS (SELECT 1 FROM entries WHERE source = ?)")?
                     .query_row([source], |r| r.get(0))?;
@@ -819,7 +823,7 @@ impl Memory {
         self.select("e.source = ?", source)
     }
 
-    fn select(&self, only: &str, id: i64) -> Result<Vec<Match>> {
+    pub(super) fn select(&self, only: &str, id: i64) -> Result<Vec<Match>> {
         let mut q = self
             .db
             .prepare_cached(&format!("{ENTRIES} WHERE {only} ORDER BY e.id"))?;

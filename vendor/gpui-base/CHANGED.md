@@ -30,6 +30,7 @@ License 2.0 (`LICENSE-APACHE`). Changed for OmegaQ in December 2026, only for te
 - `inline_line.rs`: `FragmentLines`. In a line with right-to-left text the underlines, strikethroughs and backgrounds
   are drawn over each piece, and a piece has one style: GPUI draws them from the first letter to the right.
 - `text_wrapper.rs`: `start_align` takes the edge for a line without letters; `set_rtl` says it.
+- `state.rs`, `element.rs`: `set_keeps_selection`: what is selected stays highlighted when another box gets the focus.
 
 Without this, Hebrew or Arabic with tags is drawn in the wrong order in the box being typed in. It can be offered to the
 authors; if they take it, this folder goes.

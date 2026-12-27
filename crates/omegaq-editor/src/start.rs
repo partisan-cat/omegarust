@@ -80,13 +80,27 @@ impl Editor {
                                     .child(t("app.title")),
                             )
                             .child(
-                                Button::new("start-settings")
-                                    .ghost()
-                                    .small()
-                                    .label(t("command.settings"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.run(Command::Settings, window, cx);
-                                    })),
+                                div()
+                                    .flex()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("start-library")
+                                            .ghost()
+                                            .small()
+                                            .label(Command::Library.short())
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.run(Command::Library, window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("start-settings")
+                                            .ghost()
+                                            .small()
+                                            .label(t("command.settings"))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.run(Command::Settings, window, cx);
+                                            })),
+                                    ),
                             ),
                     )
                     .child(inside),

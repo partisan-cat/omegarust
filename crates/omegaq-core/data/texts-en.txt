@@ -90,6 +90,9 @@ tm.not_one = {0} is not an OmegaQ TM.
 tm.newer = {0} was made by a newer version of OmegaQ. Update this one to open it.
 tm.busy = {0} is being written by another window. Try again in a moment.
 tm.database = {0} could not be read or written: {1}
+tm.in_use = {0} is open in another window or program. Close it there first.
+tm.both_texts = Both the source and the translation need a text.
+tm.entry_gone = Somebody took this entry out meanwhile.
 tm.damaged = The TM {0} is damaged ({1}). Go back to your last copy of it.
 concordance.short = Type at least {0} characters to search for.
 concordance.long = A search has at most {0} characters and {1} words.
@@ -234,6 +237,9 @@ tag.attributes = The attributes are not written right. Each is a name, "=" and a
 
 # The library and its templates
 library.missing = The library has no {0}.
+library.not_one = {0} is not a file of this kind.
+library.say_languages = Say first for which languages it is.
+library.no_name = Give it a name.
 library.languages = {0} is in the library already, for other languages.
 template.no_name = Give the template a name.
 template.not_one = {0} is not a project template.

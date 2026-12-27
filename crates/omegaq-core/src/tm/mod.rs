@@ -7,10 +7,12 @@
 pub mod analysis;
 pub mod concordance;
 pub mod delta;
+pub mod list;
 pub mod memory;
 pub mod shelf;
 pub mod tmx;
 pub mod words;
 
+pub use list::{Filter, Listed, Order, Place, Show};
 pub use memory::{Context, Entry, EntryId, Match, Memory};
 pub use shelf::{Fill, Filling, From, Offer, Shelf, Wanted};

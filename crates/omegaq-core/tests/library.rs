@@ -2,15 +2,16 @@
 //! The library, and projects that are made from a template.
 #![allow(clippy::unwrap_used)]
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::atomic::AtomicBool};
 
 use omegaq_core::{
     Language,
     formats::{Mark, MarkKind},
-    library::{About, Kind, Library, Making, Pretranslation, Template},
+    library::{About, Deed, Kind, Library, Making, Pretranslation, Template, User},
     project::{Details, Project},
     segmentation::{After, OwnRules, SplitRule},
-    tm::Memory,
+    terms::Base,
+    tm::{Entry, Filter, Memory, Order, Place, Show, tmx},
     workflow::{Role, Step},
 };
 
@@ -239,4 +240,237 @@ fn a_library_that_uses_no_new_tm_writes_into_the_first() {
     let writes: Vec<bool> = p.memories(&es).unwrap().iter().map(|a| a.writes).collect();
     assert_eq!(writes, [true, false]);
     assert!(p.term_bases(&es).unwrap().is_empty());
+}
+
+fn entry(source: &str, target: &str, by: &str, at: i64) -> Entry {
+    Entry {
+        source: source.into(),
+        target: target.into(),
+        created_by: by.to_owned(),
+        created_at: at,
+        changed_by: by.to_owned(),
+        changed_at: at,
+        ..Entry::default()
+    }
+}
+
+#[test]
+fn what_happens_to_a_tm_of_the_library() {
+    let f = Folder::new("keeping");
+    let library = Library::new(f.0.join("Library"));
+    let (en, es) = (lang("en"), lang("es"));
+    let about = About {
+        created_by: "Ana".to_owned(),
+        ..About::default()
+    };
+    let main = library.create(Kind::Tm, "Main", &en, &es, about).unwrap();
+    let file = f.0.join("p.omegaq");
+    let mut p = Project::create(&file, "P", &en, std::slice::from_ref(&es), "Ana").unwrap();
+    p.attach(&es, &main.path, true).unwrap();
+    library
+        .save_template(&Template {
+            name: "T".to_owned(),
+            use_tms: vec!["Main".to_owned()],
+            ..Template::default()
+        })
+        .unwrap();
+    let closed = [file.clone(), f.0.join("gone.omegaq")];
+    // open here, so that it says itself what it uses
+    assert!(library.users(&main, &closed[..1]).len() == 1);
+    assert_eq!(
+        p.uses(&file, Kind::Tm, &main.path).unwrap(),
+        std::slice::from_ref(&es)
+    );
+    drop(p);
+    let users = library.users(&main, &closed);
+    assert_eq!(
+        users,
+        [
+            User::Project {
+                path: file.clone(),
+                languages: vec![es.clone()]
+            },
+            User::Template("T".to_owned())
+        ]
+    );
+    let mut tm = Memory::open(&main.path).unwrap();
+    tm.add(&entry("One", "Uno", "Ana", 5)).unwrap();
+    library.keep(&main).unwrap();
+    tm.add(&entry("Two", "Dos", "Ana", 6)).unwrap();
+    // it is open here
+    let busy = library.rename(&main, "Big", "Bob", &closed);
+    assert_eq!(busy.unwrap_err().key, "tm.in_use");
+    drop(tm);
+    let big = library.rename(&main, "Big", "Bob", &closed).unwrap();
+    assert!(!main.path.exists() && big.path.is_file());
+    let p = Project::open(&file, "Ana").unwrap();
+    assert_eq!(p.memories(&es).unwrap()[0].path, big.path);
+    p.resource_moved(&file, Kind::Tm, &big.path, &main.path)
+        .unwrap();
+    assert_eq!(p.memories(&es).unwrap()[0].path, main.path);
+    p.resource_moved(&file, Kind::Tm, &main.path, &big.path)
+        .unwrap();
+    drop(p);
+    let main = library.rename(&big, "Main", "Bob", &closed).unwrap();
+    let big = library.rename(&main, "Big", "Bob", &closed).unwrap();
+    assert_eq!(library.users(&big, &closed).len(), 2);
+    assert_eq!(library.templates().unwrap()[0].use_tms, ["Big"]);
+    assert_eq!(names(&library, Kind::Tm), ["Big"]);
+
+    let versions = library.versions(&big).unwrap();
+    assert_eq!(versions.len(), 1);
+    library.restore(&big, &versions[0], "Bob").unwrap();
+    let tm = Memory::open(&big.path).unwrap();
+    assert_eq!((tm.len().unwrap(), tm.name()), (1, "Big"));
+    drop(tm);
+    assert_eq!(library.versions(&big).unwrap().len(), 2);
+
+    let copy = library.copy(&big, "Copy", "Bob").unwrap();
+    assert!(library.copy(&big, "copy", "Bob").is_err());
+    assert_eq!(copy.about.source, "en");
+    library.delete(&big, "Bob").unwrap();
+    assert_eq!(names(&library, Kind::Tm), ["Copy"]);
+    let gone = library.deleted(Kind::Tm).unwrap();
+    assert!(library.delete_for_good(&copy).is_err());
+    let back = library.put_back(&gone[0], "Ana").unwrap();
+    assert_eq!(back.path, big.path);
+    let deeds: Vec<Deed> = library
+        .history(&back)
+        .unwrap()
+        .iter()
+        .map(|e| e.deed)
+        .collect();
+    use Deed::{Created, Deleted, PutBack, Renamed, Restored};
+    assert_eq!(
+        deeds,
+        [
+            PutBack, Deleted, Restored, Renamed, Renamed, Renamed, Created
+        ]
+    );
+    library.delete(&back, "Ana").unwrap();
+    let gone = library.deleted(Kind::Tm).unwrap();
+    library.delete_for_good(&gone[0]).unwrap();
+    assert!(library.deleted(Kind::Tm).unwrap().is_empty());
+    for _ in 0..12 {
+        library.keep(&copy).unwrap();
+    }
+    assert_eq!(library.versions(&copy).unwrap().len(), 10);
+}
+
+#[test]
+fn a_term_base_is_brought_in_as_it_is() {
+    let f = Folder::new("bring");
+    let library = Library::new(f.0.join("Library"));
+    let file = f.0.join("client.csv");
+    std::fs::write(&file, "sword,espada\n").unwrap();
+    let r = library.bring(Kind::Terms, &file, "Client", "Ana").unwrap();
+    assert!(r.path.ends_with("terms/Client.csv"));
+    assert!(library.bring(Kind::Tm, &file, "x", "Ana").is_err());
+    let r = library.rename(&r, "Other", "Ana", &[]).unwrap();
+    let base = Base::open(&r.path, &lang("en"), &lang("es")).unwrap();
+    assert!(base.has("sword", "espada"));
+    assert!(library.rename(&r, " ", "Ana", &[]).is_err());
+}
+
+#[test]
+fn the_entries_of_a_tm_as_a_list() {
+    let (en, es) = (lang("en"), lang("es"));
+    let mut tm = Memory::temporary(&en, &es).unwrap();
+    let named = |name: &str, e: Entry| {
+        let mut e = e;
+        name.clone_into(&mut e.context.name);
+        "a.po".clone_into(&mut e.document);
+        e
+    };
+    let ids: Vec<i64> = [
+        entry("Open the door", "Abrir la puerta", "Ana", 100),
+        named("menu.open", entry("Open", "Abrir", "Bob", 300)),
+        named("door.open", entry("Open", "Abrir", "Ana", 400)),
+        named("shop.open", entry("Open", "Abierto", "Ana", 200)),
+        entry("OK", "OK", "Ana", 0),
+        entry("Close", " ", "Ana", 50),
+    ]
+    .iter()
+    .map(|e| tm.add(e).unwrap())
+    .collect();
+    let go = AtomicBool::new(false);
+    let list = |tm: &Memory, f: Filter| -> Vec<usize> {
+        let all = tm.list(&f, &go).unwrap().into_iter();
+        all.map(|l| ids.iter().position(|&i| i == l.id).unwrap())
+            .collect()
+    };
+    let with = |change: &dyn Fn(&mut Filter)| {
+        let mut f = Filter::default();
+        change(&mut f);
+        f
+    };
+    assert_eq!(list(&tm, Filter::default()), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(list(&tm, with(&|f| f.words = "ABRIR".into())), [0, 1, 2]);
+    let place = |place| {
+        with(&|f| {
+            f.words = "open".into();
+            f.place = place;
+        })
+    };
+    assert_eq!(list(&tm, place(Place::Name)), [1, 2, 3]);
+    assert!(list(&tm, place(Place::Target)).is_empty());
+    let bob = with(&|f| f.person = Some("Bob".into()));
+    assert_eq!(list(&tm, bob), [1]);
+    assert!(list(&tm, with(&|f| f.person = Some("Eve".into()))).is_empty());
+    let days = with(&|f| (f.from, f.before) = (Some(100), Some(400)));
+    assert_eq!(list(&tm, days), [0, 1, 3]);
+    let order = |order| with(&|f| f.order = order);
+    assert_eq!(list(&tm, order(Order::Newest)), [2, 1, 3, 0, 5, 4]);
+    assert_eq!(list(&tm, order(Order::Source))[..2], [5, 4]);
+    let show = |show| with(&|f| f.show = show);
+    assert_eq!(list(&tm, show(Show::Duplicates)), [2, 1]);
+    assert_eq!(list(&tm, show(Show::Different)), [2, 1, 3]);
+    assert_eq!(list(&tm, show(Show::Same)), [4]);
+    assert_eq!(list(&tm, show(Show::Empty)), [5]);
+    assert_eq!(
+        tm.people_and_documents().unwrap(),
+        [
+            vec!["Ana".to_owned(), "Bob".to_owned()],
+            vec!["a.po".to_owned()]
+        ]
+    );
+
+    // the source of one changes; the others with the old one stay
+    tm.change(ids[1], &"Open now".into(), &"Abrir ya".into(), "Eve", 900)
+        .unwrap();
+    let e = tm.get(ids[1]).unwrap().unwrap().entry;
+    assert_eq!(
+        (e.context.name.as_str(), e.created_by.as_str()),
+        ("menu.open", "Bob")
+    );
+    assert_eq!((e.changed_by.as_str(), e.changed_at), ("Eve", 900));
+    let mut find = |s: &str| {
+        let all = tm.find(
+            &s.into(),
+            &omegaq_core::tm::Context::default(),
+            100,
+            9,
+            &|_| true,
+        );
+        all.unwrap().len()
+    };
+    assert_eq!((find("Open now"), find("Open")), (1, 2));
+    assert!(
+        tm.change(ids[1], &"".into(), &"x".into(), "Eve", 1)
+            .is_err()
+    );
+    let mut out = Vec::new();
+    assert_eq!(tmx::export_some(&tm, &ids[2..4], &mut out).unwrap(), 2);
+    let (from, to) = tmx::languages(&*out).unwrap();
+    assert_eq!((from.as_str(), to), ("en", vec!["es".to_owned()]));
+    assert!(tmx::languages(&b"<a/>"[..]).is_err());
+    assert!(String::from_utf8(out).unwrap().contains("Abierto"));
+    tm.remove_all(&ids[1..]).unwrap();
+    assert_eq!(tm.len().unwrap(), 1);
+    assert_eq!(
+        tm.change(ids[1], &"a".into(), &"b".into(), "Eve", 1)
+            .unwrap_err()
+            .key,
+        "tm.entry_gone"
+    );
 }

@@ -78,7 +78,12 @@ mod tests {
             let terms = include_str!("../../omegaq-core/src/terms/matching.rs");
             let faces = include_str!("../../omegaq-core/src/face.rs");
             let filter = include_str!("../../omegaq-core/src/filter.rs");
-            let core = [core, bands, faces, terms, filter].concat();
+            let lists = concat!(
+                include_str!("../../omegaq-core/src/tm/list.rs"),
+                include_str!("../../omegaq-core/src/terms/list.rs"),
+                include_str!("../../omegaq-core/src/library/keeping.rs"),
+            );
+            let core = [core, bands, faces, terms, filter, lists].concat();
             let ends = [
                 "fill.",
                 "marks.",
@@ -97,6 +102,11 @@ mod tests {
                 "cut.",
                 "details.",
                 "project.head.",
+                "entries.show.",
+                "tm.place.",
+                "tm.show.",
+                "tm.order.",
+                "library.deed.",
             ];
             let end = ends.iter().find_map(|p| key.strip_prefix(p));
             let end = end.map(|e| format!("\"{}\"", e.rsplit('.').next().unwrap()));

@@ -2040,7 +2040,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         cx: &mut App,
     ) -> Vec<Path> {
         let state = self.state.read(cx);
-        if !state.has_selection_focus(window, cx) {
+        if !state.keeps_selection && !state.has_selection_focus(window, cx) {
             return vec![];
         }
 

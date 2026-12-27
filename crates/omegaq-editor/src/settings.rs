@@ -89,6 +89,8 @@ pub struct Settings {
     pub targets: String,
     /// The projects opened last, the newest first.
     pub recent: Vec<PathBuf>,
+    /// All projects that were opened, the newest first: the library looks in them for who uses a TM.
+    pub known: Vec<PathBuf>,
 }
 
 impl Default for Settings {
@@ -124,6 +126,7 @@ impl Default for Settings {
             source: "en".to_owned(),
             targets: String::new(),
             recent: Vec::new(),
+            known: Vec::new(),
         }
     }
 }
@@ -131,6 +134,7 @@ impl Default for Settings {
 /// The sizes of the text of the segments.
 pub const SIZES: std::ops::RangeInclusive<u8> = 11..=24;
 const RECENT: usize = 10;
+const KNOWN: usize = 300;
 
 impl Settings {
     /// The file: not beside the Java version's settings, which stay as they are.
@@ -174,8 +178,11 @@ impl Settings {
 
     pub fn opened(&mut self, path: PathBuf) {
         self.recent.retain(|p| *p != path);
-        self.recent.insert(0, path);
+        self.recent.insert(0, path.clone());
         self.recent.truncate(RECENT);
+        self.known.retain(|p| *p != path);
+        self.known.insert(0, path);
+        self.known.truncate(KNOWN);
     }
 
     /// Gives a command another key, or none.

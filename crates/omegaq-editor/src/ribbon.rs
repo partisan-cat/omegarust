@@ -204,6 +204,11 @@ const TABS: [(&str, &[Group]); 4] = [
                 commands: &[Command::Memories, Command::Analyse, Command::Pretranslate],
             },
             Group {
+                name: "group.library",
+                big: 1,
+                commands: &[Command::Library],
+            },
+            Group {
                 name: "group.terms_and_quality",
                 big: 0,
                 commands: &[

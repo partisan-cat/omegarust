@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What a project has to do with TMs: which ones it uses, and what of its own work can be a match.
 
-use std::path::PathBuf;
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-use rusqlite::params;
+use rusqlite::{Connection, OpenFlags, params};
 
 use super::{Origin, Project, Segment, SegmentId, now};
 use crate::{
-    Language, Result, Text,
+    Error, Language, Result, Text,
+    library::Kind,
     tm::{Context, Entry, Fill},
     workflow::{Order, Role},
 };
@@ -117,7 +121,101 @@ pub fn entry(segment: &Segment, context: &Context, document: &str) -> Option<Ent
     })
 }
 
+/// Opens the file of a project only for its TMs and term bases, whoever has it open besides.
+fn for_resources(project: &Path) -> Result<Connection> {
+    let wrong = || Error::new("project.not_one", &[&project.display()]);
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let db = Connection::open_with_flags(project, flags).map_err(|_| wrong())?;
+    let is: i32 = db
+        .pragma_query_value(None, "application_id", |r| r.get(0))
+        .map_err(|_| wrong())?;
+    if is != super::APPLICATION {
+        return Err(wrong());
+    }
+    db.busy_timeout(Duration::from_secs(5))?;
+    Ok(db)
+}
+
+fn table(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Tm => "memories",
+        Kind::Terms => "term_bases",
+    }
+}
+
+/// The rows of a project that are this file, and their languages.
+fn rows_of(db: &Connection, project: &Path, kind: Kind, file: &Path) -> Result<Vec<(i64, String)>> {
+    let folder = project.parent().unwrap_or(Path::new(""));
+    // the file itself may be gone from there already
+    let real = |p: &Path| {
+        let of = p.parent().and_then(|f| std::fs::canonicalize(f).ok());
+        let path = match (of, p.file_name()) {
+            (Some(of), Some(name)) => of.join(name),
+            _ => p.to_owned(),
+        };
+        if cfg!(windows) {
+            PathBuf::from(path.to_string_lossy().to_lowercase())
+        } else {
+            path
+        }
+    };
+    let file = real(file);
+    let sql = format!(
+        "SELECT t.id, l.code, t.path FROM {} t JOIN languages l ON l.id = t.language ORDER BY t.id",
+        table(kind)
+    );
+    let mut q = db.prepare(&sql)?;
+    let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, language, path) = row?;
+        if real(&folder.join(path)) == file {
+            out.push((id, language));
+        }
+    }
+    Ok(out)
+}
+
+/// The languages for which a project uses a TM or term base. The project is not open.
+pub(crate) fn uses_of(project: &Path, kind: Kind, file: &Path) -> Result<Vec<Language>> {
+    uses_in(&for_resources(project)?, project, kind, file)
+}
+
+/// Says to a project, which is not open, that a TM or term base is somewhere else now.
+pub(crate) fn resource_moved(project: &Path, kind: Kind, from: &Path, to: &Path) -> Result<()> {
+    moved_in(&for_resources(project)?, project, kind, from, to)
+}
+
+fn uses_in(db: &Connection, project: &Path, kind: Kind, file: &Path) -> Result<Vec<Language>> {
+    let rows = rows_of(db, project, kind, file)?;
+    rows.into_iter().map(|(_, l)| l.parse()).collect()
+}
+
+fn moved_in(db: &Connection, project: &Path, kind: Kind, from: &Path, to: &Path) -> Result<()> {
+    let sql = format!("UPDATE {} SET path = ? WHERE id = ?", table(kind));
+    for (id, _) in rows_of(db, project, kind, from)? {
+        db.execute(&sql, params![to.to_string_lossy(), id])?;
+    }
+    Ok(())
+}
+
 impl Project {
+    /// The languages for which this project, whose file is `own`, uses a TM or term base.
+    ///
+    /// # Errors
+    /// When the project cannot be read.
+    pub fn uses(&self, own: &Path, kind: Kind, file: &Path) -> Result<Vec<Language>> {
+        uses_in(&self.db, own, kind, file)
+    }
+
+    /// Takes a TM or term base from its new place. It may not be at the old one any more.
+    ///
+    /// # Errors
+    /// When the project cannot be written.
+    pub fn resource_moved(&self, own: &Path, kind: Kind, from: &Path, to: &Path) -> Result<()> {
+        moved_in(&self.db, own, kind, from, to)
+    }
+
     /// The TMs in use for a language, in the order they came.
     ///
     /// # Errors

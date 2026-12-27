@@ -144,6 +144,22 @@ pub struct SetUp {
 }
 
 impl Template {
+    /// The TMs or term bases of the library that it uses, by name.
+    #[must_use]
+    pub fn names(&self, kind: Kind) -> &[String] {
+        match kind {
+            Kind::Tm => &self.use_tms,
+            Kind::Terms => &self.use_terms,
+        }
+    }
+
+    pub(super) fn names_mut(&mut self, kind: Kind) -> &mut Vec<String> {
+        match kind {
+            Kind::Tm => &mut self.use_tms,
+            Kind::Terms => &mut self.use_terms,
+        }
+    }
+
     /// # Errors
     /// When the file cannot be read or is not a template.
     pub fn read(file: &Path) -> Result<Self> {

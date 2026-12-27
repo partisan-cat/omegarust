@@ -3,12 +3,14 @@
 //! stays, and so do the file's encoding, its line ends and its comments.
 
 use std::{
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     time::SystemTime,
 };
 
 use super::{
-    entry::{Entry, Line, column as c, key},
+    entry::{Entry, Line, Term, column as c, key},
+    list::merged,
     tbx,
 };
 use crate::{
@@ -238,61 +240,80 @@ impl Base {
         stamp(&self.path) != self.stamp
     }
 
-    /// Replaces the lines of an entry by those of another; `None` for a new one or for none.
-    fn put(&mut self, was: Option<&Entry>, new: Option<&Entry>) -> Result<()> {
+    /// Replaces the lines of entries by those of others; `None` for a new one or for none. All of it, or nothing.
+    fn put(&mut self, changes: &[(Option<&Entry>, Option<&Entry>)]) -> Result<()> {
+        for new in changes.iter().filter_map(|(_, new)| *new) {
+            new.check()?;
+        }
         if self.kind == Kind::Tbx {
-            return self.put_tbx(was, new);
+            return self.put_tbx(changes);
         }
         let mut read = self.kind.read(&self.path)?;
         let places: Vec<usize> = (0..read.lines.len())
             .filter(|&i| read.lines[i].1.is_some())
             .collect();
         let terms: Vec<Line> = read.lines.iter().filter_map(|(_, l)| l.clone()).collect();
-        let at: Vec<usize> = match was {
-            None => Vec::new(),
-            Some(was) => Entry::group(&terms)
-                .into_iter()
-                .find(|(e, _)| e == was)
-                .map(|(_, g)| g.into_iter().map(|i| places[i]).collect())
-                .ok_or_else(|| Error::new("term.changed", &[]))?,
-        };
+        let groups = Entry::group(&terms);
+        // by their first term, as there can be many
+        let mut there: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, (e, _)) in groups.iter().enumerate().rev() {
+            let first = e.source.first().map_or("", |t| t.text.as_str());
+            there.entry(first).or_default().push(i);
+        }
         let end = if read.lines.iter().any(|(l, _)| l.ends_with("\r\n")) {
             "\r\n"
         } else {
             "\n"
         };
         let id = new_id(&self.path, &read.lines);
-        let mut new_text = String::new();
-        if let Some(new) = new {
-            new.check()?;
-            let mut new = new.clone();
-            if new.id.is_empty() {
-                new.id = id;
+        let (letters, number) = id.rsplit_once('-').unwrap_or((&id, "1"));
+        let mut number: u64 = number.parse().unwrap_or(1);
+        // what comes in the place of a line; nothing: the line goes
+        let mut instead: HashMap<usize, String> = HashMap::new();
+        let mut added = String::new();
+        for (was, new) in changes {
+            let mut new_text = String::new();
+            if let Some(new) = new {
+                let mut new = (*new).clone();
+                if new.id.is_empty() {
+                    new.id = format!("{letters}-{number}");
+                    number += 1;
+                }
+                for line in new.lines() {
+                    new_text += &self.kind.written(&line);
+                    new_text += end;
+                }
             }
-            for line in new.lines() {
-                new_text += &self.kind.written(&line);
-                new_text += end;
+            let Some(was) = was else {
+                added += &new_text;
+                continue;
+            };
+            let changed = || Error::new("term.changed", &[]);
+            let first = was.source.first().map_or("", |t| t.text.as_str());
+            let like = there.get_mut(first).ok_or_else(changed)?;
+            let at = like
+                .iter()
+                .rposition(|&i| groups[i].0 == **was)
+                .ok_or_else(changed)?;
+            for &line in &groups[like.remove(at)].1 {
+                instead.insert(places[line], std::mem::take(&mut new_text));
             }
         }
-        let first = at.first().copied().unwrap_or(read.lines.len());
-        if let Some((last, _)) = first.checked_sub(1).and_then(|i| read.lines.get_mut(i))
+        let last_goes_on = !added.is_empty() || {
+            let last = read.lines.len().checked_sub(1);
+            last.is_some_and(|l| instead.contains_key(&l))
+        };
+        if let Some((last, _)) = read.lines.last_mut()
             && !last.ends_with('\n')
-            && !new_text.is_empty()
+            && last_goes_on
         {
             last.push_str(end);
         }
         let mut text = String::new();
         for (i, (line, _)) in read.lines.iter().enumerate() {
-            if i == first {
-                text += &new_text;
-            }
-            if !at.contains(&i) {
-                text += line;
-            }
+            text += instead.get(&i).unwrap_or(line);
         }
-        if first == read.lines.len() {
-            text += &new_text;
-        }
+        text += &added;
         write_whole(&self.path, &read.decoded.encode(&text)?)?;
         self.stamp = stamp(&self.path);
         let lines: Vec<Line> = text.lines().filter_map(|l| self.kind.line(l)).collect();
@@ -300,23 +321,26 @@ impl Base {
         Ok(())
     }
 
-    fn put_tbx(&mut self, was: Option<&Entry>, new: Option<&Entry>) -> Result<()> {
-        if let Some(new) = new {
-            new.check()?;
-        }
-        let decoded = xml_file(&self.path)?;
+    fn put_tbx(&mut self, changes: &[(Option<&Entry>, Option<&Entry>)]) -> Result<()> {
+        let mut decoded = xml_file(&self.path)?;
         let [source, target] = &self.languages;
         let languages = [source, target];
-        let text = match (was, new) {
-            (Some(was), new) => tbx::with_changed(&decoded, was, new, languages)?,
-            (None, Some(new)) => {
-                let letters = new_id(&self.path, &[]);
-                let letters = letters.trim_end_matches('1');
-                tbx::with_new(&decoded, std::slice::from_ref(new), languages, letters)?
+        let new: Vec<Entry> = changes
+            .iter()
+            .filter(|(was, _)| was.is_none())
+            .filter_map(|(_, new)| new.cloned())
+            .collect();
+        if !new.is_empty() {
+            let letters = new_id(&self.path, &[]);
+            let letters = letters.trim_end_matches('1');
+            decoded.text = tbx::with_new(&decoded, &new, languages, letters)?;
+        }
+        for (was, new) in changes {
+            if let Some(was) = was {
+                decoded.text = tbx::with_changed(&decoded, was, *new, languages)?;
             }
-            (None, None) => return Ok(()),
-        };
-        let bytes = decoded.encode(&text)?;
+        }
+        let bytes = decoded.encode(&decoded.text)?;
         // it must be what is read again next time
         self.entries = tbx::read(&xml::decode(&bytes)?, source, target)?;
         write_whole(&self.path, &bytes)?;
@@ -337,7 +361,7 @@ impl Base {
             changed_on: String::new(),
             ..entry.clone()
         };
-        self.put(None, Some(&new))
+        self.put(&[(None, Some(&new))])
     }
 
     /// Changes an entry, if it is still as it was.
@@ -353,7 +377,7 @@ impl Base {
             changed_on: by.at.to_owned(),
             ..new.clone()
         };
-        self.put(Some(was), Some(&new))
+        self.put(&[(Some(was), Some(&new))])
     }
 
     /// Takes an entry out, if it is still as it was.
@@ -361,7 +385,82 @@ impl Base {
     /// # Errors
     /// When somebody else changed it, or the file cannot be written.
     pub fn remove(&mut self, was: &Entry) -> Result<()> {
-        self.put(Some(was), None)
+        self.put(&[(Some(was), None)])
+    }
+
+    /// Takes several entries out, if all are still as they were.
+    ///
+    /// # Errors
+    /// As [`Self::remove`]; then all of them stay.
+    pub fn remove_all(&mut self, all: &[Entry]) -> Result<()> {
+        let changes: Vec<_> = all.iter().map(|e| (Some(e), None)).collect();
+        self.put(&changes)
+    }
+
+    /// Adds the entries of another term base that this one does not have: for each, one of its pairs of terms is new.
+    /// Who made them, and when, stays. Gives how many.
+    ///
+    /// # Errors
+    /// When an entry is not complete or the file cannot be written.
+    pub fn take_in(&mut self, others: &[Entry]) -> Result<usize> {
+        let pair = |s: &Term, t: &Term, e: &Entry| (key(&s.text), key(&t.text), key(&e.only_for));
+        let mut known: HashSet<(String, String, String)> = HashSet::new();
+        let mut is_new = |e: &Entry| {
+            let mut new = false;
+            for s in &e.source {
+                for t in &e.target {
+                    new |= known.insert(pair(s, t, e));
+                }
+            }
+            new
+        };
+        for e in &self.entries {
+            is_new(e);
+        }
+        let new: Vec<Entry> = others
+            .iter()
+            .filter(|e| e.check().is_ok() && is_new(e))
+            .map(|e| Entry {
+                id: String::new(),
+                ..e.clone()
+            })
+            .collect();
+        if !new.is_empty() {
+            let changes: Vec<_> = new.iter().map(|e| (None, Some(e))).collect();
+            self.put(&changes)?;
+        }
+        Ok(new.len())
+    }
+
+    /// Makes one entry of each group: the first gets the terms that only the others have (see [`merged`]).
+    ///
+    /// # Errors
+    /// When one of them changed meanwhile, or the file cannot be written; then all stay as they are.
+    pub fn merge(&mut self, groups: &[Vec<Entry>], by: By<'_>) -> Result<()> {
+        let mut new = Vec::new();
+        for group in groups {
+            let all: Vec<&Entry> = group.iter().collect();
+            let mut one = merged(&all);
+            if group.first() != Some(&one) {
+                by.person.clone_into(&mut one.changed_by);
+                by.at.clone_into(&mut one.changed_on);
+            }
+            new.push(one);
+        }
+        let mut changes = Vec::new();
+        for (group, new) in groups.iter().zip(&new) {
+            for (i, was) in group.iter().enumerate() {
+                changes.push((Some(was), (i == 0).then_some(new)));
+            }
+        }
+        self.put(&changes)
+    }
+
+    /// The two languages that it was opened for.
+    #[must_use]
+    pub fn languages(&self) -> [&Language; 2] {
+        let [source, target] = &self.languages;
+        [source, target]
     }
 
     /// The entries that have one of the terms of another entry.
@@ -388,7 +487,10 @@ fn xml_file(path: &Path) -> Result<Decoded> {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::entry::Term, *};
+    use super::{
+        super::list::{Filter, Show},
+        *,
+    };
 
     const BY: By<'_> = By {
         person: "Ana",
@@ -444,6 +546,50 @@ mod tests {
         assert!(base.has("Sword", "ESPADA") && !base.is_old());
         std::fs::write(&path, "a\tb\nc\td\n").unwrap();
         assert!(base.is_old());
+    }
+
+    #[test]
+    fn many_at_once() {
+        let was =
+            "# mine\nbow\tarco\nsword\tespada\n\nbow\tarco\tof wood\nbow\tlazo\nshield\tescudo";
+        let path = file("many.tsv", was.as_bytes());
+        let mut base = open(&path);
+        let list = |base: &Base, show: Show| {
+            let f = Filter {
+                show,
+                ..Filter::default()
+            };
+            f.list(&base.entries)
+        };
+        let twice = list(&base, Show::Duplicates);
+        assert_eq!(twice.len(), 2);
+        assert!(!twice[0].with_above && twice[1].with_above);
+        assert_eq!(list(&base, Show::Different).len(), 3);
+        // the lines of others stay where they are
+        let group = vec![base.entries[0].clone(), base.entries[2].clone()];
+        base.merge(&[group], BY).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# mine\nbow\tarco\tof wood\t\t\tAna\t"));
+        assert_eq!(text.matches("bow").count(), 2);
+        assert!(text.contains("\nsword\tespada\n\nbow\tlazo\nshield\tescudo"));
+        let gone = [base.entries[3].clone(), base.entries[1].clone()];
+        // one that is not there: nothing happens
+        let odd = Entry::default();
+        assert!(base.remove_all(&[gone[0].clone(), odd]).is_err() && base.has("shield", "escudo"));
+        base.remove_all(&gone).unwrap();
+        assert_eq!(base.entries.len(), 2);
+        let from = file("more.csv", b"Bow,Arco\nhelmet,casco\nhelmet,casco,again\n");
+        let more = open(&from);
+        assert_eq!(base.take_in(&more.entries).unwrap(), 1);
+        assert!(base.has("helmet", "casco"));
+
+        let tbx = file("many.tbx", tbx::EMPTY.as_bytes());
+        let mut base = open(&tbx);
+        assert_eq!(base.take_in(&more.entries).unwrap(), 2);
+        let all = base.entries.clone();
+        base.remove_all(&all[..1]).unwrap();
+        assert!(!base.has("bow", "arco") && base.has("helmet", "casco"));
+        assert_eq!(merged(&[]), Entry::default());
     }
 
     #[test]

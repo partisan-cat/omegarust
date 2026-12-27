@@ -87,6 +87,7 @@ pub enum Command {
     Keys,
     EditTag,
     Home,
+    Library,
 }
 
 /// The action that every key and menu item sends.
@@ -121,7 +122,7 @@ const fn about(
     }
 }
 
-const ALL: [About; 75] = [
+const ALL: [About; 76] = [
     about(Command::Confirm, "confirm", "ctrl-enter", "circle-check"),
     about(
         Command::TakeBack,
@@ -234,6 +235,7 @@ const ALL: [About; 75] = [
     about(Command::Keys, "keys", "", "keyboard"),
     about(Command::EditTag, "edit_tag", "f7", "code-xml"),
     about(Command::Home, "home", "", "folder-kanban"),
+    about(Command::Library, "library", "", "library"),
 ];
 
 impl Command {
@@ -305,6 +307,7 @@ impl Command {
                 | Self::Look
                 | Self::Ribbon
                 | Self::Keys
+                | Self::Library
         )
     }
 }

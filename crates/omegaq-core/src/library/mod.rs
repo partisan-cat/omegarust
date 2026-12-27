@@ -5,12 +5,14 @@
 //!
 //! How it is arranged comes from OmegaQ's Java version (its `ResourceLibrary`).
 
+mod keeping;
 mod template;
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub use keeping::{Deed, Event, User, Version};
 pub use template::{Made, Making, Pretranslation, SetUp, Template, step_name};
 
 use crate::{
@@ -72,6 +74,20 @@ pub struct About {
     pub created_at: i64,
 }
 
+impl About {
+    /// The two languages.
+    ///
+    /// # Errors
+    /// When nobody said them.
+    pub fn languages(&self) -> Result<[Language; 2]> {
+        let missing = |_| Error::new("library.say_languages", &[]);
+        Ok([
+            self.source.parse().map_err(missing)?,
+            self.target.parse().map_err(missing)?,
+        ])
+    }
+}
+
 /// A TM or a term base of the library.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resource {
@@ -128,7 +144,11 @@ impl Library {
     /// # Errors
     /// When the folder is there and cannot be read.
     pub fn list(&self, kind: Kind) -> Result<Vec<Resource>> {
-        let mut out: Vec<Resource> = files_of(&self.folder(kind))?
+        self.in_folder(kind, &self.folder(kind))
+    }
+
+    fn in_folder(&self, kind: Kind, folder: &Path) -> Result<Vec<Resource>> {
+        let mut out: Vec<Resource> = files_of(folder)?
             .into_iter()
             .filter(|path| kind.is(path))
             .map(|path| Resource {
@@ -189,6 +209,7 @@ impl Library {
             about,
         };
         out.describe()?;
+        self.note(&out, Deed::Created, &out.about.created_by, None, "")?;
         Ok(out)
     }
 

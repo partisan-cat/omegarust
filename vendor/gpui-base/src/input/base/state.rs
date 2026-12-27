@@ -560,6 +560,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(crate) cursor_line_end_affinity: bool,
     /// Left and Right go by what is seen, not by the order of reading.
     pub(super) visual_arrows: bool,
+    /// What is selected stays highlighted when the focus goes elsewhere in the window.
+    pub(super) keeps_selection: bool,
     pub(super) pattern: Option<regex::Regex>,
     pub(super) validate: Option<Box<dyn Fn(&str, &mut App) -> bool + 'static>>,
     /// The step strategy for [`super::NumberInput`] to increment/decrement.
@@ -1046,6 +1048,12 @@ impl<M: InputModeKind> InputBaseState<M> {
                 .is_some_and(|focus| focus.is_focused(window) || focus.contains_focused(window, cx))
     }
 
+    /// Whether what is selected stays highlighted when the focus goes elsewhere in the window, for two
+    /// boxes that are used together. Usually it is only seen in the box with the focus.
+    pub fn set_keeps_selection(&mut self, keeps: bool) {
+        self.keeps_selection = keeps;
+    }
+
     /// Build the engine. Each mode's own `new` sets its layout on top of this.
     fn new_in_mode(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle().tab_stop(true);
@@ -1196,6 +1204,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             _pending_update: false,
             cursor_line_end_affinity: false,
             visual_arrows: false,
+            keeps_selection: false,
             auto_scroll: AutoScroll::default(),
         }
     }

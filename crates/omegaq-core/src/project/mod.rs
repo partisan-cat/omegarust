@@ -39,6 +39,7 @@ pub use highlights::{Highlight, Highlights};
 pub use home::{Details, NewLanguage, Removed, Stand};
 pub use marks::TakenOut;
 pub use memories::{Attached, Overwrite, Own, context, contexts, entry};
+pub(crate) use memories::{resource_moved, uses_of};
 pub use quality::Ignored;
 pub use read::{Comment, Confirmed, Event, LqaError, Segment};
 pub use review::Taken;

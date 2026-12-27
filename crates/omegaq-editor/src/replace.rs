@@ -291,10 +291,12 @@ impl Editor {
         if let Some(o) = &mut self.open {
             o.side = side;
         }
-        let state = match side {
-            Side::Source => &self.source,
-            Side::Target => &self.target,
+        let (state, other) = match side {
+            Side::Source => (&self.source, &self.target),
+            Side::Target => (&self.target, &self.source),
         };
+        // both boxes show what is selected: only what was found now
+        other.update(cx, |s, cx| s.unselect(window, cx));
         state.update(cx, |s, cx| {
             s.focus(window, cx);
             s.set_selected_range(part, cx);

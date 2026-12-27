@@ -18,8 +18,10 @@ use gpui_kit::{
     *,
 };
 use omegaq_core::{
+    Language,
+    library::{Deed, Resource},
     project::SegmentId,
-    terms::{Base, By, Entry, Glossary, Hit, Target, Term},
+    terms::{Base, By, Entry, Filter, Glossary, Hit, Show, Target, Term, people},
 };
 
 use crate::{
@@ -48,10 +50,41 @@ pub struct Terms {
 
 /// The entries of a term base, on their page.
 pub struct Browser {
-    path: PathBuf,
     base: Base,
+    /// It is of the library, which keeps earlier versions of it.
+    resource: Option<Resource>,
+    /// Where it was opened from.
+    back: Page,
     pub query: Entity<InputState>,
+    show: Show,
+    person: Option<String>,
+    people: Vec<String>,
+    /// How many entries were changed here, for the library's log.
+    changes: usize,
+    /// The button that was pressed once, and does it the second time.
+    sure: Option<Tidy>,
     _subscription: Subscription,
+}
+
+/// What can be done to all entries in sight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tidy {
+    Merge,
+    Delete,
+}
+
+impl Browser {
+    pub fn base(&self) -> &Base {
+        &self.base
+    }
+
+    fn filter(&self, cx: &App) -> Filter {
+        Filter {
+            words: self.query.read(cx).value().to_string(),
+            person: self.person.clone(),
+            show: self.show,
+        }
+    }
 }
 
 /// Today and now, as a term base has it.
@@ -482,7 +515,7 @@ impl Editor {
                             .small()
                             .label(t("bases.open"))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.browse(&open, window, cx);
+                                this.browse(&open, None, window, cx);
                             })),
                     )
                     .child(
@@ -589,32 +622,150 @@ impl Editor {
 
     // ------------------------------------------------------------------ the entries of one
 
-    pub fn browse(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(o) = &self.open else {
-            return;
+    /// Shows the entries of a term base: of the open project, in its languages, or of the library, in those that it says.
+    pub fn browse(
+        &mut self,
+        path: &Path,
+        resource: Option<(Resource, [Language; 2])>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let languages = match (&resource, &self.open) {
+            (Some((_, languages)), _) => languages.clone(),
+            (None, Some(o)) => [o.work.source_language().clone(), o.work.language().clone()],
+            _ => return,
         };
-        let base = Base::open(path, o.work.source_language(), o.work.language());
+        let base = Base::open(path, &languages[0], &languages[1]);
         let Some(base) = self.tell(base, cx) else {
             return;
         };
-        let query = match &self.browser {
-            Some(b) if b.path == path => b.query.clone(),
-            _ => cx.new(|cx| InputState::new(window, cx).placeholder(t("entries.search"))),
-        };
-        let subscription = cx.subscribe_in(&query, window, |_, _, e: &InputEvent, _, cx| {
+        self.leave_base(cx);
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder(t("entries.search")));
+        let subscription = cx.subscribe_in(&query, window, |this, _, e: &InputEvent, _, cx| {
             if matches!(e, InputEvent::Change) {
+                if let Some(b) = &mut this.browser {
+                    b.sure = None;
+                }
                 cx.notify();
             }
         });
         query.update(cx, |s, cx| s.focus(window, cx));
         self.browser = Some(Browser {
-            path: path.to_owned(),
+            people: people(&base.entries),
             base,
+            back: self.page,
+            resource: resource.map(|(r, _)| r),
             query,
+            show: Show::All,
+            person: None,
+            changes: 0,
+            sure: None,
             _subscription: subscription,
         });
         self.page = Page::Entries;
         cx.notify();
+    }
+
+    /// Back to the list, which reads its term base again.
+    pub fn browse_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let again = self.browser.as_ref().map(|b| {
+            let [from, to] = b.base.languages();
+            Base::open(&b.base.path, from, to)
+        });
+        if let Some(base) = again.and_then(|b| self.tell(b, cx))
+            && let Some(b) = &mut self.browser
+        {
+            b.people = people(&base.entries);
+            b.base = base;
+            b.sure = None;
+            b.query.update(cx, |s, cx| s.focus(window, cx));
+        }
+        self.page = Page::Entries;
+        cx.notify();
+    }
+
+    /// Entries of the term base in the list were changed.
+    pub fn base_changed(&mut self, entries: usize) {
+        if let Some(b) = &mut self.browser {
+            b.changes += entries;
+        }
+    }
+
+    /// The library writes down what was done here.
+    pub fn leave_base(&mut self, cx: &mut Context<Self>) {
+        let Some(b) = self.browser.take() else {
+            return;
+        };
+        if let Some(r) = b.resource.filter(|_| b.changes > 0) {
+            let by = self.settings.person();
+            let done = self
+                .library()
+                .note(&r, Deed::Edited, &by, Some(b.changes), "");
+            self.tell(done, cx);
+        }
+    }
+
+    /// Leaves the list for the page that it was opened from.
+    pub fn leave_entries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let back = self.browser.as_ref().map(|b| b.back);
+        self.leave_base(cx);
+        self.load_terms(cx);
+        if back == Some(Page::Library) {
+            return self.library_again(window, cx);
+        }
+        self.page = Page::Terms;
+        cx.notify();
+    }
+
+    /// Does something to all entries in sight, the second time that it is asked for.
+    fn tidy(&mut self, what: Tidy, cx: &mut Context<Self>) {
+        let library = self.library();
+        let person = self.settings.person();
+        let Some(b) = &mut self.browser else {
+            return;
+        };
+        if b.sure != Some(what) {
+            b.sure = Some(what);
+            return cx.notify();
+        }
+        b.sure = None;
+        let all = b.filter(cx).list(&b.base.entries);
+        let by = By {
+            person: &person,
+            at: &now(),
+        };
+        let kept = match &b.resource {
+            Some(r) => library.keep(r),
+            None => Ok(()),
+        };
+        let mut n = all.len();
+        let done = kept.and_then(|()| match what {
+            Tidy::Delete => {
+                let gone: Vec<Entry> = all.iter().map(|l| b.base.entries[l.at].clone()).collect();
+                b.base.remove_all(&gone)
+            }
+            Tidy::Merge => {
+                let mut groups: Vec<Vec<Entry>> = Vec::new();
+                for l in &all {
+                    let entry = b.base.entries[l.at].clone();
+                    match groups.last_mut().filter(|_| l.with_above) {
+                        Some(group) => group.push(entry),
+                        None => groups.push(vec![entry]),
+                    }
+                }
+                n -= groups.len();
+                b.base.merge(&groups, by)
+            }
+        });
+        b.people = people(&b.base.entries);
+        if self.tell(done, cx).is_some() {
+            self.base_changed(n);
+            let key = match what {
+                Tidy::Delete => "entries.deleted",
+                Tidy::Merge => "entries.merged",
+            };
+            self.say(tw(key, &[&n]), cx);
+        }
     }
 
     pub fn entries_page(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -622,14 +773,7 @@ impl Editor {
         let Some(b) = &self.browser else {
             return div().into_any_element();
         };
-        let query = b.query.read(cx).value().trim().to_lowercase();
-        let has = |e: &Entry| {
-            let mut all = e.source.iter().chain(&e.target).map(|t| &t.text);
-            query.is_empty()
-                || all.any(|t| t.to_lowercase().contains(&query))
-                || e.note.to_lowercase().contains(&query)
-        };
-        let found: Vec<&Entry> = b.base.entries.iter().filter(|e| has(e)).collect();
+        let found = b.filter(cx).list(&b.base.entries);
         let mut parts = vec![
             div()
                 .flex()
@@ -646,7 +790,7 @@ impl Editor {
                         .primary()
                         .label(t("entries.new"))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            if let Some(path) = this.browser.as_ref().map(|b| b.path.clone()) {
+                            if let Some(path) = this.browser.as_ref().map(|b| b.base.path.clone()) {
                                 this.open_entry(path, None, window, cx);
                             }
                         })),
@@ -660,6 +804,91 @@ impl Editor {
                 )
                 .into_any_element(),
         ];
+        let show = Self::pick_one(
+            ("entries-show", 0),
+            t("entries.show"),
+            b.show,
+            Show::ALL.map(|s| (s, t(&format!("entries.show.{}", s.name())))),
+            |this, s, _| {
+                if let Some(b) = &mut this.browser {
+                    (b.show, b.sure) = (s, None);
+                }
+            },
+            cx,
+        );
+        let who = b
+            .person
+            .as_ref()
+            .and_then(|p| b.people.iter().position(|q| q == p));
+        let everybody = std::iter::once((None, t("entries.person.all")));
+        let people = b.people.iter().enumerate();
+        let person = Self::pick_one(
+            ("entries-person", 0),
+            t("entries.person"),
+            who,
+            everybody.chain(people.map(|(i, p)| (Some(i), p.clone()))),
+            |this, i, _| {
+                if let Some(b) = &mut this.browser {
+                    b.person = i.and_then(|i| b.people.get(i).cloned());
+                    b.sure = None;
+                }
+            },
+            cx,
+        );
+        let tidy = |what: Tidy, id: &'static str, key: &str, asking: &str| {
+            let sure = b.sure == Some(what);
+            let label = if sure {
+                tw(asking, &[&found.len()])
+            } else {
+                t(key)
+            };
+            Button::new(id)
+                .small()
+                .label(label)
+                .when(sure, |b| b.danger())
+                .on_click(cx.listener(move |this, _, _, cx| this.tidy(what, cx)))
+        };
+        let some = !found.is_empty();
+        let merge = (some && b.show == Show::Duplicates).then(|| {
+            tidy(
+                Tidy::Merge,
+                "entries-merge",
+                "entries.merge",
+                "entries.merge.sure",
+            )
+        });
+        // all of a term base at once would be too easy to do
+        let narrow = b.filter(cx) != Filter::default();
+        let delete = (some && narrow).then(|| {
+            tidy(
+                Tidy::Delete,
+                "entries-delete",
+                "entries.delete",
+                "entries.delete.sure",
+            )
+        });
+        let several = b.people.len() > 1 || b.person.is_some();
+        parts.push(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .pb_2()
+                .child(show)
+                .children(several.then_some(person))
+                .child(div().flex_1())
+                .children(merge)
+                .children(delete)
+                .into_any_element(),
+        );
+        if b.sure.is_some() {
+            let key = if b.resource.is_some() {
+                "entries.kept"
+            } else {
+                "entries.not_kept"
+            };
+            parts.push(self.hint(t(key)).pb_1().into_any_element());
+        }
         let shown = found.len().min(SHOWN);
         let count = if shown < found.len() {
             tw("entries.more", &[&shown, &found.len()])
@@ -681,14 +910,21 @@ impl Editor {
                         .child(t.text.clone())
                 }))
         };
-        for (i, entry) in found.into_iter().take(SHOWN).enumerate() {
-            let (path, own) = (b.path.clone(), entry.clone());
+        for (i, l) in found.iter().take(SHOWN).enumerate() {
+            let Some(entry) = b.base.entries.get(l.at) else {
+                continue;
+            };
+            let (path, own) = (b.base.path.clone(), entry.clone());
+            // a group stands together
+            let first = b.show.in_groups() && !l.with_above && i > 0;
+            let last = found.get(i + 1).is_none_or(|next| !next.with_above);
             parts.push(
                 div()
                     .id(("entry", i))
                     .py(px(5.))
                     .px_1()
-                    .border_b_1()
+                    .when(first, |d| d.mt_2())
+                    .when(last, |d| d.border_b_1())
                     .border_color(look.border)
                     .flex()
                     .gap_4()
@@ -711,8 +947,9 @@ impl Editor {
                     .into_any_element(),
             );
         }
-        let help = b.path.display().to_string();
-        self.framed_page(file_name(&b.path), help, parts, cx)
+        let [from, to] = b.base.languages().map(|l| language(l.code()));
+        let help = tw("entries.about", &[&from, &to, &b.base.path.display()]);
+        self.framed_page(file_name(&b.base.path), help, parts, cx)
             .into_any_element()
     }
 
@@ -721,9 +958,12 @@ impl Editor {
         let Some(b) = &self.browser else {
             return;
         };
-        let folder = b.path.parent().unwrap_or(Path::new("")).to_owned();
-        let is_tbx = b.path.extension().is_some_and(|e| e == "tbx");
-        let new = b.path.with_extension(if is_tbx { "tsv" } else { "tbx" });
+        let folder = b.base.path.parent().unwrap_or(Path::new("")).to_owned();
+        let is_tbx = b.base.path.extension().is_some_and(|e| e == "tbx");
+        let new = b
+            .base
+            .path
+            .with_extension(if is_tbx { "tsv" } else { "tbx" });
         self.ask_new_file(
             &folder,
             &file_name(&new),
@@ -761,7 +1001,12 @@ impl Editor {
         } else {
             Page::Grid
         };
-        self.entry = Some(EntryForm::new(base, entry, back, window, cx));
+        let languages = match (&self.browser, &self.open) {
+            (Some(b), _) if back == Page::Entries => b.base.languages().map(Clone::clone),
+            (_, Some(o)) => [o.work.source_language().clone(), o.work.language().clone()],
+            _ => return,
+        };
+        self.entry = Some(EntryForm::new(base, languages, entry, back, window, cx));
         self.page = Page::Entry;
         self.fill_definitions(window, cx);
         cx.notify();

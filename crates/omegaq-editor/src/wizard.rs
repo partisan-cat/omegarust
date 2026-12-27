@@ -272,6 +272,13 @@ impl Editor {
         Some(out)
     }
 
+    /// Begins a new project with a template of the library.
+    pub fn new_from_template(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_project(window, cx);
+        self.begin_new_project(Vec::new(), window, cx);
+        self.take_template(name, window, cx);
+    }
+
     fn take_template(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(new), Some(coming)) = (&mut self.new_project, &mut self.coming) else {
             return;

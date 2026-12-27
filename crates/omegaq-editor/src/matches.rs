@@ -143,6 +143,18 @@ impl Editor {
         .detach();
     }
 
+    /// Lets go of the TMs of the open project, so that their files can be moved. [`Self::load_matches`] opens them again.
+    pub fn free_matches(&mut self, cx: &mut Context<Self>) {
+        self.finish_matches(cx);
+        if let Some(o) = &mut self.open {
+            // the work in the background stops, and what it finds is not wanted any more
+            o.matches = Matches {
+                number: o.matches.number + 1,
+                ..Matches::default()
+            };
+        }
+    }
+
     /// Finds the matches of the open segment. What changed since the last time goes to the shelf first.
     pub fn look_up(&mut self, cx: &mut Context<Self>) {
         let Some(o) = &mut self.open else {

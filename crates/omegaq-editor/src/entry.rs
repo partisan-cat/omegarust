@@ -14,13 +14,13 @@ use gpui_kit::{
     *,
 };
 use omegaq_core::{
-    Error,
+    Error, Language,
     terms::{Base, By, Case, Entry, Matching, Status, Term, Way, matching::has_wildcards},
 };
 
 use crate::{
     editor::{Editor, Page},
-    terms::{file_name, now},
+    terms::{Browser, file_name, now},
     texts::{language, t, tw},
 };
 
@@ -39,6 +39,8 @@ const FIELDS: [&str; 7] = [
 
 pub struct EntryForm {
     base: PathBuf,
+    /// The languages of the term base.
+    languages: [Language; 2],
     /// The entry as it is in the file; `None` for a new one.
     was: Option<Entry>,
     /// The terms of the source language and of the target language.
@@ -58,6 +60,7 @@ fn input(value: &str, window: &mut Window, cx: &mut Context<Editor>) -> Entity<I
 impl EntryForm {
     pub fn new(
         base: PathBuf,
+        languages: [Language; 2],
         was: Option<Entry>,
         back: Page,
         window: &mut Window,
@@ -78,6 +81,7 @@ impl EntryForm {
         });
         let mut out = Self {
             base,
+            languages,
             was,
             sides: [Vec::new(), Vec::new()],
             fields,
@@ -195,11 +199,9 @@ fn definition<'a>(entry: &'a Entry, code: &str) -> Option<(&'a String, &'a Strin
 impl Editor {
     /// The codes under which the definitions of the entry are.
     fn definition_codes(&self) -> [String; 2] {
-        let codes = self.open.as_ref().map_or_else(Default::default, |o| {
-            [
-                o.work.source_language().code().to_owned(),
-                o.work.language().code().to_owned(),
-            ]
+        let form = self.entry.as_ref();
+        let codes = form.map_or_else(Default::default, |f| {
+            f.languages.each_ref().map(|l| l.code().to_owned())
         });
         let was = self.entry.as_ref().and_then(|f| f.was.as_ref());
         codes.map(|c| {
@@ -208,7 +210,7 @@ impl Editor {
         })
     }
 
-    /// Fills in the definitions, which need the languages of the project.
+    /// Fills in the definitions, which need the languages.
     pub fn fill_definitions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let codes = self.definition_codes();
         let Some(form) = &self.entry else {
@@ -233,8 +235,8 @@ impl Editor {
     }
 
     fn open_base(&self) -> Option<Result<Base, Error>> {
-        let (o, form) = (self.open.as_ref()?, self.entry.as_ref()?);
-        let (from, to) = (o.work.source_language(), o.work.language());
+        let form = self.entry.as_ref()?;
+        let [from, to] = &form.languages;
         Some(Base::open(&form.base, from, to))
     }
 
@@ -250,9 +252,13 @@ impl Editor {
         let Some(form) = &mut self.entry else {
             return;
         };
-        let base = glossary
-            .as_ref()
-            .and_then(|g| g.bases().map(|(b, _)| b).find(|b| b.path == form.base));
+        // the list that it was opened from has it, or else the open project
+        let mut bases = self
+            .browser
+            .iter()
+            .map(Browser::base)
+            .chain(glossary.iter().flat_map(|g| g.bases().map(|(b, _)| b)));
+        let base = bases.find(|b| b.path == form.base);
         form.like = base.map_or_else(Vec::new, |b| {
             let others = b.like(&entry).filter(|e| Some(*e) != form.was.as_ref());
             others.take(5).cloned().collect()
@@ -275,6 +281,7 @@ impl Editor {
             None => b.add(&entry, by),
         });
         if self.tell(done, cx).is_some() {
+            self.base_changed(1);
             self.say(t("entry.saved"), cx);
             self.leave_entry(window, cx);
         }
@@ -287,6 +294,7 @@ impl Editor {
         };
         let done = base.and_then(|mut b| b.remove(&was));
         if self.tell(done, cx).is_some() {
+            self.base_changed(1);
             self.say(t("entry.deleted"), cx);
             self.leave_entry(window, cx);
         }
@@ -303,7 +311,14 @@ impl Editor {
         let Some(into) = form.like.get(at).cloned() else {
             return;
         };
-        let mut both = EntryForm::new(form.base.clone(), Some(into.clone()), form.back, window, cx);
+        let mut both = EntryForm::new(
+            form.base.clone(),
+            form.languages.clone(),
+            Some(into.clone()),
+            form.back,
+            window,
+            cx,
+        );
         for (side, (own, there)) in [(new.source, &into.source), (new.target, &into.target)]
             .into_iter()
             .enumerate()
@@ -328,7 +343,7 @@ impl Editor {
         };
         self.load_terms(cx);
         if form.back == Page::Entries {
-            self.browse(&form.base, window, cx);
+            self.browse_again(window, cx);
         } else {
             self.page = Page::Grid;
             self.back_to_target(window, cx);
@@ -337,12 +352,12 @@ impl Editor {
     }
 
     /// A button with a list to choose from.
-    fn pick_one<T: Copy + PartialEq + 'static>(
+    pub fn pick_one<T: Copy + PartialEq + 'static>(
         id: (&'static str, usize),
         tip: String,
         now: T,
         all: impl IntoIterator<Item = (T, String)>,
-        set: impl Fn(&mut Self, T) + Copy + 'static,
+        set: impl Fn(&mut Self, T, &mut Context<Self>) + Copy + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let all: Vec<(T, String)> = all.into_iter().collect();
@@ -364,7 +379,7 @@ impl Editor {
                     menu = menu.item(PopupMenuItem::new(label).checked(value == now).on_click(
                         move |_, _, cx| {
                             this.update(cx, |this, cx| {
-                                set(this, value);
+                                set(this, value, cx);
                                 cx.notify();
                             })
                             .ok();
@@ -390,7 +405,7 @@ impl Editor {
             t("entry.way"),
             matching.way,
             Way::ALL.map(|w| (w, t(&format!("entry.way.{}", w.name())))),
-            move |this, w| with(this, &|m| m.way = w),
+            move |this, w, _| with(this, &|m| m.way = w),
             cx,
         );
         let case = Self::pick_one(
@@ -398,7 +413,7 @@ impl Editor {
             t("entry.case"),
             matching.case,
             Case::ALL.map(|c| (c, t(&format!("entry.case.{}", c.name())))),
-            move |this, c| with(this, &|m| m.case = c),
+            move |this, c, _| with(this, &|m| m.case = c),
             cx,
         );
         let status = Self::pick_one(
@@ -406,7 +421,7 @@ impl Editor {
             t("entry.status"),
             matching.status,
             Status::ALL.map(|s| (s, t(&format!("entry.status.{}", s.name())))),
-            move |this, s| with(this, &|m| m.status = s),
+            move |this, s, _| with(this, &|m| m.status = s),
             cx,
         );
         div()
@@ -468,13 +483,10 @@ impl Editor {
 
     pub fn entry_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let look = self.look;
-        let (Some(form), Some(o)) = (&self.entry, &self.open) else {
+        let Some(form) = &self.entry else {
             return div().into_any_element();
         };
-        let names = [
-            language(o.work.source_language().code()),
-            language(o.work.language().code()),
-        ];
+        let names = form.languages.each_ref().map(|l| language(l.code()));
         let mut sides = Vec::new();
         for (side, name) in names.iter().enumerate() {
             let rows: Vec<AnyElement> = form.sides[side]

@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use encoding_rs::{Decoder, Encoding, UTF_8};
 use quick_xml::{Reader, events::Event};
 
-use super::{Context, Entry, Memory};
+use super::{Context, Entry, EntryId, Memory};
 use crate::{
     Error, Language, Result, Tag, TagKind, Text,
     formats::{
@@ -309,6 +309,58 @@ fn plain(s: &str) -> String {
     normal(&quick_xml::escape::unescape(inside).unwrap_or(inside.into()))
 }
 
+/// The languages of a TMX file, as codes: the one translated from, and the others in the order they come. Only its
+/// first units are read.
+///
+/// # Errors
+/// When the file cannot be read or is not TMX.
+pub fn languages(from: impl Read) -> Result<(String, Vec<String>)> {
+    /// Enough to have seen them all in the files that there are.
+    const UNITS: usize = 200;
+    let utf8 = AsUtf8::new(from)?;
+    let mut xml = Reader::from_reader(BufReader::with_capacity(64 * 1024, utf8));
+    let wrong = |e: &dyn std::fmt::Display| Error::new("tmx.wrong", &[e]);
+    let mut buffer = Vec::new();
+    let mut source = String::new();
+    let mut all: Vec<String> = Vec::new();
+    let mut units = 0;
+    loop {
+        buffer.clear();
+        match xml.read_event_into(&mut buffer).map_err(|e| wrong(&e))? {
+            Event::Start(e) | Event::Empty(e) => match e.name().as_ref() {
+                "header" => source = attribute(&e, "srclang").unwrap_or_default(),
+                "tu" => units += 1,
+                "tuv" => {
+                    let code = attribute(&e, "xml:lang").or_else(|| attribute(&e, "lang"));
+                    let code = code.and_then(|c| c.parse::<Language>().ok());
+                    if let Some(code) = code.map(|c| c.to_string())
+                        && !all.contains(&code)
+                    {
+                        all.push(code);
+                    }
+                }
+                _ => {}
+            },
+            Event::Eof => break,
+            _ if units > UNITS => break,
+            _ => {}
+        }
+    }
+    // "*all*": any of them; then the first one
+    let named: Option<Language> = source.parse().ok();
+    let at = named
+        .and_then(|l| {
+            all.iter()
+                .position(|c| c.parse::<Language>().is_ok_and(|c| c.same_base(&l)))
+        })
+        .unwrap_or(0);
+    if all.is_empty() {
+        return Err(wrong(&"tuv"));
+    }
+    let source = all.remove(at);
+    Ok((source, all))
+}
+
 /// Puts the units of a TMX file in a TM: all, or none if the file is damaged.
 ///
 /// # Errors
@@ -506,6 +558,29 @@ fn seg(xml: &mut Reader<impl BufRead>) -> std::result::Result<Text, String> {
 /// # Errors
 /// When the TM cannot be read or the file cannot be written.
 pub fn export(tm: &Memory, to: impl Write) -> Result<usize> {
+    write(tm, to, |each| tm.each(each))
+}
+
+/// The same with only some entries.
+///
+/// # Errors
+/// As [`export`].
+pub fn export_some(tm: &Memory, ids: &[EntryId], to: impl Write) -> Result<usize> {
+    write(tm, to, |each| {
+        for &id in ids {
+            if let Some(m) = tm.get(id)? {
+                each(m)?;
+            }
+        }
+        Ok(())
+    })
+}
+
+fn write(
+    tm: &Memory,
+    to: impl Write,
+    all: impl FnOnce(&mut dyn FnMut(super::Match) -> Result<bool>) -> Result<()>,
+) -> Result<usize> {
     let mut to = std::io::BufWriter::new(to);
     let quoted = |s: &str| {
         let mut out = String::new();
@@ -521,7 +596,7 @@ pub fn export(tm: &Memory, to: impl Write) -> Result<usize> {
         env!("CARGO_PKG_VERSION")
     )?;
     let mut count = 0;
-    tm.each(|m| {
+    all(&mut |m| {
         let e = &m.entry;
         let mut unit = String::from("<tu");
         for (name, value) in [

@@ -35,6 +35,7 @@ use crate::{
     home::HomePage,
     inside::TagBox,
     keys::KeysPage,
+    library::LibraryPage,
     limits::LimitsPage,
     look::Look,
     marking::Marking,
@@ -51,6 +52,7 @@ use crate::{
     tags,
     terms::{Browser, Terms},
     texts::{t, tw},
+    tmlist::TmPage,
     views::{Listed, NewView},
     weights::Weighing,
     wizard::{NewProject, TemplateName},
@@ -106,6 +108,10 @@ pub enum Page {
     Panes,
     /// The keys of the commands.
     Keys,
+    /// The library: its TMs, term bases and templates.
+    Library,
+    /// The entries of a TM.
+    TmEntries,
 }
 
 /// What the program says at the bottom of the window for some seconds.
@@ -177,6 +183,8 @@ pub struct Editor {
     /// The page of the project.
     pub home: Option<HomePage>,
     pub finder: Option<Finder>,
+    pub shelves: LibraryPage,
+    pub tm_page: Option<TmPage>,
     pub browser: Option<Browser>,
     pub entry: Option<EntryForm>,
     /// The list of QA's findings, when it is open.
@@ -264,10 +272,13 @@ impl Editor {
         look.apply(cx);
         let text_box = |window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| {
-                TextareaState::new(window, cx)
+                let mut state = TextareaState::new(window, cx)
                     .auto_grow(1, 200)
                     .context_menu(false)
-                    .submit_on_enter(true)
+                    .submit_on_enter(true);
+                // a new term is what is selected in both, so both show it
+                state.set_keeps_selection(true);
+                state
             })
         };
         let (source, target) = (text_box(window, cx), text_box(window, cx));
@@ -332,6 +343,8 @@ impl Editor {
                 this.update(cx, |this, cx| {
                     this.save_typed(cx);
                     this.finish_matches(cx);
+                    this.leave_base(cx);
+                    this.close_tm(cx);
                     this.open = None;
                     this.tool.stop();
                     let place = [at.origin.x, at.origin.y, at.size.width, at.size.height];
@@ -366,6 +379,8 @@ impl Editor {
             saving_template: None,
             weighing: None,
             finder: None,
+            shelves: LibraryPage::default(),
+            tm_page: None,
             browser: None,
             entry: None,
             quality: None,
@@ -494,6 +509,8 @@ impl Editor {
 
     pub fn start_work(&mut self, work: Work, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.opened(work.path().to_owned());
+        self.leave_base(cx);
+        self.close_tm(cx);
         self.save_settings(cx);
         window.set_window_title(&tw("app.title.project", &[&work.name()]));
         let list = ListState::new(work.len(), ListAlignment::Top, px(400.));
@@ -555,7 +572,8 @@ impl Editor {
         self.finish_matches(cx);
         self.open = None;
         self.finder = None;
-        self.browser = None;
+        self.leave_base(cx);
+        self.close_tm(cx);
         self.entry = None;
         self.quality = None;
         self.checks = None;
@@ -590,6 +608,8 @@ impl Editor {
             // a review file that came back is no document to translate
             self.save_typed(cx);
             self.take_review(file, window, cx);
+        } else if self.page == Page::Library {
+            self.take_resource(files, window, cx);
         } else if self.open.is_some() && self.page == Page::Memories {
             self.take_tms(files, window, cx);
         } else if self.open.is_some() && self.page == Page::Terms {
@@ -1404,6 +1424,7 @@ impl Editor {
             Command::NewView => self.begin_view(Vec::new(), window, cx),
             Command::RenewView => self.renew_open_view(window, cx),
             Command::Home => self.enter_page(Page::Home, window, cx),
+            Command::Library => self.enter_page(Page::Library, window, cx),
             Command::Views => self.enter_page(Page::Views, window, cx),
             Command::Panes => self.begin_panes(window, cx),
             Command::Keys => self.begin_keys(window, cx),
@@ -1780,6 +1801,8 @@ impl Render for Editor {
             Page::Home => self.home_page(cx),
             Page::Panes => self.panes_page(cx),
             Page::Keys => self.keys_page(cx),
+            Page::Library => self.library_page(cx),
+            Page::TmEntries => self.tm_entries_page(cx),
         };
         div()
             .id("editor")

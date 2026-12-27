@@ -95,7 +95,10 @@ Git's own data are in `C:\OmegaRust` (`tools/first-setup.cmd` set this up). Neve
 - 2026-12-26: **second part of module 7 written**: `library/` (the folder with TMs, term bases and templates; `template.rs`) with the
   editor's `wizard.rs`.
 - 2026-12-27: from Guido's tests: Find beside the text, `tagwindow.rs`, `MarkKind::Auto` pairs square and curly tags, drafts can be
-  undone (`project/undo.rs`), `open_to_earlier` (roles). Ideas from other tools are in the roadmap. **Next in module 7:** the page of the library with editors for TMs and term bases, then the dashboard.
+  undone (`project/undo.rs`), `open_to_earlier` (roles). Ideas from other tools are in the roadmap. 
+- 2026-12-27: **third part of module 7 written**: `library/keeping.rs`, `tm/list.rs`, `terms/list.rs` in the core; `library.rs` (its page) and
+  `tmlist.rs` (the entries of a TM) in the editor. **Next in module 7:** the ideas Guido chose (roadmap, "Ideas from other tools"), term files
+  with other columns, then the dashboard.
 - **Manual tests** (Guido, 2026-12-26: keep them up to date with every delivery): the Claude Doc "OmegaQ in Rust: manual tests",
   https://claude.ai/artifact/PYTwbQEbM4sBXT7RCDSNxM. A new function gets a row; a change to an old one puts its row back
   to "To test". Read his results there before starting on something new.
