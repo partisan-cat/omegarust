@@ -273,6 +273,12 @@ impl Editor {
                         self.library().root().display().to_string(),
                         self.library_button(cx).into_any_element(),
                     ))
+                    .child(title("settings.export"))
+                    .child(line(
+                        t("settings.unconfirmed"),
+                        t("settings.unconfirmed.help"),
+                        unconfirmed.into_any_element(),
+                    ))
                     .child(title("settings.editing"))
                     .child(line(
                         t("settings.to_unconfirmed"),
@@ -326,12 +332,6 @@ impl Editor {
                         t("shots.settings.keep"),
                         t("shots.settings.keep.help"),
                         keep_pictures.into_any_element(),
-                    ))
-                    .child(title("settings.export"))
-                    .child(line(
-                        t("settings.unconfirmed"),
-                        t("settings.unconfirmed.help"),
-                        unconfirmed.into_any_element(),
                     ))
                     .child(title("settings.rtl"))
                     .child(line(

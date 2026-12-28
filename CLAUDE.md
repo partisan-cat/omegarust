@@ -13,7 +13,10 @@ commands, explain plainly, and keep "compiled", "ran" and "seen working" apart. 
   `analysis.rs`, `concordance.rs`, `tmx.rs`; `terms/`: `base.rs` a file of terms, `find.rs` how one is found,
   `glossary.rs` all term bases of a project, `tbx.rs` TBX files changed in place; `qa/`: `check.rs` the checks, `profile.rs` which ones; `limits/`: `mod.rs` text styles and rules, `measure.rs` widths in pixels; `grammar.rs` what LanguageTool is asked and what it answers; `tracked.rs` a text with its tracked changes; `review/` files for Word, Excel and XLIFF that go out and come back; `workflow.rs` who
   confirms).
-- `crates/omegaq-net`: all that uses the network (now `languagetool.rs`, which also starts and ends that program).
+- `crates/omegaq-net`: all that the programs use the network for (`server.rs`, OmegaQ's own server; `languagetool.rs`, which also starts and ends that program; `pictures.rs`; `cloud.rs` and `sign_in.rs`, with `google.rs`, `microsoft.rs` and `dropbox.rs`; their tests have stand-ins, `stand_in.rs`).
+- `crates/omegaq-server`: the server. `routes.rs` has every request and who may make it; `gate.rs` is the one check, and the only place where a pass is
+  made; `access.rs` the rules for projects; `http.rs` and `serve.rs` the limits. A new request goes in `ROUTES` and in the table of `tests/permissions.rs`, or the
+  tests fail. What is sent is in the core's `wire.rs`; the programs' side is `omegaq-net/src/server.rs`.
 - `crates/omegaq-cli`: the `omegaq` command. People's texts: `data/texts-en.txt` of each.
 - `crates/omegaq-editor`: the editor. `work.rs` the open project, no windows, with tests; `commands.rs` every command
   with its key and picture (ribbon, menus and settings are made from it); `editor.rs` what each command does; `grid.rs`,
@@ -30,6 +33,7 @@ commands, explain plainly, and keep "compiled", "ran" and "seen working" apart. 
     cargo fmt --all
     cargo run -p omegaq-cli -- help
     cargo run --profile quick -p omegaq-editor     (tools/editor.cmd builds the release and opens it)
+    cargo run --release -p omegaq-server -- start  (tools/server.cmd does it; the first time it says a password)
     cargo test --release -p omegaq-core            (the whole comparison with Java; without --release a part of it)
     cargo test --release -p omegaq-core --test big_tm -- --ignored --nocapture   (a TM of a million entries)
 
@@ -125,7 +129,10 @@ Git's own data are in `C:\OmegaRust` (`tools/first-setup.cmd` set this up). Neve
   and `comparison.rs`, the command's `gathering.rs`; tests in `tests/align.rs` and `tests/compare.rs`.
 - 2026-12-27: **LQA written**: `project/lqa.rs` (errors, answers, score, `Lqa` with `corrects`), `project/lqa_report.rs`,
   `project/corrections.rs`; `Confirmations::open_to_lqa`; project schema 10; the editor's `lqa.rs` (pane and page) and `corrections.rs`, the command's
-  `lqa.rs`; tests in `tests/lqa.rs` and `tests/corrections.rs`. **Next in module 8:** Google (linked sheets, Drive, the Project Hub).
+  `lqa.rs`; tests in `tests/lqa.rs` and `tests/corrections.rs`. Query sheets at Google, in SharePoint, OneDrive and Dropbox: `Cloud` in `queries/mod.rs`, `Account` in `omegaq-net/src/cloud.rs`, the
+  editor's `online.rs` (signing in) and `querywindow.rs` (where the sheet is). All of module 8 is written.
+- 2026-12-28: **first part of module 9 written**: `crates/omegaq-server` with the permission rules and the attack scripts as tests, `omegaq-net/src/server.rs`,
+  the editor's `server.rs` (what it does) and `serverpage.rs` (how it looks). **Next in module 9:** the library with TMs and term bases on the server.
 - **Manual tests** (Guido, 2026-12-26: keep them up to date with every delivery): the Claude Doc "OmegaQ in Rust: manual tests",
   https://claude.ai/artifact/PYTwbQEbM4sBXT7RCDSNxM. A new function gets a row; a change to an old one puts its row back
   to "To test". Read his results there before starting on something new.

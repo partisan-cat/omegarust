@@ -5,6 +5,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -20,12 +21,16 @@ use gpui_kit::{
 };
 use omegaq_core::{
     Error, Language, Result,
+    formats::read_file,
     project::SegmentId,
     queries::{
-        Asked, Format, Place, Query, QuerySheet, Seen, State, ask, connect, open_with_pictures,
+        Asked, Cloud, Format, Place, Query, QuerySheet, Seen, Service, State, ask, connect,
+        read_with_pictures,
     },
     screenshots::{Inside, Picture, here},
 };
+
+use omegaq_net::{Account, needs_sign_in};
 
 use crate::{
     commands::Command,
@@ -40,12 +45,58 @@ use crate::{
 /// How often the sheet is looked at.
 const AGAIN: Duration = Duration::from_secs(20);
 
-/// When a file was written and how long it is: something else says that it has changed.
-type Stamp = (SystemTime, u64);
+/// The same for one that has to be asked for over the internet.
+const AGAIN_AWAY: Duration = Duration::from_secs(60);
 
-fn stamp(file: &Path) -> Option<Stamp> {
-    let about = std::fs::metadata(file).ok()?;
-    Some((about.modified().ok()?, about.len()))
+/// Something else says that a sheet has changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Stamp {
+    /// When a file was written, and how long it is.
+    File(SystemTime, u64),
+    Version(String),
+}
+
+/// Where the sheet is, and the way to it.
+#[derive(Clone)]
+enum Way {
+    File(PathBuf),
+    Cloud(Arc<Account>, Cloud),
+}
+
+/// The bytes of a sheet, with a name that says what they are.
+type Sheet = (PathBuf, Arc<Vec<u8>>);
+
+impl Way {
+    /// `None`: it is as it was at `before`.
+    fn read(&self, before: Option<&Stamp>) -> Result<Option<(Sheet, Option<Stamp>)>> {
+        match self {
+            Self::File(file) => {
+                let about = std::fs::metadata(file).ok();
+                let now = about.and_then(|a| Some(Stamp::File(a.modified().ok()?, a.len())));
+                if now.is_some() && now.as_ref() == before {
+                    return Ok(None);
+                }
+                let bytes = read_file(file)?;
+                Ok(Some(((file.clone(), Arc::new(bytes)), now)))
+            }
+            Self::Cloud(account, cloud) => {
+                let file = account.file(cloud)?;
+                let now = Some(Stamp::Version(file.version.clone()));
+                if now.as_ref() == before {
+                    return Ok(None);
+                }
+                let (name, bytes) = account.read(&file)?;
+                Ok(Some(((name, Arc::new(bytes)), now)))
+            }
+        }
+    }
+
+    fn ask(&self, format: &Format, new: &[Asked]) -> Result<()> {
+        match self {
+            Self::File(file) => ask(file, format, new),
+            Self::Cloud(account, cloud) => account.ask(cloud, format, new),
+        }
+    }
 }
 
 pub struct Queries {
@@ -53,7 +104,13 @@ pub struct Queries {
     /// Its own one, or that of all projects.
     format: Option<Format>,
     path: Option<PathBuf>,
+    /// It is not on this computer.
+    cloud: Option<Cloud>,
+    /// Somebody has to sign in before it can be read.
+    pub sign_in: bool,
     stamp: Option<Stamp>,
+    /// What was read last: the pictures are in it.
+    read: Option<Sheet>,
     all: Vec<Query>,
     /// The segments of each of them.
     segments: Vec<Vec<SegmentId>>,
@@ -86,7 +143,10 @@ impl Default for Queries {
             sheet: None,
             format: None,
             path: None,
+            cloud: None,
+            sign_in: false,
             stamp: None,
+            read: None,
             all: Vec::new(),
             segments: Vec::new(),
             news: Vec::new(),
@@ -150,9 +210,19 @@ impl Queries {
         changed
     }
 
-    /// Its file on this computer.
-    pub fn file(&self) -> Option<&Path> {
-        self.path.as_deref()
+    /// The bytes of the sheet as it was read last.
+    pub fn bytes(&self) -> Option<Arc<Vec<u8>>> {
+        self.read.as_ref().map(|(_, bytes)| Arc::clone(bytes))
+    }
+
+    /// The file of a service that it is.
+    pub fn cloud(&self) -> Option<&Cloud> {
+        self.cloud.as_ref()
+    }
+
+    fn failed(&mut self, e: &Error) {
+        self.sign_in = needs_sign_in(e);
+        self.wrong = Some(e.to_string());
     }
 
     fn here(&self, segment: SegmentId) -> &[usize] {
@@ -227,8 +297,9 @@ impl Editor {
             q.format = sheet.own.clone().or_else(|| library.query_format());
             let beside = o.work.path().parent().unwrap_or(Path::new(""));
             let place = || here(&beside.join(&sheet.file), &self.settings.moved);
-            q.path = (!sheet.file.is_empty()).then(place);
-            q.wrong = if q.path.is_none() {
+            q.path = (!sheet.file.is_empty() && sheet.cloud.is_none()).then(place);
+            q.cloud = sheet.cloud.clone();
+            q.wrong = if q.path.is_none() && q.cloud.is_none() {
                 Some(t("queries.no_file"))
             } else if q.format.is_none() {
                 Some(t("queries.no_format"))
@@ -253,9 +324,49 @@ impl Editor {
 
     /// Now and then: whether somebody has written in the sheet, and whether what waits can go there.
     pub fn queries_now_and_then(&mut self, cx: &mut Context<Self>) {
-        let due = |q: &Queries| q.path.is_some() && q.looked_at.elapsed() > AGAIN;
+        let due = |q: &Queries| {
+            let often = if q.cloud.is_some() { AGAIN_AWAY } else { AGAIN };
+            (q.path.is_some() || q.cloud.is_some()) && !q.sign_in && q.looked_at.elapsed() > often
+        };
         if self.open.as_ref().is_some_and(|o| due(&o.queries)) {
             self.look_at_queries(false, cx);
+        }
+    }
+
+    /// `None`: it is said nowhere, or nobody is signed in where it is.
+    fn way_to_queries(&mut self, cx: &mut Context<Self>) -> Option<Way> {
+        let q = &self.open.as_ref()?.queries;
+        if let Some(path) = &q.path {
+            return Some(Way::File(path.clone()));
+        }
+        let cloud = q.cloud.clone()?;
+        let service = cloud.service;
+        if service == Service::Unknown {
+            let q = &mut self.open.as_mut()?.queries;
+            q.wrong = Some(t("queries.newer"));
+            return None;
+        }
+        if let Some(account) = self.online.account(service) {
+            return Some(Way::Cloud(account, cloud));
+        }
+        // it may be known from another day; whoever asks comes back when it has been looked up
+        if self.online.looked(service) {
+            let wrong = tw("queries.sign_in", &[&cloud.name, &service.name()]);
+            let q = &mut self.open.as_mut()?.queries;
+            (q.sign_in, q.wrong) = (true, Some(wrong));
+            cx.notify();
+        } else {
+            self.look_up_sign_in(service, cx);
+        }
+        None
+    }
+
+    /// Somebody has signed in, or it is known that nobody has.
+    pub fn queries_after_sign_in(&mut self, cx: &mut Context<Self>) {
+        let of_cloud = self.open.as_mut().filter(|o| o.queries.cloud.is_some());
+        if let Some(o) = of_cloud {
+            (o.queries.sign_in, o.queries.wrong) = (false, None);
+            self.look_at_queries(true, cx);
         }
     }
 
@@ -266,24 +377,30 @@ impl Editor {
         };
         let q = &mut o.queries;
         q.looked_at = Instant::now();
-        let (Some(path), Some(format), false) = (&q.path, &q.format, q.running) else {
+        let (Some(format), false) = (q.format.clone(), q.running) else {
             return;
         };
-        q.running = true;
-        let (path, format, before, number) = (path.clone(), format.clone(), q.stamp, q.number);
+        let (before, number) = (q.stamp.clone().filter(|_| !again), q.number);
+        let Some(way) = self.way_to_queries(cx) else {
+            return;
+        };
+        if let Some(o) = &mut self.open {
+            o.queries.running = true;
+        }
         let read = cx.background_executor().spawn(async move {
-            let now = stamp(&path);
-            if !again && now.is_some() && now == before {
-                return None;
-            }
-            let read = open_with_pictures(&path).and_then(|(grid, pictures)| {
+            let ((name, bytes), now) = match way.read(before.as_ref()) {
+                Ok(Some(read)) => read,
+                Ok(None) => return None,
+                Err(e) => return Some(Err(e)),
+            };
+            let read = read_with_pictures(&name, &bytes).and_then(|(grid, pictures)| {
                 if format.fits(&grid) {
                     Ok(format.read_with(&grid, &pictures))
                 } else {
                     Err(Error::new("queries.no_columns", &[]))
                 }
             });
-            Some((read, now))
+            Some(read.map(|all| (all, (name, bytes), now)))
         });
         cx.spawn(async move |this, cx| {
             let read = read.await;
@@ -292,16 +409,27 @@ impl Editor {
                     return;
                 };
                 o.queries.running = false;
-                if let Some((read, stamp)) = read {
+                this.keep_renewed(cx);
+                let Some(o) = &mut this.open else {
+                    return;
+                };
+                if let Some(read) = read {
                     match read {
-                        Ok(all) => {
+                        Ok((all, sheet, stamp)) => {
                             o.queries.stamp = stamp;
+                            o.queries.read = Some(sheet);
                             o.queries.wrong = None;
                             this.take_queries(all, cx);
                         }
                         // while somebody writes it, it is not there for a moment: what was read stays
-                        Err(e) => o.queries.wrong = Some(e.to_string()),
+                        Err(e) => o.queries.failed(&e),
                     }
+                    cx.notify();
+                } else if o.queries.cloud.is_some()
+                    && o.queries.waiting.is_empty()
+                    && o.queries.wrong.take().is_some()
+                {
+                    // it could not be reached for a while
                     cx.notify();
                 }
                 this.write_waiting(cx);
@@ -546,17 +674,21 @@ impl Editor {
             return;
         };
         let q = &mut o.queries;
-        let (Some(path), Some(format), false) = (&q.path, &q.format, q.running) else {
+        let (Some(format), false) = (q.format.clone(), q.running) else {
             return;
         };
-        if q.waiting.is_empty() {
+        if q.waiting.is_empty() || q.sign_in {
             return;
         }
-        q.running = true;
-        let (path, format, number) = (path.clone(), format.clone(), q.number);
-        let new = q.waiting.clone();
+        let (new, number) = (q.waiting.clone(), q.number);
+        let Some(way) = self.way_to_queries(cx) else {
+            return;
+        };
+        if let Some(o) = &mut self.open {
+            o.queries.running = true;
+        }
         let written = cx.background_executor().spawn(async move {
-            let done = ask(&path, &format, &new);
+            let done = way.ask(&format, &new);
             (done, new)
         });
         cx.spawn(async move |this, cx| {
@@ -584,7 +716,7 @@ impl Editor {
                             this.say_bad(format!("{said} {}", t("queries.waits")), cx);
                         }
                         if let Some(o) = &mut this.open {
-                            o.queries.wrong = Some(said);
+                            o.queries.failed(&e);
                         }
                     }
                 }
@@ -785,8 +917,18 @@ impl Editor {
             .aria_label(t("queries.ask"));
         out.push(div().pb_1().child(box_).into_any_element());
         if let Some(wrong) = &q.wrong {
-            let said = div().pb_1().text_size(px(11.)).text_color(look.error);
+            let colour = if q.sign_in { look.warning } else { look.error };
+            let said = div().pb_1().text_size(px(11.)).text_color(colour);
             out.push(said.child(wrong.clone()).into_any_element());
+        }
+        if q.sign_in {
+            out.push(
+                div()
+                    .pb_1()
+                    .flex()
+                    .child(self.sign_in_button(cx))
+                    .into_any_element(),
+            );
         }
         for i in segment.map(|s| q.here(s)).unwrap_or_default() {
             if *i < q.all.len() {

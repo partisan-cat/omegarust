@@ -1,0 +1,13 @@
+OmegaQ's server. It keeps projects for many people; everybody sees only what they may.
+
+  omegaq-server start            starts it, until you press Ctrl+C
+  omegaq-server admin NAME       makes an administrator, or gives one a new password; the server must not run meanwhile
+
+  --data FOLDER                  where everything is kept (normally: "server" in OmegaQ's folder of your account)
+  --address ADDRESS:PORT         where it answers (normally 0.0.0.0:7443: every address of this computer)
+  --only-here                    only programs on this computer reach it
+  --name NAME                    a name or an address that people call it by, if they come through a router; can be repeated
+  --certificate FILE --key FILE  a certificate from an authority (PEM); normally the server makes its own
+  --plain                        without HTTPS; only together with --only-here
+  --behind-proxy                 a proxy on this computer passes the requests on and says from whom (X-Forwarded-For)
+  --largest MB                   the largest project that somebody may bring (normally 2048)

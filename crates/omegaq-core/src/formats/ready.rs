@@ -51,7 +51,7 @@ pub struct Ready {
     pub sure: bool,
 }
 
-pub const READY: [Ready; 39] = [
+pub const READY: [Ready; 40] = [
     Ready {
         name: "braces",
         group: Group::Placeholders,
@@ -213,6 +213,15 @@ pub const READY: [Ready; 39] = [
         pattern: r"\{/?[a-z]+(?:=[^{}]*)?\}",
         kind: MarkKind::Auto,
         sure: false,
+    },
+    Ready {
+        // not Java's: what a game puts together itself, with a sign that the other rules for braces do not know
+        name: "sign-braces",
+        group: Group::Placeholders,
+        example: "{+}  {≤}  {ASTRALS[2+]}  {HP*2}",
+        pattern: r"\{(?=[^{}\s=:%#]*[^{}\s=:%#\w.\-/!\[\]])[^{}\s=:%#]{1,60}\}",
+        kind: MarkKind::Alone,
+        sure: true,
     },
     Ready {
         name: "unreal",

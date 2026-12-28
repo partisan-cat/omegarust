@@ -16,6 +16,7 @@ pub mod lqa;
 pub mod lqa_report;
 mod marks;
 mod memories;
+mod outside;
 mod overview;
 pub mod progress;
 mod quality;

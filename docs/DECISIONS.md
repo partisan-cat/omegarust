@@ -110,7 +110,7 @@ says otherwise. They are copied here one by one, when the module that needs them
   Compared with Java on nine documents and 57 made-up lines: 6,652 matches of single rules and 7,134 tags of rules one after the
   other, all the same.
 - **One rule for both halves of a pair** (Guido, 2026-12-27): `[b]` and `[/b]`, `{b}` and `{/b}` are found by one ready-made rule, where
-  Java has two, so there are 39 now. An opening one that is never closed is a tag by itself (`[icon]`). A rule for one half
+  Java has two, so there were 39; one for signs in braces, as `{+}` and `{ASTRALS[2+]}`, came from a file of Guido's. An opening one that is never closed is a tag by itself (`[icon]`). A rule for one half
   only can still be written. Java's rules, older projects and templates are read as they are, and their halves are joined.
 - **The rules have a window of their own** (Guido, 2026-12-27) when a project is made or documents are added: the page only says which ones
   are on. In a project, *Tags in the texts...* is a page as before.
@@ -595,7 +595,7 @@ says otherwise. They are copied here one by one, when the module that needs them
   later, by itself. OmegaQ never writes over a file that Excel has open.
 - **Answers are not written from OmegaQ**: they are the client's and the project manager's.
 - **QA** warns of a query without an answer, also when the segment is confirmed.
-- **Not yet:** Google Sheets. It will use the same formats; only where the rows come from is another matter.
+- **Google Sheets** use the same formats; only where the rows come from is another matter (see "Query sheets at Google" below).
 
 ## Screenshots (module 8, 2026-12-27)
 
@@ -710,3 +710,69 @@ says otherwise. They are copied here one by one, when the module that needs them
 - **A string is not written unless somebody ticks it** if its source is another one there or its cell has another text than was delivered; not at all if it is missing,
   there twice, or a formula.
 - **The columns** are guessed as for documents, can be changed, and are known again for the next file with the same headings.
+
+
+## From Guido's tests of 27 December (sessions 5 to 8)
+
+- **After "Replace all" the caret goes to the translation**, so that Ctrl+Z takes all of it back; it stayed in the box with the new words before, where Ctrl+Z only undid the typing.
+- **Pseudo-translation can go into the project**: into the segments without a translation, as drafts and as one change. The files are still the usual way.
+- **"Take the tags out of the translations"** turns the rules off, so in the source the codes are plain text afterwards. That is meant so: with the tags still there, QA would miss all of them.
+
+## Query sheets at Google (module 8, 2026-12-27)
+
+- **Everybody chooses their own file.** The first step of the query sheet's wizard asks where it is: in a folder (also one that the app of SharePoint,
+  OneDrive, Dropbox or Google Drive keeps on the computer) or at a service. The other steps are the same. OmegaQ knows no sheet, no layout and no company.
+- **Only for queries, for now** (Guido). The Project Hub of the Java version, which writes languages from T5 and credits from C11 of one company's sheet, is left out.
+  Linked documents and screenshots stay as they are.
+- **OmegaQ gets the files that a person chooses, and no others.** Signing in and choosing the file are one step, on Google's own page in the browser (`drive.file` with
+  `trigger_onepick`). The Java version asked to read all of Drive and to write in all sheets, which Google restricts and reviews; this permission needs no such review.
+- **Each person opens the sheet once.** A project says which file it is (its ID and name) and never who is signed in. Whoever opens it on another computer presses "Sign in...", and
+  Google's page shows only that file. Who may open it is decided by its owner at Google.
+- **The sign-in is kept in the computer's store for passwords** (Windows Credential Manager, the keychain, the keyring), and never in the settings, the library or a project. Without such a
+  store it lasts until the editor closes. "Sign out" forgets it here; at Google it can be taken back under "Third-party connections".
+- **The registration of OmegaQ at Google** is a file that anybody can make ([how](REGISTERING.md)). A company chooses its own in the wizard, and it is kept in the library, so a team needs it once. A
+  released version can have one built in (`OMEGAQ_GOOGLE_CLIENT` while it is built); then people only sign in. Of a program on people's computers it is no secret, says Google, but it is not in
+  the repository either.
+- **A Google Sheet is read as an Excel file that Google makes of it**, so dates, pictures, links and hidden tabs work as in Excel files. Google makes none of more than 10 MB.
+- **A new query is a new row**, put in below the last one in one change with its cells. So two people who ask at the same moment both keep theirs, which writing in an empty row would
+  not promise. Only where the next row is prefilled (a formula, tick boxes) it is written in that one. A question that begins with "=" stays a text.
+- **An Excel or CSV file in Drive** is sent back whole, if nobody has changed it since it was read; Google keeps the version before.
+- **It is looked at every minute**, by asking only for its version.
+- **Not tried against the real Google yet**: a stand-in answers as Google's documentation says.
+
+## Query sheets in SharePoint, OneDrive and Dropbox (module 8, 2026-12-27)
+
+- **One way for all services** (`omegaq-net`: `cloud.rs`, `sign_in.rs`), and a file for what each does its own way. Another service is one more file and one more line in the wizard.
+- **A link leads to the file.** Neither Microsoft nor Dropbox has a page where a program on a computer lets people choose one file, as Google has. The link stays in the project with the file's ID, since another person may get at
+  the file only by it.
+- **The permission is wider than at Google.** Both ask for all files that the person can open; the wizard says so. Microsoft's permission for chosen files needs an administrator to name each file. OmegaQ opens only the query sheet.
+- **Nobody's work is written over.** Dropbox takes a new version only if the file is still the one that was read (`update` with its `rev`), and so does Microsoft (`If-Match`). If it is not, OmegaQ reads it again and tries up to five times.
+- **While somebody has the file open in Excel**, Microsoft takes no other bytes for it, and a query sheet is open all day. Then the row goes in through Excel's own service, into the open file; in a table of Excel's, as a row of the table.
+  A person's own OneDrive has no such service: there the question waits until the file is closed. So does one for a CSV file that is open.
+- **In Dropbox, whoever has only the link can read** the sheet, but not ask in it: its owner has to share the file.
+- **Dropbox comes back only to an address with a port that the registration names**, so OmegaQ always uses 47218 there. It must not change.
+- **Microsoft gives a new key now and then**, and the old one ends after some months; the new one is kept each time. Keys that are too long for the store of Windows are kept in pieces.
+- **Not tried against the real services yet**: stand-ins answer as the documentation of both says. **Not built:** Nextcloud and others with WebDAV, and Box.
+
+## The server (module 9, first part, 2026-12-28)
+
+- **A program of its own**, `omegaq-server`: one file without a window, on any computer with Windows or Linux. All of its data is in one folder: `server.db` (people, sign-ins, who does
+  what, the book) and one project file for each project, the same as on people's computers. One server for each customer.
+- **Libraries**: `axum`, `hyper` and `tokio` for the requests, `rustls` with `ring` and `rcgen` for HTTPS, `argon2` for passwords. All are MIT, Apache-2.0, ISC or BSD. `ring` and not `aws-lc-rs`, as that one needs more tools to build.
+- **One check for every request.** The list of requests (`routes.rs`) says for each who may make it, and a function gets a pass that only the check (`gate.rs`) can make. So a request that forgets to ask cannot be written: it does
+  not compile. The check runs before anything of a request is read, and once more before it is carried out.
+- **The rules are those of the Java version** (`Access.java`): administrators manage everything; a project manager those projects where they are named; a linguist whom somebody names a manager is none. The others see
+  the languages, documents and slices that they were given. In turn, or all at the same time; after delivering nothing is changed any more; access can end with the deadline.
+- **What somebody may not see does not exist for them**: the answer is the same as for a project or a document that is not there.
+- **Who did something is what the server says.** Nothing that a program sends can name another author or another time. Two people cannot have the same name, since projects keep names.
+- **Passwords** are kept as Argon2id (19 MiB, two passes). The first one comes from whoever adds the account and has to be changed. A project manager adds linguists and gives them new passwords; other accounts are an administrator's. The last administrator stays.
+- **Wrong passwords**: after five with one name the answer waits, up to five seconds, but nobody is locked out by somebody else; after 30 from one address in ten minutes nobody else signs in from there, and whoever is in stays in. An unknown name gets the same answer as a wrong password.
+- **HTTPS without work**: the server makes its own authority once, and certificates from it for whatever name or address it is called by. A program shows the fingerprint the first time, and from then on trusts that authority for this server and nothing else. If
+  another one answers there some day, nothing is sent. With a certificate from an authority (`--certificate`, `--key`) nobody has to compare anything. Without HTTPS only this computer, or a proxy on it, is answered.
+- **Limits from the first day**: 32 KB and 64 lines for the head of a request, 1 MB for its body, 2 GB for a project (`--largest`), 15 to 30 seconds for the next part of anything, 900 connections and 300 from one address, 48 requests at a time and 32 of one account.
+  Signing in has places of its own, so that a busy server still lets people in.
+- **A project from outside is looked at before it is opened**: it has the tables of a project and nothing else (no triggers, no views), and it is whole. The places of its TMs and term bases are forgotten, since on the server they could be anybody's files.
+- **HTTP/1.1 only**, no cookies and no web pages: a page in a browser cannot do anything in somebody's name. The browser editor will say what it needs.
+- **Prepared, not built**: a company's own sign-in and a second factor. An account can have several ways to sign in, and the answer to a password can be "something else is needed"; programs know that answer already.
+- **Taking a project away** hides it from everybody. Its file stays on the server until module 11 says how things are deleted for good.
+- **The book** says who signed in, who tried to, and who changed people and projects, for 90 days. A wrong name is written as "(not an account)", since it is often a password.

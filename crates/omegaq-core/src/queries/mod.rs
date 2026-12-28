@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 pub use connect::{Place, connect};
 pub use dates::{date_of, is_date};
-pub use write::{Asked, add, ask, is_open_elsewhere};
+pub use write::{Asked, add, ask, cells, is_open_elsewhere};
 
 use crate::{
     Error, Language, Result,
@@ -269,13 +269,20 @@ pub fn open_sheet(file: &Path) -> Result<Grid> {
 /// # Errors
 /// As [`open_sheet`].
 pub fn open_with_pictures(file: &Path) -> Result<(Grid, Pictures)> {
-    let bytes = read_file(file)?;
-    let placed = if kind_of(file, &bytes)? == Kind::Excel {
-        in_excel(&bytes).unwrap_or_default()
+    read_with_pictures(file, &read_file(file)?)
+}
+
+/// The same for a file that came from somewhere else; its name says what it is.
+///
+/// # Errors
+/// When it is no table that can be read.
+pub fn read_with_pictures(name: &Path, bytes: &[u8]) -> Result<(Grid, Pictures)> {
+    let placed = if kind_of(name, bytes)? == Kind::Excel {
+        in_excel(bytes).unwrap_or_default()
     } else {
         Pictures::default()
     };
-    Ok((grid(file, &bytes)?, placed))
+    Ok((grid(name, bytes)?, placed))
 }
 
 fn kind_of(file: &Path, bytes: &[u8]) -> Result<Kind> {
@@ -899,12 +906,58 @@ impl Format {
     }
 }
 
+/// Somebody who keeps files for others.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Service {
+    Google,
+    /// SharePoint and OneDrive.
+    Microsoft,
+    Dropbox,
+    /// A newer version of the program knows it.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+impl Service {
+    /// Those that can be chosen.
+    pub const ALL: [Self; 3] = [Self::Google, Self::Microsoft, Self::Dropbox];
+
+    /// Its own name, the same in every language.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Google => "Google",
+            Self::Microsoft => "Microsoft",
+            Self::Dropbox => "Dropbox",
+            Self::Unknown => "?",
+        }
+    }
+}
+
+/// A file that a service has. Who may open it is said there; nothing about signing in is ever in a project.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Cloud {
+    pub service: Service,
+    pub id: String,
+    /// To show it; it may have another one now.
+    pub name: String,
+    /// The link that led to it, by which others may get at it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub link: String,
+}
+
 /// The query sheet of a project, or of the projects of a template.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct QuerySheet {
     /// Where it is; beside the project if it is only a name. Empty: nobody has said it yet.
     pub file: String,
+    /// It is there, and not in a file of a folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<Cloud>,
     /// Its own format; `None`: the one of all projects, which the library has.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub own: Option<Format>,

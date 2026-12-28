@@ -148,6 +148,15 @@ impl Format {
     }
 }
 
+/// The cells of a row for each new query, for a sheet that is no file here. A row is the first one below the last
+/// query; the cells of a prefilled row that have something keep it.
+///
+/// # Errors
+/// When no sheet has the columns of the format, or none is for the language.
+pub fn cells(grid: &Grid, format: &Format, new: &[Asked]) -> Result<Vec<Write>> {
+    format.rows(grid, new)
+}
+
 /// The file with a row for each new query.
 ///
 /// # Errors

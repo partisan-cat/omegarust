@@ -1071,7 +1071,9 @@ impl Editor {
         let said = match &new.template.queries {
             None => t("queries.new.none"),
             Some(q) => {
-                let file = if q.file.is_empty() {
+                let file = if let Some(cloud) = &q.cloud {
+                    cloud.name.clone()
+                } else if q.file.is_empty() {
                     t("queries.new.no_file")
                 } else {
                     q.file.clone()

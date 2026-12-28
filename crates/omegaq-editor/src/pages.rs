@@ -176,6 +176,8 @@ pub struct Making {
     all: bool,
     /// All languages.
     languages: bool,
+    /// Into the project, and not into files.
+    here: bool,
     too_long: Vec<TooLong>,
 }
 
@@ -256,7 +258,9 @@ impl Editor {
         let look = self.look;
         let back = t(match self.page {
             Page::Entries | Page::Entry | Page::TermList => "page.back.one",
-            Page::Library | Page::TmReplace if self.open.is_none() => "page.back.one",
+            Page::Library | Page::Server | Page::TmReplace if self.open.is_none() => {
+                "page.back.one"
+            }
             _ => "page.back",
         });
         div()
@@ -347,6 +351,7 @@ impl Editor {
             Page::Analysis => self.analyse(cx),
             Page::Home => self.begin_home(window, cx),
             Page::Library => self.begin_library(window, cx),
+            Page::Server => self.begin_server(window, cx),
             Page::Dashboard => self.begin_dashboard(window, cx),
             Page::Queries => self.want_pictures_of_queries(cx),
             Page::TmReplace => self.begin_tm_replace(window, cx),
@@ -684,6 +689,13 @@ impl Editor {
                 making.languages,
                 |m, on| m.languages = on,
             ),
+            self.heading(t("pseudo.into")).into_any_element(),
+            choice(
+                "pseudo-into",
+                vec![t("pseudo.into.files"), t("pseudo.into.here")],
+                making.here,
+                |m, on| m.here = on,
+            ),
             self.heading(t("pseudo.how")).into_any_element(),
             check("accents", making.how.accents, |m, on| m.how.accents = on),
             check("brackets", making.how.brackets, |m, on| {
@@ -705,8 +717,12 @@ impl Editor {
                 .child(
                     Button::new("pseudo-now")
                         .primary()
-                        .label(t("pseudo.now"))
-                        .on_click(cx.listener(|this, _, _, cx| this.make_pseudo(cx))),
+                        .label(if making.here {
+                            t("pseudo.now.here")
+                        } else {
+                            t("pseudo.now")
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| this.make_pseudo(window, cx))),
                 )
                 .into_any_element(),
         ];
@@ -745,8 +761,8 @@ impl Editor {
             .into_any_element()
     }
 
-    fn make_pseudo(&mut self, cx: &mut Context<Self>) {
-        let Some(o) = &self.open else {
+    fn make_pseudo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(o) = &mut self.open else {
             return;
         };
         let documents: Vec<Document> = if self.making.all {
@@ -759,6 +775,15 @@ impl Editor {
         } else {
             vec![o.work.language().clone()]
         };
+        if self.making.here {
+            let done = o.work.pseudo_here(&documents, &languages, self.making.how);
+            if let Some(n) = self.tell(done, cx) {
+                self.leave_page(window, cx);
+                self.rows_changed(None, window, cx);
+                self.say(tw("pseudo.done.here", &[&n]), cx);
+            }
+            return;
+        }
         let made = o.work.pseudo(&documents, &languages, self.making.how);
         let Some(made) = self.tell(made, cx) else {
             return;

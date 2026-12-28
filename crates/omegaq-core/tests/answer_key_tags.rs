@@ -50,7 +50,8 @@ fn rules_find_what_they_find_in_java() {
 
         // each rule alone
         let mut java = doc["rules"].as_array().unwrap().iter();
-        for ready in &READY {
+        // the one for signs in braces is not Java's
+        for ready in READY.iter().filter(|r| r.name != "sign-braces") {
             // Java has a rule for each half of a pair
             let halves = if PAIRS.contains(&ready.name) { 2 } else { 1 };
             let java: Vec<&Value> = java.by_ref().take(halves).collect();

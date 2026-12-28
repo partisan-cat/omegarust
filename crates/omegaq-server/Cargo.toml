@@ -1,0 +1,36 @@
+[package]
+name = "omegaq-server"
+description = "OmegaQ's server: projects for many people, who see only what they may."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+argon2 = "0.6"
+axum = { version = "0.8", default-features = false }
+base64 = "0.23"
+getrandom = "0.4"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+omegaq-core = { version = "0.6.0", path = "../omegaq-core" }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+time = "0.3"
+tokio = { version = "1", features = ["net", "rt-multi-thread", "time", "sync", "signal", "fs", "io-util", "macros"] }
+tokio-rustls = { version = "0.26", default-features = false }
+tower-service = "0.3"
+
+[dev-dependencies]
+omegaq-net = { version = "0.6.0", path = "../omegaq-net" }
+ureq = { version = "3.6", default-features = false }

@@ -29,6 +29,7 @@ pub mod text;
 pub mod tm;
 pub mod tracked;
 pub mod view;
+pub mod wire;
 pub mod workflow;
 
 pub use face::{Face, Turn};

@@ -6,7 +6,9 @@ use std::path::Path;
 
 use omegaq_core::{
     Text,
-    queries::{Asked, Field, Format, Place, Query, State, add, connect},
+    queries::{
+        Asked, Cloud, Field, Format, Place, Query, QuerySheet, Service, State, add, connect,
+    },
 };
 
 fn grid(csv: &str) -> omegaq_core::formats::table::Grid {
@@ -276,4 +278,27 @@ fn a_sheet_with_other_words() {
         out.strip_prefix(csv).unwrap(),
         "27/12/2026;es-AR;Quit, now;\"¿Con; \"\"todo\"\"?\";no;\r\n"
     );
+}
+
+#[test]
+fn what_a_project_keeps_of_a_sheet_that_is_no_file() {
+    let sheet = QuerySheet {
+        cloud: Some(Cloud {
+            service: Service::Google,
+            id: "1aB".into(),
+            name: "Queries".into(),
+            link: String::new(),
+        }),
+        ..QuerySheet::default()
+    };
+    let kept = serde_json::to_string(&sheet).unwrap();
+    assert!(kept.contains(r#""service":"google""#));
+    let read: QuerySheet = serde_json::from_str(&kept).unwrap();
+    assert_eq!(read, sheet);
+    // projects from before, and those of a newer version
+    let read: QuerySheet = serde_json::from_str(r#"{"file":"q.xlsx"}"#).unwrap();
+    assert_eq!((read.file.as_str(), read.cloud), ("q.xlsx", None));
+    let newer = kept.replace("google", "somebody_else");
+    let read: QuerySheet = serde_json::from_str(&newer).unwrap();
+    assert_eq!(read.cloud.unwrap().service, Service::Unknown);
 }

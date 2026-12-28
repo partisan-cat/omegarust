@@ -63,6 +63,11 @@ jobs:
         run: test -e "/c/Program Files (x86)/NSIS/makensis.exe" || choco install nsis -y --no-progress
       - run: rustup toolchain install
       - run: cargo run --locked -p omegaq-pack -- --out dist
+        env:
+          # how OmegaQ is registered at these services (docs/REGISTERING.md); without it a company says its own
+          OMEGAQ_GOOGLE_CLIENT: ${{ secrets.OMEGAQ_GOOGLE_CLIENT }}
+          OMEGAQ_MICROSOFT_CLIENT: ${{ secrets.OMEGAQ_MICROSOFT_CLIENT }}
+          OMEGAQ_DROPBOX_CLIENT: ${{ secrets.OMEGAQ_DROPBOX_CLIENT }}
       # what goes out is tried: installed, started, and taken away again
       - if: runner.os == 'Linux'
         run: |

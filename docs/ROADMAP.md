@@ -292,7 +292,8 @@ halves of a pair; Undo for drafts; whether an earlier role may change what a lat
 - Translate+, with its preview, earlier versions and the 102% rule.
 - Slices, views, automated actions, master TM, conflicts.
 - Translation kits, term extraction, alignment, comparison, progress reports.
-- Linked Google Sheets, Drive and the Project Hub, tried against the real Google this time.
+- Query sheets at Google, then in SharePoint and OneDrive, then in Dropbox: each person says in the wizard where theirs is. (Guido, 27 December: only for
+  queries for now. Linked sheets as documents, and a sheet with a project's languages and credits, are not built; if they come, a wizard asks where everything goes.)
 
 **First part written on 27 December 2026**: Translate+ with its preview, the 102% rule, earlier versions, tables whose columns moved, the filter
 and the QA check for changed sources (7).
@@ -301,7 +302,10 @@ finished; one TM that gets only finished work.
 **Translation kits, two versions of a segment (conflicts) and progress reports written, the same day.**
 **Term extraction with guessed translations, alignment, and the comparison of what reviewers changed written, the same day.** 
 **LQA written, the same day**: errors with corrections that somebody accepts, or that go in at once where the project says so; the score; the LQA report for
-Excel; and corrections back into the client's table (3). Left in this module: the linked Google Sheets.
+Excel; and corrections back into the client's table (3).
+**Query sheets at Google written on 27 December**, tried with a stand-in for Google; the real one needs OmegaQ to be registered there first
+([how](REGISTERING.md)).
+**Query sheets in SharePoint, OneDrive and Dropbox written, the same day**, also tried with stand-ins only. With that all parts of this module are written.
 
 **memoQ:** [Views](https://docs.memoq.com/current/en/Concepts/concepts-views.html).
 
@@ -314,6 +318,8 @@ Excel; and corrections back into the client's table (3). Left in this module: th
 - The project store, TMs and library served to many people; limits on size, time and memory.
 
 **Done when** your permission tests and the attack scripts of 28 October and 3 November have been rewritten for the new server, and all are refused.
+
+**First part, 2026-12-28:** the server itself (`omegaq-server`): accounts, sign-ins, HTTPS with a certificate of its own, one check in front of every request, limits, and a store of projects. Your permission rules and the attack scripts of both days are tests now, and all of them are refused. The editor has a page for it: connect, sign in, put a project there, say who does what, and see what one may see. **Still open here:** the library with its TMs and term bases on the server, and a company's own sign-in and a second factor (their places are there, the ways themselves are not).
 
 ### 10. Working together
 

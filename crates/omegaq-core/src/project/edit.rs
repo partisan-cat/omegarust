@@ -255,6 +255,8 @@ impl Project {
                 p.draft_done();
                 p.keep_draft(id, language, role, text)?;
             }
+            // what is typed after it is another change
+            p.draft_done();
             Ok(())
         })
     }

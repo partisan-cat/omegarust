@@ -32,3 +32,9 @@ incremental = true
 # corrections for right-to-left text with tags (vendor/gpui-base/CHANGED.md)
 [patch.crates-io]
 gpui-base = { path = "vendor/gpui-base" }
+
+# a password takes seconds without this
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

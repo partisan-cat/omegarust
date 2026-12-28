@@ -85,6 +85,9 @@ pub struct Settings {
     pub changes: bool,
     /// How much the words of each band of the analysis count.
     pub weights: Weights,
+    /// OmegaQ's server, and who signed in there last.
+    pub server: omegaq_net::Place,
+    pub server_user: String,
     /// Where the library is, if it is not in its usual place.
     pub library: Option<PathBuf>,
     /// The new TMs and term bases of the last new project.
@@ -135,6 +138,8 @@ impl Default for Settings {
             languagetool: String::new(),
             changes: true,
             weights: Weights::default(),
+            server: omegaq_net::Place::default(),
+            server_user: String::new(),
             library: None,
             new_tms: Template::default().tms,
             new_terms: Template::default().terms,

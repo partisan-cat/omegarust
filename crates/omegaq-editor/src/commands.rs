@@ -89,6 +89,7 @@ pub enum Command {
     EditTag,
     Home,
     Library,
+    Server,
     Dashboard,
     Update,
     AskQuery,
@@ -144,7 +145,7 @@ const fn about(
     }
 }
 
-const ALL: [About; 98] = [
+const ALL: [About; 99] = [
     about(Command::Confirm, "confirm", "ctrl-enter", "circle-check"),
     about(
         Command::TakeBack,
@@ -259,6 +260,7 @@ const ALL: [About; 98] = [
     about(Command::EditTag, "edit_tag", "f7", "code-xml"),
     about(Command::Home, "home", "", "folder-kanban"),
     about(Command::Library, "library", "", "library"),
+    about(Command::Server, "server", "", "server"),
     about(Command::Dashboard, "dashboard", "", "layout-list"),
     about(Command::Update, "update", "", "file-diff"),
     about(
@@ -372,6 +374,7 @@ impl Command {
                 | Self::Ribbon
                 | Self::Keys
                 | Self::Library
+                | Self::Server
                 | Self::ReplaceInTms
                 | Self::Dashboard
                 | Self::Palette

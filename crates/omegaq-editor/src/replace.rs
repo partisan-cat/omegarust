@@ -566,11 +566,10 @@ impl Editor {
             .collect();
         let done = o.work.put(&texts);
         if self.tell(done, cx).is_some() {
-            let keep = self.replacer.as_ref().map(|r| r.new.clone());
+            // in the translation, where Ctrl+Z takes all of it back; in the box with the new words it would only
+            // take back what was typed there
             self.rows_changed(None, window, cx);
-            if let Some(new) = keep {
-                new.update(cx, |s, cx| s.focus(window, cx));
-            }
+            self.target.update(cx, |s, cx| s.focus(window, cx));
             let mut said = tw("find.replaced", &[&texts.len()]);
             if texts.len() < ticked {
                 said = format!("{said} {}", tw("find.changed", &[&(ticked - texts.len())]));

@@ -192,7 +192,7 @@ pub struct Grid {
 
 /// A cell to write.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Write {
+pub struct Write {
     pub sheet: String,
     pub row: u32,
     pub column: u32,

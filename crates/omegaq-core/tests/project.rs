@@ -414,6 +414,29 @@ fn only_projects_are_opened_and_by_one_program() {
     assert_eq!(names.len(), 2, "{names:?}");
 }
 
+/// What "Replace all" does, and what somebody types after it, are two changes.
+#[test]
+fn many_drafts_and_then_one() {
+    let f = Folder::new("undo-drafts");
+    let mut p = new(&f.project(), &["es"]);
+    add(&mut p, "a.po", PO);
+    let es = lang("es");
+    let (one, guess) = (id(&p, "es", "One."), id(&p, "es", "Guess"));
+    let old = p.segment(guess, &es).unwrap().target().cloned().unwrap();
+    let draft = |p: &Project, id| p.segment(id, &es).unwrap().draft;
+    let start = (draft(&p, one), draft(&p, guess));
+    let new = Text::from("Nuevo");
+    p.keep_drafts(&es, T, [(one, &new), (guess, &new)]).unwrap();
+    // it is typed back by hand in one of them
+    p.keep_draft(guess, &es, T, &old).unwrap();
+    assert_eq!(draft(&p, guess), start.1);
+    p.undo().unwrap();
+    assert_eq!(draft(&p, guess).as_ref(), Some(&new));
+    p.undo().unwrap();
+    assert_eq!((draft(&p, one), draft(&p, guess)), start);
+    assert_eq!(p.undo().unwrap(), None);
+}
+
 #[test]
 fn what_was_done_is_undone() {
     let f = Folder::new("undo");

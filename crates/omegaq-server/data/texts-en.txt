@@ -1,0 +1,16 @@
+# The texts of the omegaq-server command: key = text. {0}, {1} are filled in.
+error = Error: {0}
+no_command = What should it do? "omegaq-server help" says what it can.
+unknown = "{0}" is not known. "omegaq-server help" says what is.
+no_value = {0} needs something after it.
+odd_value = {0} cannot be {1}.
+runs = The server runs at {0}. Its files are in {1}.
+fingerprint = Its fingerprint, which people compare when they connect for the first time:
+authority = It has a certificate from an authority.
+plain = Without HTTPS: only this computer reaches it.
+until = Press Ctrl+C to stop it.
+stopped = Stopped.
+first = Nobody has an account yet, so there is one for you now.
+admin = Name: {0}
+password = Password: {0}
+password.once = It is shown only here and only now. You choose another one when you sign in with it.

@@ -15,6 +15,15 @@ pub fn text(key: &str, with: &[&str]) -> String {
     TEXTS.get(key, with)
 }
 
+/// An error that another computer has told, in the words of this one. What it does not know is told as it came.
+#[must_use]
+pub fn told(key: &str, with: Vec<String>) -> Error {
+    match TEXTS.0.get_key_value(key) {
+        Some((key, _)) => Error { key, with },
+        None => Error::new("server.said", &[&key]),
+    }
+}
+
 impl Texts {
     #[must_use]
     pub fn read(file: &'static str) -> Self {
@@ -119,7 +128,7 @@ mod tests {
         }
         let mut code = String::new();
         // the texts of the small crate beside this one are here too
-        for dir in ["src", "../omegaq-net/src"] {
+        for dir in ["src", "../omegaq-net/src", "../omegaq-server/src"] {
             let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
             sources(&dir, &mut code);
         }

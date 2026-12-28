@@ -538,6 +538,10 @@ mod tests {
         // one is enough for some
         assert_eq!(names(&["You have {0}", "A [word]"]), ["braces"]);
         assert_eq!(names(&["{b}Hi{/b} {name}", "{i}You{/i}"]), ["curly"]);
+        assert_eq!(
+            names(&["{name} has {+} and {≤}.", "{ASTRALS[2+]} {ASTRALS[3+]}"]),
+            ["sign-braces", "braces"]
+        );
         assert!(names(&["Nothing here.", "50% discount, a < b"]).is_empty());
         // what the file's format has marked already
         let mut t = Text::from("a ");

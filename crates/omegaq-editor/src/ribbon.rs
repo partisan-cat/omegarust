@@ -236,6 +236,7 @@ const TABS: [(&str, &[Group]); 4] = [
                     Command::Analyse,
                     Command::Pretranslate,
                     Command::Align,
+                    Command::ReplaceInTms,
                 ],
             },
             Group {
@@ -243,7 +244,7 @@ const TABS: [(&str, &[Group]); 4] = [
                 big: 1,
                 commands: &[
                     Command::Library,
-                    Command::ReplaceInTms,
+                    Command::Server,
                     Command::Dashboard,
                     Command::Progress,
                 ],

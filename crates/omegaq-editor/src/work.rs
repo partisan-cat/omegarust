@@ -32,7 +32,7 @@ use omegaq_core::{
         slices::{Slice, Slicing},
         waiting::{Two, Waiting},
     },
-    pseudo::Pseudo,
+    pseudo::{Maker, Pseudo},
     qa::{Finding, Item, Profiles},
     queries::{Asked, Place, QuerySheet, Seen},
     review,
@@ -556,6 +556,11 @@ impl Work {
     }
 
     /// Everything into the project file itself; see [`Project::settle`].
+    /// Writes a copy of the project as it is now.
+    pub fn copy_to(&self, to: &std::path::Path) -> Result<()> {
+        self.project.copy_to(to)
+    }
+
     pub fn settle(&self) -> Result<()> {
         self.project.settle()
     }
@@ -1367,6 +1372,37 @@ impl Work {
             }
         }
         Ok(out)
+    }
+
+    /// Puts made-up translations into the segments that have none, as drafts and as one change. How many there were.
+    pub fn pseudo_here(
+        &mut self,
+        documents: &[Document],
+        languages: &[Language],
+        how: Pseudo,
+    ) -> Result<usize> {
+        let (maker, role) = (Maker::new(how)?, self.role);
+        let open = Self::open_to(role);
+        let done = self.project.together(|p| {
+            let mut n = 0;
+            for language in languages {
+                let mut new = Vec::new();
+                for document in documents {
+                    let all = p.segments(document.id, language)?;
+                    let empty = all.iter().filter(|s| {
+                        let none = s.target().is_none_or(Text::is_empty);
+                        !s.header && none && open(s)
+                    });
+                    new.extend(empty.map(|s| (s.id, maker.of(&s.source))));
+                }
+                n += new.len();
+                let texts = new.iter().map(|(id, t)| (*id, t));
+                p.keep_drafts(language, role, texts)?;
+            }
+            Ok(n)
+        })?;
+        self.reload()?;
+        Ok(done)
     }
 }
 
@@ -2455,6 +2491,24 @@ mod tests {
         assert!(matches!(w.undo().unwrap(), Undone::Row(1 | 2)));
         assert_eq!(text(&w, 1).as_deref(), Some("Uno."));
         assert_eq!(text(&w, 2), None);
+    }
+
+    #[test]
+    fn made_up_translations_in_the_project() {
+        let folder = Folder::new("pseudo-here");
+        let mut w = work(&folder);
+        w.confirm(1, &"Uno.".into()).unwrap();
+        w.lock(&[2]).unwrap();
+        let (documents, languages) = (w.documents().to_vec(), w.languages());
+        let how = Pseudo::default();
+        let n = w.pseudo_here(&documents, &languages, how).unwrap();
+        // neither the header, nor what has a translation, nor what is locked
+        assert_eq!(n, w.segments().iter().filter(|s| s.draft.is_some()).count());
+        assert!(n > 0 && w.segments()[2].draft.is_none());
+        assert_eq!(w.segments()[1].target().unwrap().spelled(), "Uno.");
+        assert_eq!(w.pseudo_here(&documents, &languages, how).unwrap(), 0);
+        w.undo().unwrap();
+        assert!(w.segments().iter().all(|s| s.draft.is_none()));
     }
 
     #[test]

@@ -52,6 +52,7 @@ use crate::{
     lqa::{LqaForm, LqaPage},
     marking::Marking,
     matches::Matches,
+    online::Online,
     pace::Pace,
     pages::{Busy, Coming, Filler, Making},
     palette::Palette,
@@ -133,6 +134,7 @@ pub enum Page {
     Dashboard,
     /// The library: its TMs, term bases and templates.
     Library,
+    Server,
     /// The entries of a TM.
     TmEntries,
     /// Search and replace in several TMs.
@@ -262,9 +264,12 @@ pub struct Editor {
     pub shot_setup: Option<ShotSetUp>,
     /// Asks the web for pictures.
     pub web: Web,
+    /// Who is signed in at Google, Microsoft and Dropbox.
+    pub online: Online,
     /// The page of the project.
     pub home: Option<HomePage>,
     pub finder: Option<Finder>,
+    pub on_server: crate::server::OnServer,
     pub shelves: LibraryPage,
     pub tm_page: Option<TmPage>,
     pub tm_replacer: Option<TmReplacer>,
@@ -491,9 +496,11 @@ impl Editor {
             shot_setup_window: None,
             shot_setup: None,
             web: Web::new(),
+            online: Online::default(),
             saving_template: None,
             weighing: None,
             finder: None,
+            on_server: crate::server::OnServer::default(),
             shelves: LibraryPage::default(),
             tm_page: None,
             tm_replacer: None,
@@ -1679,6 +1686,7 @@ impl Editor {
             Command::ScreenshotSetup => self.open_shot_setup(For::Project, window, cx),
             Command::Update => self.ask_newer(None, Choices::default(), window, cx),
             Command::Library => self.enter_page(Page::Library, window, cx),
+            Command::Server => self.enter_page(Page::Server, window, cx),
             Command::ReplaceInTms => self.enter_page(Page::TmReplace, window, cx),
             Command::Palette => self.open_palette(window, cx),
             Command::Views => self.enter_page(Page::Views, window, cx),
@@ -2063,6 +2071,7 @@ impl Render for Editor {
             Page::Panes => self.panes_page(cx),
             Page::Keys => self.keys_page(cx),
             Page::Library => self.library_page(cx),
+            Page::Server => self.server_page(cx),
             Page::TmEntries => self.tm_entries_page(cx),
             Page::TmReplace => self.tm_replace_page(cx),
             Page::TermList => self.term_list_page(cx),

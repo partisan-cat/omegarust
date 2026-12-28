@@ -231,6 +231,8 @@ enum Bytes {
     File(PathBuf),
     /// A part of an Excel file.
     Part(PathBuf, String),
+    /// The same of one that has been read.
+    Read(Arc<Vec<u8>>, String),
     /// A part of a document of the project.
     Document(Vec<u8>, String),
     Link(String),
@@ -241,6 +243,7 @@ impl Bytes {
         match self {
             Self::File(file) => image_of(read_file(&file)?, &file.display()),
             Self::Part(file, part) => image_of(pictures::part(&read_file(&file)?, &part)?, &part),
+            Self::Read(bytes, part) => image_of(pictures::part(&bytes, &part)?, &part),
             Self::Document(bytes, part) => image_of(pictures::part(&bytes, &part)?, &part),
             Self::Link(link) => image_of(from_web(&link, web, keep)?, &link),
         }
@@ -503,9 +506,7 @@ impl Editor {
             Picture::Link(_) if self.settings.web_pictures != Some(true) => return None,
             Picture::Link(link) => Bytes::Link(link.clone()),
             Picture::Part(Inside::List, part) => Bytes::Part(s.list.clone()?, part.clone()),
-            Picture::Part(Inside::Queries, part) => {
-                Bytes::Part(o.queries.file()?.to_owned(), part.clone())
-            }
+            Picture::Part(Inside::Queries, part) => Bytes::Read(o.queries.bytes()?, part.clone()),
             Picture::Part(Inside::Document(id), part) => match o.work.original(*id) {
                 Ok(bytes) => Bytes::Document(bytes, part.clone()),
                 Err(e) => return Some(Err(e)),
