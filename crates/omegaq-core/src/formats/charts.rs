@@ -146,6 +146,7 @@ pub(super) fn data(
                 row,
                 column,
                 text: text.clone(),
+                ..Write::default()
             })
         })
         .collect();

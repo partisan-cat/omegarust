@@ -15,7 +15,7 @@ says otherwise. They are copied here one by one, when the module that needs them
 
 ## Workflow (from the Java version; `omegaq-core/src/workflow.rs`)
 
-- Translator, Reviewer 1, Reviewer 2 confirm, in that order. LQA confirms nothing and cannot edit.
+- Translator, Reviewer 1, Reviewer 2 confirm, in that order. LQA confirms nothing; whether it can correct texts is said for each project (2026-12-27).
 - The steps work at the same time by default: a reviewer need not wait for the step before. A project can make them
   go in turn.
 - Nobody goes back over a later step's confirmation: that step reopens the segment first.
@@ -98,7 +98,7 @@ says otherwise. They are copied here one by one, when the module that needs them
 - **The scroll bar is about the whole document** (Guido, 2026-12-25), always there, and no longer or shorter while one
   scrolls. Rows with a short text take one line; the others are laid out after opening, some in each picture (about 1 ms
   a row), and have a guess until then. The toolkit's list alone only knows the rows it has drawn.
-- **Not yet:** recording LQA errors (the role only reads and comments); editing the tags themselves as text (Java's F7);
+- **Not yet:** editing the tags themselves as text (Java's F7);
   closable panes.
 
 ## Tags by rule (asked for after module 2, 2026-12-25)
@@ -375,7 +375,7 @@ says otherwise. They are copied here one by one, when the module that needs them
   can be changed. **Excel comes back too** (in Java it does not), with the texts only. **XLIFF** has each tag as a code with its own text; a
   state in it confirms at the role of who imports.
 - **Rows are found by a hidden key**, whatever was done to the layout, and only if the segment still has the same source.
-- **What was changed here since the file was made is not written over**; those segments are listed by their numbers.
+- **What was changed here since the file was made is not written over**: both versions are kept (see "Translation kits, two versions").
 - What comes back is a draft with tracked changes under the reviewer's name. Changes that the file does not track are under the
   name of who imports.
 - A review file that is dropped on the window is imported, and not added as a document.
@@ -471,8 +471,7 @@ says otherwise. They are copied here one by one, when the module that needs them
 - The new project is one form in four steps, in any order, and it can be created from any of them. No step has to be seen.
 - What the library cannot give is said, and the project is made all the same.
 - Pre-translation can go through all languages at once.
-- **Not from Java's wizard:** deadlines, who does which step, automated actions and the Project Hub. They come with the project
-  manager's app (module 8) and the server.
+- **Not from Java's wizard:** who does which step, and the Project Hub. They come with module 8 and the server.
 
 ## Undo and roles (Guido's first tests, 2026-12-27)
 
@@ -501,5 +500,213 @@ says otherwise. They are copied here one by one, when the module that needs them
   (`[ID: PS]`) are no duplicates.
 - The checks of Java's *Check...* (no text, tags that do not match, translation the same as the source, several translations) are choices of
   the list, so that one sees the entries and not only how many there are.
-- **Not yet**: search and replace in several TMs (Guido's choice 19), term files with other columns, Java's file filter templates, language
-  sets and automation sets.
+- **Not yet**: Java's file filter templates, language sets. Its automation sets are the actions of a template (module 8).
+
+## Ideas from other tools (module 7, fourth part, 2026-12-27)
+
+- **Any command by its name**: Ctrl+Shift+P, on every page. The last five that were used come first. A command of the grid leaves the page
+  that is open.
+- **Search and replace in several TMs**: first the list, then the change, only in the entries with a tick. One can look only at entries with
+  some string ID or context. The library keeps the earlier version of each of its TMs; taking words out without others for them asks twice.
+- **Platforms are a list in the project** (and in templates): a name and the words that its string IDs have. A term is for a platform by
+  its name in the rule that was there before (`[ID: PlayStation]`), so term bases stay as they were; in a project without the list, or in
+  the Java version, the name is only a word of the ID. "Switch" is not among the usual words: IDs like `Switch_Weapon` have it too.
+- The QA check "Term of another platform used" (a warning) says nothing when the ID of the segment names no platform, or when the same
+  words are right there by another entry.
+- **Known terms go into matches under 100%** when the text has another term at the same place and the term bases know both. Only terms
+  written as in the term base (but for capitals), and only when the translation has the old one as often as the source: with another ending
+  nobody knows which one the translation needs. Articles are not changed. The rate stays; what was put in is underlined. A switch in the
+  settings turns it off. Pre-translation and the rows' rates do not use it yet.
+- **The segment in the other languages** is a pane that is off until somebody opens it (View > Other languages). A language that is cut in
+  another way shows all of its segments that share a part with this one.
+- **zbus 5** (Linux only, through the window toolkit) has a published hole, RUSTSEC-2026-0724, without a corrected version 5: cargo-deny
+  fails until the toolkit takes version 6. No exception was made in `deny.toml`; that is for Guido to decide.
+
+## Term lists, the projects page, plural and gender forms (module 7, fifth part, 2026-12-27)
+
+- **A term list with other columns** (CSV, TSV, Excel) gets a page where each column says what it is. The program guesses from the headings,
+  those of a memoQ export among them, and one can correct it. Rows with the same ID are one entry. What will happen is counted before
+  anything is written: new, changed, the same, without a term in one of the languages. A term base file is never written over: a list that is
+  attached to a project becomes a new `.tsv` beside the project.
+- **The projects page** shows the projects that were opened on this computer, without opening them for writing: a project that another window
+  has open is shown as it was last seen. "Needs attention" is overdue, due within a day, behind (translated a quarter less than the time that has gone by), or
+  grown in the last two weeks.
+- **Words since the start** are counted from a day after the first document came, so that putting the documents in is not "growth". Deleting
+  a document for good is remembered, so that its words count as taken out. "Count from now" starts again. Words are the source words of the
+  first language; the page of a project shows them for each language, as some have more plural forms.
+- **Plural and gender forms are segments of their own** (ideas 15 and 20), whatever the file's format, when a text can be read by the rules
+  of ICU messages. Each language sees the forms that it needs (Unicode's CLDR 49), and the words around the choice are in each form, so that
+  nobody translates half a sentence. "Many" of Spanish, French, Italian and Portuguese (whole millions) comes only if the file has it.
+- **Left whole**, on purpose: two plurals side by side, a plural in a plural, `choice`, a message with tags of the file inside, and `#` with
+  an offset that would move into a select. Splitting them would mean rewriting more of the message than is safe.
+- **The export checks itself**: each message is read again before it goes into the file; if it does not have the same choices and
+  placeholders, the export stops with an error instead of writing it. 16,000 random messages were written twice and read by the real ICU
+  library: 960,000 filled-in texts, no difference. A form that nobody translated goes out with the source text.
+- **Documents that are already in a project stay as they were** (messages whole); it is a choice when documents are added, in templates, and
+  `--whole-messages` in the command.
+- **XLIFF 2.2** with plurals and genders (`pgs`) is read and written by the published text of the standard; its schema files could not be
+  reached, so it has not been checked against them.
+
+## New versions of documents (module 8, first part, 2026-12-27)
+
+- **A segment that is still there stays the same segment**, reworded or not: it keeps its id, and with it its comments, history, LQA errors
+  and place in views. In Java the new version had other keys, and everything had to follow. The rules of what belongs to what are Java's
+  (`Reimport`), but for one: names that only count the texts (1, 2, 3...) are not trusted, since one new text at the top would give each text
+  the name of another.
+- **102%, 101% and 100%** as in Java: without string IDs, one neighbour with the same text makes it the same place. The same text somewhere
+  else keeps its translation, and somebody has to confirm it again.
+- **A segment whose source changed begins again.** The old source and translation stay with it: in the Segment pane with what is different, and
+  as a match. One can choose that it begins with the old translation, not confirmed.
+- **Idea 7**: the filter "Source changed by a new version" shows those until somebody confirms them; QA says when the translation is still the one
+  of the old source.
+- **The old version is kept whole**, as a document that nobody sees, with a copy of its translations and with the segments that are gone
+  and all that belongs to them. Going back to it is an update like any other: first one sees what would change. "Translations from" takes
+  them from any version kept. An update cannot be undone with Ctrl+Z, since it has this.
+- **Columns of a table follow their headings**, sheets too. When the column of the source, a translation or the ID is not there any more,
+  nothing goes on until somebody says what the columns are.
+- **Segments that somebody joined or split** stay when their paragraph is as it was. In one that changed, the rules cut again: a joined one is
+  offered as the old translation, the parts of a split one are put together. In Java they were only dropped.
+- **The header of a PO** keeps its translation when only its dates change; it has to be confirmed again.
+- Tried with 8,000 random updates of documents with work in them (nothing lost, the old version as it was, the project in order), and with
+  each sample document updated with itself: all 102%, and the same export. 100,000 segments take about five seconds.
+- **Schema 9**: `documents.version_of` and `version`, and the table `earlier`.
+- **Not yet**: a new version from Google Sheets.
+
+## Query sheets (module 8, 2026-12-27)
+
+- **OmegaQ knows nobody's sheet.** A wizard in a window of its own asks what each column is, which tabs have queries, what the words of the
+  status column mean, and which projects this is for. It guesses what it can from headings in six languages; everything can be changed.
+  Columns it has no use for are never touched.
+- **The format and the file are two things.** The format is for all projects (kept in the library's folder as `query-sheet.json`, so a team
+  that shares the library shares it), or of one project, or of a template and the projects made with it. The file is each project's; a template
+  can name one for all its projects. A format that all projects have is only replaced when somebody says so.
+- **Columns are found by their headings**, so that a column can move, or others can come, without setting it up again.
+- **Which segment a query is about:** the string ID, then the context, then the source text, narrowed by the columns with the file and the
+  source if there are any. A query by its text alone is about every segment with that text. What fits nothing stands apart in the page, and can be
+  connected by hand to the open segment.
+- **Whose queries:** those of the own language and those without one (or with a word that is no language, as "All"). The ones of other
+  languages have a grey mark and can be read, but are no news, wait for nothing in the filter and are nothing for QA.
+- **News** is what somebody else wrote since the person last saw it: a new query, a new answer, another status. It stays under the grid until it has
+  been seen. The first time a sheet is read, nothing in it is news.
+- **The sheet is looked at every 20 seconds**, in the background, and read only if the file has changed.
+- **Asking writes one row** at the end of the right tab: the look of the row above, dates in the way the sheet writes them, the next number,
+  the word for a new query. A table of Excel grows with it. Everything else in the file stays as it is.
+- **If somebody has the file open in Excel** (or it cannot be written for another reason), the question stays in the project and is written
+  later, by itself. OmegaQ never writes over a file that Excel has open.
+- **Answers are not written from OmegaQ**: they are the client's and the project manager's.
+- **QA** warns of a query without an answer, also when the segment is confirmed.
+- **Not yet:** Google Sheets. It will use the same formats; only where the rows come from is another matter.
+
+## Screenshots (module 8, 2026-12-27)
+
+- **OmegaQ keeps no pictures.** The project says where they are and what a person said about them; the pictures stay in the client's folder, in
+  the Excel file, or on the web.
+- **A cloud is a folder.** Google Drive, OneDrive and Dropbox show theirs on the computer, and fetch a file when it is opened. So nobody
+  signs in to anything in OmegaQ, and every cloud works. Where the folder is somewhere else on another person's computer (`G:` here,
+  `H:` there), they show it once; the part of the path that differs is remembered for the other projects and for query sheets too.
+- **Links are fetched only if the person says so**, once, on their own computer; the project cannot decide it for them. Only `https`, without
+  signing in, and nothing about the project goes along. A picture that needs signing in opens in the browser. Copies stay on the
+  computer (500 MB, a week), unless that is turned off. The system's own encryption is used (`native-tls`), so that a company's certificates count.
+- **Signing in to Google** is left for the linked Google Sheets: to read a whole folder an app needs a permission that Google restricts.
+- **What belongs to what:** what a person said, then a list, then the rows of Excel documents, then the names of the files. In a name the
+  longest string ID counts; an ID of one word counts only if it is the whole name, and a number if it is long. All of a folder that is called
+  like a string is of that string.
+- **Nobody has to say the columns** of an Excel document: they are known by the string IDs and sources that they have. For a list the same is
+  proposed, and can be changed.
+- **Pictures in Excel files** are read when they are over the cells, in a cell (Excel 365), in a cell by WPS (`DISPIMG`), or named by a link, `IMAGE` or
+  `HYPERLINK`. One that begins at the foot of a row is of the next row.
+- **Queries** show the pictures and links of their row. A new question takes the name or link of the first screenshot with it if the sheet has a column for it.
+  OmegaQ puts no pictures into Excel files.
+- **New ones** (pasted, or dropped on the segments) go into the folder, called like the string, so that the others get them too. "Not of this one" deletes nothing.
+- **The pane has a place of its own**, larger than the others, and opens by itself the first time that a project has screenshots.
+- **Not yet:** marking a place in a picture, reading the text of a picture (Guido: no), several sizes of the same picture.
+
+## Slices (module 8, 2026-12-27)
+
+- **A slice begins with a paragraph**, and not with any segment as in Java. So joining and splitting segments never touches a border, and a
+  document is cut in the same way in every language. Who works on a slice is said for each language.
+- **Equal slices** are measured in words, segments or characters. The border goes where it is nearest to the equal share (Java's rule).
+- **It works like a document of its own**: pre-translation, QA ("this document") and review files take only the slice that is open. Numbers are those of the
+  document, so that two people mean the same segment. Export writes the whole document, since a part of a file is no file.
+- **The name of a slice** ("2") is its place. After a new version of the document each slice goes where most of its texts went.
+- **The names of people say who does what, and hold nobody back.** That needs the server (module 9).
+
+## Automated actions and the master TM (module 8, 2026-12-27)
+
+- **An action is "when" and "what"**, done in the order of the list. When: documents are added, get a new version, or are finished by the
+  translator, reviewer 1 or reviewer 2. What: pre-translate, write an analysis, write a QA report, send to the master TM, export. These are Java's; that
+  each step can finish a document is new.
+- **A document is finished** in a language when all its segments are confirmed at that step. Locked ones do not count, since nobody can confirm
+  them. If somebody changes a segment of a finished document and confirms it again, the actions are done again.
+- **They are done by whoever is at the computer** when it happens, in the background: in the editor and in `omegaq import`, `update`, `confirm` and
+  `review-in`. With the server, it will do them.
+- **Reports** go into the folder `reports` beside the project, with the date and time in their names; none is ever replaced. Exports go where
+  exports always go, a folder for each language. A document with QA errors is not exported if the QA settings hold it back.
+- **Pre-translation by an action fills only empty segments**, and none that somebody worked on while it was running.
+- **What was done is kept** in the project (the last 200 lines), and shown on the page.
+- **One that fails does not stop the others.** Stop in the progress bar ends them all.
+- **An action of a newer OmegaQ** is kept and not done.
+- **The master TM** is one of the project's TMs, one for each language. Its matches are used like the others'. Confirmed segments do not go into it one
+  by one: it cannot be the master TM and the one that gets them. It gets translations from an action or the button on the page *TMs*.
+- **A translation takes the place** of the one for the same source in the same context; a newer one in the master TM stays.
+- **A template** can give its projects a master TM by name (`{client}-Master-{lang}`): the first project makes it in the library, the next ones use it.
+
+## Translation kits, two versions, progress report (module 8, 2026-12-27)
+
+- **A kit** is one zip for one person in one language, at one step: XLIFF files with up to three matches for each segment, the same matches as TMX,
+  the terms of these documents as TBX and CSV, and a page that says what to do. These are Java's; that slices go into a kit, and that a kit can
+  be XLIFF 2.0 or 2.2, is new. The files are OmegaQ's review files, so one program reads both.
+- **XLIFF 1.2 is proposed**, since nearly all programs open it. In 2.0 and 2.2 the matches are only in the TMX.
+- **For a reviewer** a segment counts as open until a reviewer has confirmed it, whatever the translator did. So their program shows what is
+  left to do.
+- **It comes back as the work of the person** it was for, whoever takes it back: the history says their name. What their program calls translated,
+  signed off or final is confirmed at their step; the rest goes in without confirming it. Confirmed segments go into the TMs that are written.
+- **Which kit it is** is in the files themselves; one XLIFF of it is enough, and other files in the zip do no harm.
+- **Newer work is never written over.** If a segment has another text here than when the kit was made, or a later step has confirmed it, both
+  versions stay, and a person chooses (*Two versions*). The same now for review files, which only told the numbers of such segments. An
+  empty segment is no newer work, nor is the same person's own earlier delivery.
+- **Taking the other version** makes it the work of whoever sent it, and takes back the confirmations of later steps. The text that was here is in the history.
+- **What waits is kept in the project** until somebody chooses, also when its segment was joined, split or taken out: then its text can be copied. A segment
+  with two versions does not go into the master TM.
+- **A progress report** counts the words of the source: translated, and confirmed at each step that somebody has used in the project. It says who has a slice
+  or a kit that is not back. As a web page in one file, to send or print, and as CSV. Deadlines of each person come with the server.
+
+## Term extraction, alignment, what was changed (module 8, 2026-12-27)
+
+- **Candidates for the term base** are found as in Java: words, and up to eight words in a row, that come back at least so many times, that do not
+  begin or end with "the", "of" and the like, and that are not only a part of a longer candidate. In Chinese, Japanese, Thai and other writings without
+  spaces, characters in a row. New here: **a guess of the translation**, by the translations that the project has. It is only a guess: nothing goes
+  into the term base until somebody has ticked it.
+- **"Not a term"** is kept in the project, for everybody who opens it, and can be taken back.
+- **Alignment** pairs sentences by their lengths and numbers, as Java does, and then once more by their words: those that came together in the first
+  round, and those that look alike in both languages (names, "hospital"). No list of words comes with the program and no AI is used.
+  Tried with 3,000 pairs out of a public TM (COVID texts, English and Spanish) after every tenth was put out of place: of the pairs that OmegaQ is sure of,
+  97 of 100 were right with Java's way and 99.6 with this one, and it finds 99 of 100 instead of 86. The numbers for other languages are not known.
+- **Pairs that OmegaQ is not sure of** are not ticked: somebody has to look at them. Those are the ones with more than one sentence on a side, with
+  nothing on a side, or with little in common.
+- **Files with string IDs** (JSON, properties, Android...) are paired by those, whatever their order. A file with both languages in it, as a PO, gives its own.
+- **What goes into the TM** has the document's name, the sentences around it, and so 101% and 102% matches when the same document comes again.
+- **Pairs are not kept** when the project is closed: they are for the TM. "Save for Excel" keeps them.
+- **What was changed** compares each translation now with the translator's last text, the first reviewer's, or the one of a moment. A segment that nobody
+  has touched counts as not changed; what a document came with counts as the first text. The percent is Java's: characters changed, of the longer text.
+
+## LQA, its report, and corrections to the client (module 8, 2026-12-27)
+
+- **Whether LQA corrects translations** is said for each project, or in its template (Guido). At first it does not: whoever does LQA writes the corrected text
+  beside the error, and the translator or a reviewer accepts or rejects it. Where it does, that text goes into the translation at once, and LQA can also
+  type in the segments.
+- **LQA comes after all steps.** So what it corrects takes back no confirmation, and it confirms nothing. The change is tracked, and the history says that it was LQA.
+  An accepted correction is the work of whoever proposed it; the error says who accepted it. If the segment was confirmed, the TMs get the new text.
+- **An error** has a kind, how bad it is, a comment, the translation as it was, and what became of it: open, corrected or rejected. Accepting can be undone.
+- **The score** is Java's: 1 less the points for each word of the source; points are those of the severity times the weight of the kind. New: a rejected
+  error costs nothing. The kinds, weights, points and the score needed are the project's.
+- **Who may record errors:** everyone, the reviewers and LQA, or only LQA, as in Java.
+- **The LQA report** is an Excel file with the columns that Guido asked for (string ID, source, original translation, translation after LQA with the
+  changes in colour, comment, status) and some more, and a second sheet with the score. A segment that LQA changed without recording an error is in it too. The
+  layout can follow a template of Guido's when there is one.
+- **Corrections into the client's table** (idea 3): what LQA corrected, or everything that changed since a moment, goes into the cells of the same strings of an
+  Excel, CSV or TSV file. The string ID says which one it is, and where there is none, the source.
+- **The client's file is never changed.** OmegaQ writes a copy in which only those cells are different.
+- **A string is not written unless somebody ticks it** if its source is another one there or its cell has another text than was delivered; not at all if it is missing,
+  there twice, or a formula.
+- **The columns** are guessed as for documents, can be changed, and are known again for the next file with the same headings.

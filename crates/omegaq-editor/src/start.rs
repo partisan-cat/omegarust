@@ -84,6 +84,15 @@ impl Editor {
                                     .flex()
                                     .gap_1()
                                     .child(
+                                        Button::new("start-dashboard")
+                                            .ghost()
+                                            .small()
+                                            .label(Command::Dashboard.short())
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.run(Command::Dashboard, window, cx);
+                                            })),
+                                    )
+                                    .child(
                                         Button::new("start-library")
                                             .ghost()
                                             .small()

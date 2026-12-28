@@ -1,4 +1,4 @@
--- OmegaQ project file, version 8. Texts are UTF-8; places in them are counted in bytes; times are milliseconds since
+-- OmegaQ project file, version 9. Texts are UTF-8; places in them are counted in bytes; times are milliseconds since
 -- 1970 (UTC). A text has U+FFFC where a tag is, and its tags are JSON beside it (see text.rs).
 
 CREATE TABLE project (
@@ -36,7 +36,11 @@ CREATE TABLE documents (
     bytes    BLOB NOT NULL,            -- the file itself
     removed  TEXT,                     -- its name when it was taken out; NULL: it is in the project (not in version 7)
     removed_at INTEGER,
-    removed_by INTEGER REFERENCES people
+    removed_by INTEGER REFERENCES people,
+    -- An earlier version of a document that got a new one: of which, and what was chosen then (JSON). It is among the
+    -- removed ones, with the time and the person of the new version. Version 8 did not have them.
+    version_of INTEGER REFERENCES documents ON DELETE CASCADE,
+    version    TEXT
 );
 
 CREATE TABLE document_languages (
@@ -141,6 +145,22 @@ CREATE TABLE translations (
     PRIMARY KEY (segment, language)
 ) WITHOUT ROWID;
 
+-- A translation whose source has changed since, or that a new version of the document did not take. Version 8 did not
+-- have it.
+CREATE TABLE earlier (
+    segment     INTEGER NOT NULL REFERENCES segments ON DELETE CASCADE,
+    language    INTEGER NOT NULL REFERENCES languages ON DELETE CASCADE,
+    source      TEXT NOT NULL,
+    source_tags TEXT,
+    text        TEXT NOT NULL,
+    tags        TEXT,
+    person      INTEGER REFERENCES people, -- who wrote the translation
+    at          INTEGER,                   -- and when
+    confirmed   INTEGER NOT NULL,          -- by how many steps it was
+    replaced_at INTEGER NOT NULL,          -- when the new version came
+    PRIMARY KEY (segment, language)
+) WITHOUT ROWID;
+
 CREATE TABLE history (
     id       INTEGER PRIMARY KEY AUTOINCREMENT,
     segment  INTEGER NOT NULL REFERENCES segments ON DELETE CASCADE,
@@ -172,7 +192,16 @@ CREATE TABLE lqa_errors (
     person   INTEGER REFERENCES people,
     category TEXT NOT NULL,
     severity TEXT NOT NULL,
-    note     TEXT NOT NULL
+    note     TEXT NOT NULL,
+    -- the translation as it was, and as it should be. Version 9 did not have these
+    before        TEXT,
+    before_tags   TEXT,
+    proposal      TEXT,
+    proposal_tags TEXT,
+    state         TEXT NOT NULL DEFAULT 'open',    -- "open", "corrected", "rejected"
+    answer        TEXT NOT NULL DEFAULT '',
+    answered_by   INTEGER REFERENCES people,
+    answered_at   INTEGER
 );
 CREATE INDEX lqa_errors_of_segment ON lqa_errors (segment, language);
 

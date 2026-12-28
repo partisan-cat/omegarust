@@ -189,6 +189,36 @@ impl Project {
         Ok(changes)
     }
 
+    /// The source and the translation of whole units, with these segments, as they are in a file.
+    pub(super) fn whole_texts(
+        &self,
+        document: DocumentId,
+        language: &Language,
+        segments: &[Segment],
+    ) -> Result<HashMap<i64, (String, String)>> {
+        let units = self.units(document, self.target(language)?)?;
+        let places = self.places(document)?;
+        let mut out = HashMap::new();
+        for of_unit in segments.chunk_by(|a, b| a.unit == b.unit) {
+            let Some((id, unit)) = of_unit
+                .first()
+                .and_then(|s| Some((s.unit, units.get(&s.unit)?)))
+            else {
+                continue;
+            };
+            let new = change(unit, of_unit, &places, false, &self.source, language);
+            let text = match new {
+                Some(new) => new.parts.iter().flatten().map(Text::written).collect(),
+                None => unit
+                    .file
+                    .as_ref()
+                    .map_or_else(String::new, |(t, _)| t.written()),
+            };
+            out.insert(id, (unit.source.written(), text));
+        }
+        Ok(out)
+    }
+
     fn units(&self, document: DocumentId, target: i64) -> Result<HashMap<i64, Unit>> {
         let mut q = self.db.prepare_cached(
             "SELECT u.id, u.key, u.source, u.tags, u.cut, f.text, f.tags, f.placed AND NOT f.fuzzy FROM units u \
@@ -288,6 +318,7 @@ fn change(
             complete,
             level,
             by,
+            more: Vec::new(),
         });
     }
     if segments.iter().all(|s| s.translation.is_none()) {
@@ -297,6 +328,7 @@ fn change(
             complete: false,
             level: 0,
             by,
+            more: Vec::new(),
         });
     }
     if as_in_file && complete {
@@ -310,6 +342,7 @@ fn change(
                 complete,
                 level,
                 by,
+                more: Vec::new(),
             });
     }
     let mut whole = Text::default();
@@ -332,5 +365,6 @@ fn change(
         complete,
         level,
         by,
+        more: Vec::new(),
     })
 }

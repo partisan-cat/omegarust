@@ -64,14 +64,14 @@ impl Project {
     /// # Errors
     /// When it is the last of its paragraph, one of the two may not be changed, or the file itself cut the paragraph.
     pub fn join(&mut self, id: SegmentId, language: &Language, role: Role) -> Result<SegmentId> {
-        let (a, step) = self.to_change(id, language, role)?;
+        let a = self.to_change(id, language, role)?;
         let segments = self.of_unit(a.unit, language)?;
         let next = segments
             .iter()
             .skip_while(|s| s.id != id)
             .nth(1)
             .ok_or_else(|| Error::new("cut.last", &[]))?;
-        let (b, _) = self.to_change(next.id, language, role)?;
+        let b = self.to_change(next.id, language, role)?;
         let source = self.uncut(a.unit)?;
         let (at_a, at_b) = (self.range(a.id)?, self.range(b.id)?);
         let space = between(&source[at_a.last..at_b.first], &self.source, language);
@@ -105,7 +105,11 @@ impl Project {
             && b.translation.is_some();
         let kept: Vec<Step> = Step::ALL
             .into_iter()
-            .filter(|&s| s < step && a.confirmations().has(s) && b.confirmations().has(s))
+            .filter(|&s| {
+                role.step().is_none_or(|step| s < step)
+                    && a.confirmations().has(s)
+                    && b.confirmations().has(s)
+            })
             .filter(|_| registered)
             .collect();
 
@@ -142,7 +146,7 @@ impl Project {
         }
         in_views(&tx, target, &[a.id, b.id], &[new])?;
         before.replaced = Some((vec![a.id, b.id], vec![new]));
-        record(&tx, new, target, person, "joined", step, whole.as_ref())?;
+        record(&tx, new, target, person, "joined", role, whole.as_ref())?;
         tx.commit()?;
         self.keep(before);
         Ok(new)
@@ -161,7 +165,7 @@ impl Project {
         role: Role,
         at: usize,
     ) -> Result<[SegmentId; 2]> {
-        let (old, step) = self.to_change(id, language, role)?;
+        let old = self.to_change(id, language, role)?;
         let segments = self.of_unit(old.unit, language)?;
         self.uncut(old.unit)?;
         let chars = old.source.chars();
@@ -199,7 +203,7 @@ impl Project {
         before.moved = take_along(&tx, id, first, target)?;
         in_views(&tx, target, &[id], &[first, second])?;
         before.replaced = Some((vec![id], vec![first, second]));
-        record(&tx, first, target, person, "split", step, old.target())?;
+        record(&tx, first, target, person, "split", role, old.target())?;
         tx.commit()?;
         self.keep(before);
         Ok([first, second])
@@ -306,7 +310,7 @@ fn record(
     language: i64,
     person: i64,
     what: &str,
-    step: Step,
+    role: Role,
     text: Option<&Text>,
 ) -> Result<()> {
     Entry {
@@ -314,7 +318,7 @@ fn record(
         language,
         person,
         what,
-        step: Some(step),
+        role: Some(role),
         text,
     }
     .write(tx)

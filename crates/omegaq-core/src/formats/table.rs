@@ -4,7 +4,7 @@
 //!
 //! The rules come from OmegaQ's Java version (its Multilingual filter).
 
-use std::ops::Range;
+use std::{collections::BTreeMap, ops::Range};
 
 use serde::{Deserialize, Serialize};
 
@@ -136,7 +136,7 @@ pub struct Row {
 }
 
 impl Row {
-    fn cell(&self, column: u32) -> Option<&Cell> {
+    pub(crate) fn cell(&self, column: u32) -> Option<&Cell> {
         self.cells.iter().find(|c| c.column == column)
     }
 
@@ -145,7 +145,7 @@ impl Row {
         cell.and_then(|c| c.text.as_deref()).unwrap_or_default()
     }
 
-    fn value(&self, column: u32) -> &str {
+    pub(crate) fn value(&self, column: u32) -> &str {
         let cell = self.cell(column);
         cell.and_then(|c| c.value.as_deref()).unwrap_or_default()
     }
@@ -191,12 +191,16 @@ pub struct Grid {
 }
 
 /// A cell to write.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Write {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Write {
     pub sheet: String,
     pub row: u32,
     pub column: u32,
     pub text: String,
+    /// The text is a number, and the cell is to have it as one.
+    pub number: bool,
+    /// The row whose cell in this column it looks like, if it has no look of its own.
+    pub like: Option<u32>,
 }
 
 /// `A`, `B`... `AA`.
@@ -280,7 +284,7 @@ fn guess_sheet(sheet: &Sheet, source: &Language, targets: &[Language]) -> (Sheet
 
 impl Table {
     /// What the columns of all sheets seem to be; and whether one of them is clearly a table for translations.
-    pub(super) fn guess(grid: &Grid, source: &Language, targets: &[Language]) -> (Self, bool) {
+    pub(crate) fn guess(grid: &Grid, source: &Language, targets: &[Language]) -> (Self, bool) {
         let mut likely = false;
         let sheets = grid.sheets.iter().map(|s| {
             let (how, is) = guess_sheet(s, source, targets);
@@ -300,7 +304,7 @@ impl Table {
 }
 
 impl SheetColumns {
-    fn first(&self, role: Role) -> Option<u32> {
+    pub(crate) fn first(&self, role: Role) -> Option<u32> {
         self.columns
             .iter()
             .find(|c| c.role == role)
@@ -308,13 +312,13 @@ impl SheetColumns {
     }
 
     /// The column of the texts, and whether the translations go in it too.
-    fn source(&self) -> Option<(u32, bool)> {
+    pub(crate) fn source(&self) -> Option<(u32, bool)> {
         let source = self.first(Role::Source).map(|c| (c, false));
         source.or_else(|| self.first(Role::Replace).map(|c| (c, true)))
     }
 
     /// The column of a language.
-    fn target(&self, language: &Language) -> Option<u32> {
+    pub(crate) fn target(&self, language: &Language) -> Option<u32> {
         let of = || self.columns.iter().filter(|c| c.role == Role::Target);
         of().find(|c| c.language.parse::<Language>().ok().as_ref() == Some(language))
             .or_else(|| of().find(|c| c.language.is_empty()))
@@ -332,7 +336,7 @@ impl SheetColumns {
 }
 
 /// The rows with texts: its sheet, how that is read, and the row.
-fn rows<'a>(
+pub(crate) fn rows<'a>(
     grid: &'a Grid,
     table: &'a Table,
 ) -> impl Iterator<Item = (&'a Sheet, &'a SheetColumns, &'a Row)> {
@@ -451,6 +455,7 @@ pub(super) fn cells(
                     row: first,
                     column: to,
                     text: target.code().to_owned(),
+                    ..Write::default()
                 });
             }
             last = Some((&sheet.name, to));
@@ -471,6 +476,7 @@ pub(super) fn cells(
             row: row.index,
             column: to,
             text,
+            ..Write::default()
         });
     }
     out
@@ -659,6 +665,71 @@ fn delimited_with(d: &Delimited, new: &[Write]) -> Result<Vec<u8>> {
         }
     }
     d.file.encode(&edited(text, edits))
+}
+
+/// The file with these cells. A row that is not there comes after the last one; a table of Excel that ends above it
+/// gets it too.
+pub(crate) fn with_cells(
+    format: Format,
+    bytes: &[u8],
+    options: &Options,
+    new: &[Write],
+) -> Result<Vec<u8>> {
+    if format == Format::Excel {
+        return sheets::with_rows(bytes, new);
+    }
+    let d = delimited(bytes, options)?;
+    let there = u32::try_from(d.rows.len()).unwrap_or(u32::MAX);
+    let (old, more): (Vec<Write>, Vec<Write>) = new.iter().cloned().partition(|w| w.row < there);
+    let bytes = if old.is_empty() {
+        bytes.to_vec()
+    } else {
+        delimited_with(&d, &old)?
+    };
+    if more.is_empty() {
+        return Ok(bytes);
+    }
+    let d = delimited(&bytes, options)?;
+    let mut text = d.file.text.clone();
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push_str(end);
+    }
+    let width = d.rows.iter().map(Vec::len).max().unwrap_or(0);
+    let mut rows: BTreeMap<u32, BTreeMap<u32, &str>> = BTreeMap::new();
+    for w in &more {
+        rows.entry(w.row).or_default().insert(w.column, &w.text);
+    }
+    for cells in rows.values() {
+        let last = cells.keys().next_back().map_or(0, |c| *c + 1);
+        let width = u32::try_from(width).unwrap_or(0).max(last);
+        let line: Vec<String> = (0..width)
+            .map(|c| {
+                let value = cells.get(&c).copied().unwrap_or_default();
+                if value.contains([d.separator, '"', '\n', '\r']) {
+                    format!("\"{}\"", value.replace('"', "\"\""))
+                } else {
+                    value.to_owned()
+                }
+            })
+            .collect();
+        text.push_str(&line.join(&d.separator.to_string()));
+        text.push_str(end);
+    }
+    d.file.encode(&text)
+}
+
+/// The file with other texts in cells of rows that it has.
+pub(crate) fn with_texts(
+    format: Format,
+    bytes: &[u8],
+    options: &Options,
+    new: &[Write],
+) -> Result<Vec<u8>> {
+    if format == Format::Excel {
+        return sheets::with_cells(bytes, new);
+    }
+    delimited_with(&delimited(bytes, options)?, new)
 }
 
 /// The cells of a file.

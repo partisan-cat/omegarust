@@ -84,10 +84,32 @@ pub enum Command {
     RenewView,
     Views,
     Panes,
+    OtherLanguages,
     Keys,
     EditTag,
     Home,
     Library,
+    Dashboard,
+    Update,
+    AskQuery,
+    Queries,
+    QuerySheet,
+    Screenshots,
+    PasteScreenshot,
+    ScreenshotSetup,
+    Slices,
+    Actions,
+    Kits,
+    ExtractTerms,
+    AddLqaError,
+    Lqa,
+    Corrections,
+    Align,
+    Compare,
+    Progress,
+    TwoVersions,
+    ReplaceInTms,
+    Palette,
 }
 
 /// The action that every key and menu item sends.
@@ -122,7 +144,7 @@ const fn about(
     }
 }
 
-const ALL: [About; 76] = [
+const ALL: [About; 98] = [
     about(Command::Confirm, "confirm", "ctrl-enter", "circle-check"),
     about(
         Command::TakeBack,
@@ -232,10 +254,52 @@ const ALL: [About; 76] = [
     about(Command::RenewView, "renew_view", "", "refresh-cw"),
     about(Command::Views, "views", "", "layers"),
     about(Command::Panes, "panes", "", "layout-dashboard"),
+    about(Command::OtherLanguages, "other_languages", "", "languages"),
     about(Command::Keys, "keys", "", "keyboard"),
     about(Command::EditTag, "edit_tag", "f7", "code-xml"),
     about(Command::Home, "home", "", "folder-kanban"),
     about(Command::Library, "library", "", "library"),
+    about(Command::Dashboard, "dashboard", "", "layout-list"),
+    about(Command::Update, "update", "", "file-diff"),
+    about(
+        Command::AskQuery,
+        "ask_query",
+        "ctrl-shift-a",
+        "message-circle-plus",
+    ),
+    about(Command::Queries, "queries", "", "messages-square"),
+    about(Command::QuerySheet, "query_sheet", "", "table-properties"),
+    about(Command::Screenshots, "screenshots", "f12", "image"),
+    about(
+        Command::PasteScreenshot,
+        "paste_screenshot",
+        "ctrl-shift-v",
+        "clipboard-paste",
+    ),
+    about(Command::ScreenshotSetup, "screenshot_setup", "", "images"),
+    about(Command::Slices, "slices", "", "rows-3"),
+    about(Command::Actions, "actions", "", "zap"),
+    about(Command::Progress, "progress", "", "chart-column"),
+    about(Command::Kits, "kits", "", "package"),
+    about(Command::ExtractTerms, "extract_terms", "", "pickaxe"),
+    about(
+        Command::Align,
+        "align",
+        "",
+        "align-horizontal-justify-center",
+    ),
+    about(
+        Command::AddLqaError,
+        "add_lqa_error",
+        "ctrl-shift-l",
+        "flag",
+    ),
+    about(Command::Lqa, "lqa", "", "clipboard-check"),
+    about(Command::Corrections, "corrections", "", "table-2"),
+    about(Command::Compare, "compare", "", "diff"),
+    about(Command::TwoVersions, "two_versions", "", "git-compare"),
+    about(Command::ReplaceInTms, "replace_in_tms", "", "replace-all"),
+    about(Command::Palette, "palette", "ctrl-shift-p", "command"),
 ];
 
 impl Command {
@@ -308,6 +372,9 @@ impl Command {
                 | Self::Ribbon
                 | Self::Keys
                 | Self::Library
+                | Self::ReplaceInTms
+                | Self::Dashboard
+                | Self::Palette
         )
     }
 }

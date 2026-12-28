@@ -163,7 +163,7 @@ fn parts(code: &str) -> (String, String, String) {
 }
 
 /// Whether what a column holds can go to a project's language: `es` and `es-AR` do, `es-ES` and `es-AR` do not.
-pub(super) fn matches(column: &str, language: &str) -> bool {
+pub(crate) fn matches(column: &str, language: &str) -> bool {
     if column.trim().is_empty() {
         return true;
     }
@@ -552,7 +552,7 @@ fn with_country(code: &str, words: &[&str], at: usize, count: usize, heading: &s
 
 /// The language that a heading says, as the project calls it if it is one of the project's; empty if it says none, or
 /// one of which the project has two.
-pub(super) fn said(heading: &str, project: &[String]) -> String {
+pub(crate) fn said(heading: &str, project: &[String]) -> String {
     let heading = heading.trim();
     if heading.is_empty() {
         return String::new();

@@ -558,7 +558,29 @@ fn seg(xml: &mut Reader<impl BufRead>) -> std::result::Result<Text, String> {
 /// # Errors
 /// When the TM cannot be read or the file cannot be written.
 pub fn export(tm: &Memory, to: impl Write) -> Result<usize> {
-    write(tm, to, |each| tm.each(each))
+    write(languages_of(tm), to, |each| tm.each(|m| each(&m.entry)))
+}
+
+/// Entries that are in no TM, as TMX.
+///
+/// # Errors
+/// When the file cannot be written.
+pub fn export_entries(
+    entries: &[Entry],
+    source: &Language,
+    target: &Language,
+    to: impl Write,
+) -> Result<usize> {
+    write([source, target], to, |each| {
+        for e in entries {
+            each(e)?;
+        }
+        Ok(())
+    })
+}
+
+fn languages_of(tm: &Memory) -> [&Language; 2] {
+    [tm.source_language(), tm.target_language()]
 }
 
 /// The same with only some entries.
@@ -566,10 +588,10 @@ pub fn export(tm: &Memory, to: impl Write) -> Result<usize> {
 /// # Errors
 /// As [`export`].
 pub fn export_some(tm: &Memory, ids: &[EntryId], to: impl Write) -> Result<usize> {
-    write(tm, to, |each| {
+    write(languages_of(tm), to, |each| {
         for &id in ids {
             if let Some(m) = tm.get(id)? {
-                each(m)?;
+                each(&m.entry)?;
             }
         }
         Ok(())
@@ -577,9 +599,9 @@ pub fn export_some(tm: &Memory, ids: &[EntryId], to: impl Write) -> Result<usize
 }
 
 fn write(
-    tm: &Memory,
+    [source, target]: [&Language; 2],
     to: impl Write,
-    all: impl FnOnce(&mut dyn FnMut(super::Match) -> Result<bool>) -> Result<()>,
+    all: impl FnOnce(&mut dyn FnMut(&Entry) -> Result<bool>) -> Result<()>,
 ) -> Result<usize> {
     let mut to = std::io::BufWriter::new(to);
     let quoted = |s: &str| {
@@ -587,7 +609,7 @@ fn write(
         escape(s, |_| true, &mut out);
         out.replace('"', "&quot;")
     };
-    let (source, target) = (tm.source_language().code(), tm.target_language().code());
+    let (source, target) = (source.code(), target.code());
     write!(
         to,
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE tmx SYSTEM \"tmx14.dtd\">\n<tmx version=\"1.4\">\n\
@@ -596,8 +618,7 @@ fn write(
         env!("CARGO_PKG_VERSION")
     )?;
     let mut count = 0;
-    all(&mut |m| {
-        let e = &m.entry;
+    all(&mut |e| {
         let mut unit = String::from("<tu");
         for (name, value) in [
             ("creationid", e.created_by.clone()),

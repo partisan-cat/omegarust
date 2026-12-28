@@ -8,11 +8,15 @@ use serde::{Deserialize, Serialize};
 use super::{About, Kind, Library, name_of};
 use crate::{
     Error, Language, Result,
+    actions::Action,
     formats::{Mark, Options},
     limits::Limits,
-    project::{Cutting, Details, Project},
+    project::{Attached, Cutting, Details, Project, lqa::Lqa},
     qa::Profiles,
+    queries::QuerySheet,
+    screenshots::Screenshots,
     segmentation::OwnRules,
+    terms::Platform,
     tm::Filling,
     workflow::Step,
 };
@@ -78,10 +82,14 @@ pub struct Template {
     /// A segment for each paragraph, entry or cell, and not for each sentence.
     pub whole: bool,
     pub breaks_as_tags: bool,
+    /// A message with plural or gender forms is one segment, and not one for each form.
+    pub whole_messages: bool,
     pub cuts: OwnRules,
     pub marks: Vec<Mark>,
     pub tms: Making,
     pub terms: Making,
+    /// The master TM, which is made if the library has none of its name.
+    pub master: Making,
     /// TMs and term bases of the library, by name: each is used for the languages that it is for.
     pub use_tms: Vec<String>,
     pub use_terms: Vec<String>,
@@ -89,13 +97,28 @@ pub struct Template {
     pub track_from: String,
     /// An earlier role may change what a later one has confirmed.
     pub open_to_earlier: bool,
+    /// How LQA works, if it is not the usual.
+    #[serde(skip_serializing_if = "Lqa::is_usual")]
+    pub lqa: Lqa,
     /// What QA checks, if it is not the usual.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub qa: Option<Profiles>,
     #[serde(skip_serializing_if = "Limits::is_empty")]
     pub limits: Limits,
+    /// The platforms whose segments have terms of their own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub platforms: Vec<Platform>,
+    /// The query sheet of its projects. `None`: they have none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queries: Option<QuerySheet>,
+    /// Where the screenshots of its projects are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screenshots: Option<Screenshots>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pretranslate: Option<Pretranslation>,
+    /// What its projects do by themselves.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<Action>,
 }
 
 impl Default for Template {
@@ -111,17 +134,27 @@ impl Default for Template {
             targets: Vec::new(),
             whole: false,
             breaks_as_tags: false,
+            whole_messages: false,
             cuts: OwnRules::default(),
             marks: Vec::new(),
             tms: making("{project}-TM-{lang}"),
             terms: making("{project}-TB-{lang}"),
+            master: Making {
+                new: false,
+                ..making("{client}-Master-{lang}")
+            },
             use_tms: Vec::new(),
             use_terms: Vec::new(),
             track_from: step_name(Step::Reviewer1).to_owned(),
             open_to_earlier: false,
+            lqa: Lqa::default(),
             qa: None,
             limits: Limits::default(),
+            platforms: Vec::new(),
+            queries: None,
+            screenshots: None,
             pretranslate: None,
+            actions: Vec::new(),
         }
     }
 }
@@ -185,6 +218,7 @@ impl Template {
         Options {
             marks: self.marks.clone(),
             breaks_as_tags: self.breaks_as_tags,
+            forms: !self.whole_messages,
             ..Options::default()
         }
     }
@@ -202,6 +236,11 @@ impl Template {
             project.set_limits(&self.limits)?;
         }
         project.set_open_to_earlier(self.open_to_earlier)?;
+        project.set_lqa(&self.lqa)?;
+        project.set_platforms(&self.platforms)?;
+        project.set_query_sheet(self.queries.as_ref())?;
+        project.set_screenshots(self.screenshots.as_ref())?;
+        project.set_actions(&self.actions)?;
         let from = Step::ALL
             .iter()
             .position(|&s| step_name(s) == self.track_from);
@@ -224,6 +263,7 @@ impl Template {
         languages: &[Language],
     ) -> Result<SetUp> {
         let mut out = SetUp::default();
+        let project_name = project.name().to_owned();
         let several = project.targets().count() > 1;
         let about = About {
             client: self.details.client.clone(),
@@ -234,6 +274,15 @@ impl Template {
             ..About::default()
         };
         let source = project.source().clone();
+        let named = |pattern: &str, language: &Language| {
+            let mut pattern = pattern.trim().to_owned();
+            if several && !pattern.contains("{lang}") {
+                // one for each language, and never one for all
+                pattern.push_str("-{lang}");
+            }
+            let client = &self.details.client;
+            name_of(&pattern, &project_name, &source, language, client)
+        };
         for (kind, making, using) in [
             (Kind::Tm, &self.tms, &self.use_tms),
             (Kind::Terms, &self.terms, &self.use_terms),
@@ -254,18 +303,7 @@ impl Template {
                 // confirmed translations and new terms go into the new one, else into the first one
                 let mut writes = true;
                 if making.new {
-                    let mut pattern = making.pattern.trim().to_owned();
-                    if several && !pattern.contains("{lang}") {
-                        // one for each language, and never one for all
-                        pattern.push_str("-{lang}");
-                    }
-                    let name = name_of(
-                        &pattern,
-                        project.name(),
-                        &source,
-                        language,
-                        &self.details.client,
-                    );
+                    let name = named(&making.pattern, language);
                     let there = library.find(kind, &name)?;
                     let was_there = there.is_some();
                     let new = match there {
@@ -296,6 +334,44 @@ impl Template {
                 }
             }
         }
+        if self.master.new {
+            for language in languages {
+                let name = named(&self.master.pattern, language);
+                // it is not this project's alone
+                let about = About {
+                    project: String::new(),
+                    ..about.clone()
+                };
+                let (there, made) = match library.find(Kind::Tm, &name)? {
+                    Some(there) if there.fits(&source, language) => (Ok(there), false),
+                    Some(_) => (Err(Error::new("library.languages", &[&name])), false),
+                    None => {
+                        let new = library.create(Kind::Tm, &name, &source, language, about);
+                        (new, true)
+                    }
+                };
+                match there {
+                    Ok(tm) => {
+                        let is_it = |a: &Attached| a.path == tm.path;
+                        let mut used = project.memories(language)?;
+                        if !used.iter().any(is_it) {
+                            project.attach(language, &tm.path, false)?;
+                            used = project.memories(language)?;
+                        }
+                        let id = used.into_iter().find(is_it).map(|a| a.id);
+                        project.set_master(language, id)?;
+                        if !out.made.iter().any(|m| m.name == tm.name) {
+                            out.made.push(Made {
+                                kind: Kind::Tm,
+                                name: tm.name,
+                                was_there: !made,
+                            });
+                        }
+                    }
+                    Err(e) => out.wrong.push(e),
+                }
+            }
+        }
         Ok(out)
     }
 
@@ -311,6 +387,11 @@ impl Template {
             targets: project.targets().map(ToString::to_string).collect(),
             limits: project.limits()?,
             open_to_earlier: project.open_to_earlier(),
+            lqa: project.lqa().clone(),
+            platforms: project.platforms()?,
+            queries: project.query_sheet()?,
+            screenshots: project.screenshots()?,
+            actions: project.actions()?,
             ..Self::default()
         };
         let profiles = project.profiles()?;
@@ -330,6 +411,22 @@ impl Template {
             }
         }
         let folder = project_file.parent().unwrap_or(Path::new(""));
+        let mut masters = Vec::new();
+        for language in project.targets() {
+            if let Some(master) = project.master(language)? {
+                let path = folder.join(master.path);
+                let all = library.list(Kind::Tm)?;
+                if let Some(r) = all.into_iter().find(|r| r.path == path) {
+                    if masters.is_empty() {
+                        out.master = Making {
+                            new: true,
+                            pattern: r.name.replace(language.code(), "{lang}"),
+                        };
+                    }
+                    masters.push(r.name);
+                }
+            }
+        }
         for kind in Kind::ALL {
             let all = library.list(kind)?;
             let mut names = Vec::new();
@@ -349,6 +446,7 @@ impl Template {
                     }
                 }
             }
+            names.retain(|n| kind != Kind::Tm || !masters.contains(n));
             match kind {
                 Kind::Tm => out.use_tms = names,
                 Kind::Terms => out.use_terms = names,

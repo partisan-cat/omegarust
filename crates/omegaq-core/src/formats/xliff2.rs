@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use super::{
-    Change, Changes, Contents, Note, NoteKind, Part, Unit, edited,
+    Cases, Change, Changes, Contents, Note, NoteKind, Part, Unit, edited,
     encoding::Decoded,
     memoq::set,
     normal,
@@ -127,6 +127,31 @@ fn text_of(tree: &Tree<'_>, id: usize, around: Inherited<'_>) -> Result<Text> {
     Ok(inline(tree.raw(tree.node(id).inner.clone()), preserve)?.text)
 }
 
+/// An attribute of the module for plurals, genders and choices, whatever its prefix.
+fn own(tree: &Tree<'_>, id: usize, name: &str) -> Option<String> {
+    let tag = tree.raw(tree.node(id).open.clone());
+    let all = super::xml::attributes(tag);
+    let (full, _) = all
+        .into_iter()
+        .find(|(n, _)| local(n) == name && n.contains(':'))?;
+    tree.attribute(id, full)
+}
+
+/// `plural:count gender:host`.
+fn switches(tree: &Tree<'_>, unit: usize) -> Option<Cases> {
+    let switch = own(tree, unit, "switch")?;
+    let all = switch.split_whitespace().map(|s| {
+        let (kind, name) = s.split_once(':')?;
+        let known = ["plural", "ordinal", "gender", "select"].contains(&kind);
+        (known && !name.is_empty()).then(|| (kind.to_owned(), name.to_owned()))
+    });
+    let switch: Vec<_> = all.collect::<Option<_>>()?;
+    (!switch.is_empty()).then_some(Cases {
+        switch,
+        parts: Vec::new(),
+    })
+}
+
 /// The most characters a translation may have, by the size restriction module: "255" or "0,255".
 fn most(tag: &str) -> Option<u32> {
     let (_, range) = super::xml::attributes(tag)
@@ -164,6 +189,7 @@ fn unit(tree: &Tree<'_>, id: usize, around: Inherited<'_>) -> Result<Option<(Uni
         segments: Vec::new(),
         prefix: node.name[..node.name.len() - "unit".len()].to_owned(),
     };
+    let mut cases = switches(tree, id);
     let mut pieces = 0;
     for &part in &node.children {
         let kind = local(tree.node(part).name);
@@ -206,6 +232,11 @@ fn unit(tree: &Tree<'_>, id: usize, around: Inherited<'_>) -> Result<Option<(Uni
             source: range,
             target: translation,
         });
+        if let Some(c) = &mut cases {
+            let case = own(tree, part, "case").unwrap_or_default();
+            c.parts
+                .push(case.split_whitespace().map(str::to_owned).collect());
+        }
         place.segments.push(Segment {
             node: part,
             source,
@@ -215,7 +246,12 @@ fn unit(tree: &Tree<'_>, id: usize, around: Inherited<'_>) -> Result<Option<(Uni
     if unit.parts.is_empty() {
         return Ok(None);
     }
-    if pieces == 1 {
+    // each case says a value for each switch, and no two say the same
+    unit.cases = cases.filter(|c| {
+        let mut all = c.parts.iter().enumerate();
+        all.all(|(i, p)| p.len() == c.switch.len() && !c.parts[..i].contains(p))
+    });
+    if pieces == 1 && unit.cases.is_none() {
         // the file has not cut it: that is for the sentence rules
         unit.target = unit.parts.pop().and_then(|p| p.target);
     }
@@ -325,6 +361,11 @@ pub(super) fn write(
             }
         }
     }
+    for (unit, place) in &scan.units {
+        if let Some(change) = changes.get(&unit.key).filter(|c| !c.more.is_empty()) {
+            edits.extend(new_cases(&scan, file, unit, place, change));
+        }
+    }
     edits.retain(|(r, new)| tree.raw(r.clone()) != new);
     if edits.is_empty() {
         return Ok(bytes.to_vec());
@@ -336,6 +377,101 @@ pub(super) fn write(
         edits.push((open, tag));
     }
     file.encode(&edited(tree.text, edits))
+}
+
+/// The forms that a unit gets: each is a segment like that of "other", before it.
+fn new_cases(
+    scan: &Scan<'_>,
+    file: &Decoded,
+    unit: &Unit,
+    place: &Place,
+    change: &Change,
+) -> Vec<(Range<usize>, String)> {
+    let tree = &scan.tree;
+    let Some(cases) = &unit.cases else {
+        return Vec::new();
+    };
+    let p = &place.prefix;
+    let ids: Vec<String> = place
+        .segments
+        .iter()
+        .filter_map(|s| tree.attribute(s.node, "id"))
+        .collect();
+    let mut out = Vec::new();
+    for (case, text) in &change.more {
+        let like = super::forms::other_of(cases, case);
+        let like = cases.parts.iter().position(|p| Some(p) == like.as_ref());
+        let Some(segment) = like.and_then(|i| place.segments.get(i)) else {
+            continue;
+        };
+        let end = case.join("-");
+        let node = tree.node(segment.node);
+        let mut open = tree.raw(node.open.clone()).to_owned();
+        let name = super::xml::attributes(&open)
+            .into_iter()
+            .map(|(n, _)| n.to_owned())
+            .find(|n| local(n) == "case" && n.contains(':'));
+        if let Some(name) = name {
+            set(&mut open, &name, &case.join(" "));
+        }
+        if let Some(id) = tree.attribute(segment.node, "id") {
+            let mut new = format!("{id}-{end}");
+            while ids.contains(&new) {
+                new.push('_');
+            }
+            set(&mut open, "id", &new);
+        }
+        let open = with_state(&open, state(change));
+        // what is in the text has an ID of its own in the whole unit
+        let source = tree.raw(tree.node(segment.source).place.clone());
+        let source = with_ids(source, &end);
+        let code = with_ids(&code_of(text, file), &end);
+        let own = tree.raw(tree.node(segment.source).open.clone());
+        let space = match value(own, "xml:space") {
+            Some(s) if s == "preserve" => " xml:space=\"preserve\"",
+            _ => "",
+        };
+        let inside = indent(tree.text, tree.node(segment.source).place.start);
+        let around = indent(tree.text, node.place.start);
+        let last = if inside.is_empty() { "" } else { around };
+        let at = node.place.start;
+        out.push((
+            at..at,
+            format!(
+                "{open}{inside}{source}{inside}<{p}target{space}>{code}</{p}target>{last}</{p}segment>{around}"
+            ),
+        ));
+    }
+    // several at one place are one edit
+    let mut joined: Vec<(Range<usize>, String)> = Vec::new();
+    for (at, new) in out {
+        match joined.iter_mut().find(|(r, _)| *r == at) {
+            Some((_, all)) => all.push_str(&new),
+            None => joined.push((at, new)),
+        }
+    }
+    joined
+}
+
+/// The tags of a piece of the file with other IDs: `<ph id="1"/>` as `<ph id="1-few"/>`.
+fn with_ids(xml: &str, end: &str) -> String {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while let Some(from) = rest.find('<') {
+        out.push_str(&rest[..from]);
+        rest = &rest[from..];
+        let to = rest.find('>').map_or(rest.len(), |i| i + 1);
+        let mut tag = rest[..to].to_owned();
+        for name in ["id", "startRef"] {
+            if let Some(old) = value(&tag, name) {
+                set(&mut tag, name, &format!("{old}-{end}"));
+            }
+        }
+        out.push_str(&tag);
+        rest = &rest[to..];
+    }
+    out.push_str(rest);
+    out
 }
 
 #[cfg(test)]

@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     Error, Language, Result, Text,
-    project::{Own, Project, SegmentId},
+    project::{Own, Project, SegmentId, context, entry},
 };
 
 /// Where a match comes from.
@@ -359,6 +359,42 @@ pub fn memories_of(
     let folder = path.parent().unwrap_or(Path::new(""));
     let all = project.memories(target)?.into_iter();
     Ok(all.map(|a| (folder.join(a.path), a.writes)).collect())
+}
+
+/// Puts segments that somebody has confirmed, other than one by one in the editor, in the TMs that are written.
+///
+/// # Errors
+/// When the project cannot be read, or a TM cannot be written.
+pub fn remember(
+    project: &Project,
+    path: &Path,
+    language: &Language,
+    these: &[SegmentId],
+) -> Result<()> {
+    let mut tms = memories_of(project, path, language)?;
+    tms.retain(|(_, writes)| *writes);
+    if tms.is_empty() || these.is_empty() {
+        return Ok(());
+    }
+    let these: HashSet<SegmentId> = these.iter().copied().collect();
+    let mut entries = Vec::new();
+    for d in project.documents()? {
+        let segments = project.segments(d.id, language)?;
+        for (i, s) in segments.iter().enumerate() {
+            if these.contains(&s.id) && s.confirmed.iter().any(Option::is_some) {
+                entries.extend(entry(s, &context(&segments, i), &d.name));
+            }
+        }
+    }
+    for (tm, _) in tms {
+        Memory::open(&tm)?.together(|m| {
+            for e in &entries {
+                m.replace(e)?;
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

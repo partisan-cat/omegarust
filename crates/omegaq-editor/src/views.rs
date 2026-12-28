@@ -138,7 +138,11 @@ impl Editor {
 
     /// "In this document", or in the view that is open.
     pub fn in_this(&self) -> String {
-        let view = self.open.as_ref().is_some_and(|o| o.work.view().is_some());
+        let work = self.open.as_ref().map(|o| &o.work);
+        if work.is_some_and(|w| w.slice().is_some()) {
+            return t("fill.where.slice");
+        }
+        let view = work.is_some_and(|w| w.view().is_some());
         t(if view {
             "fill.where.view"
         } else {
@@ -236,8 +240,12 @@ impl Editor {
             rates,
             commented: &commented,
             lqa: &lqa,
+            lqa_open: o.work.lqa_open(),
             highlighted: &o.work.highlighted(),
             found: &found,
+            queries: &o.queries.states(o.work.language()),
+            pictured: o.screens.pictured(),
+            two: o.work.with_two(),
             measurer: o.measurer.as_deref(),
         };
         let segments = conditions.choose(&all, listed, &known)?;

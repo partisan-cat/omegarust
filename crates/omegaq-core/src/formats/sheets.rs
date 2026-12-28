@@ -28,15 +28,15 @@ const ROWS: u32 = 1 << 20;
 const COLUMNS: u32 = 1 << 14;
 
 /// A worksheet of the package.
-struct Place {
-    name: String,
-    part: String,
+pub(super) struct Place {
+    pub name: String,
+    pub part: String,
     hidden: bool,
 }
 
-struct Book {
-    workbook: String,
-    sheets: Vec<Place>,
+pub(super) struct Book {
+    pub workbook: String,
+    pub sheets: Vec<Place>,
     strings: Option<String>,
     /// The looks of the cells.
     looks: Vec<Face>,
@@ -53,7 +53,7 @@ impl Book {
     }
 }
 
-fn book(package: &mut Package<'_>) -> Result<Book> {
+pub(super) fn book(package: &mut Package<'_>) -> Result<Book> {
     let workbook = main_part(package, "xl/workbook.xml")?;
     let of = related(package, &workbook)?;
     let bytes = package
@@ -104,7 +104,7 @@ fn book(package: &mut Package<'_>) -> Result<Book> {
 }
 
 /// `B12` as row 11 and column 1.
-fn address(a: &str) -> Option<(u32, u32)> {
+pub(super) fn address(a: &str) -> Option<(u32, u32)> {
     let letters = a.len()
         - a.trim_start_matches(|c: char| c.is_ascii_alphabetic())
             .len();
@@ -158,10 +158,10 @@ fn strings(package: &mut Package<'_>, book: &Book) -> Result<Vec<String>> {
 }
 
 /// A row of a worksheet: its number, whether it is hidden, its node, and the column and node of each cell.
-type RowPlace = (u32, bool, usize, Vec<(u32, usize)>);
+pub(super) type RowPlace = (u32, bool, usize, Vec<(u32, usize)>);
 
 /// The cells of a worksheet, by the place that they say or that follows.
-fn cells(tree: &Tree<'_>) -> Vec<RowPlace> {
+pub(super) fn cells(tree: &Tree<'_>) -> Vec<RowPlace> {
     let mut out = Vec::new();
     let mut next_row = 0;
     for id in 1..tree.nodes.len() {
@@ -203,6 +203,7 @@ fn child(tree: &Tree<'_>, id: usize, name: &str) -> Option<usize> {
 fn cell(tree: &Tree<'_>, id: usize, column: u32, strings: &[String]) -> Cell {
     let kind = tree.attribute(id, "t").unwrap_or_default();
     let formula = child(tree, id, "f").is_some();
+    let ticked = |v: String| if v.trim() == "1" { "TRUE" } else { "FALSE" };
     let v = child(tree, id, "v").map(|v| tree.characters(v));
     let text = match kind.as_str() {
         _ if formula => None,
@@ -217,9 +218,12 @@ fn cell(tree: &Tree<'_>, id: usize, column: u32, strings: &[String]) -> Cell {
     Cell {
         column,
         writable: !formula && (is_text || v.is_none()),
-        value: text
-            .clone()
-            .or_else(|| v.filter(|_| kind.is_empty() || kind == "n")),
+        value: text.clone().or_else(|| match kind.as_str() {
+            "" | "n" => v,
+            // a box that can be ticked
+            "b" => v.map(|v| ticked(v).to_owned()),
+            _ => None,
+        }),
         text: text.filter(|t| !t.is_empty()),
     }
 }
@@ -260,6 +264,77 @@ pub(super) fn with_cells(bytes: &[u8], new: &[Write]) -> Result<Vec<u8>> {
     with_labels(bytes, new, &HashMap::new())
 }
 
+/// The same with rows that may be new. A table whose last row is above one of them has it too, as when somebody types
+/// there.
+pub(super) fn with_rows(bytes: &[u8], new: &[Write]) -> Result<Vec<u8>> {
+    let bytes = with_cells(bytes, new)?;
+    let mut package = Package::open(&bytes)?;
+    let book = book(&mut package)?;
+    let mut parts: HashMap<String, Vec<u8>> = HashMap::new();
+    for place in &book.sheets {
+        let mut rows: Vec<u32> = new
+            .iter()
+            .filter(|w| w.sheet == place.name)
+            .map(|w| w.row)
+            .collect();
+        rows.sort_unstable();
+        rows.dedup();
+        if rows.is_empty() {
+            continue;
+        }
+        for table in related(&mut package, &place.part)? {
+            if table.kind != "table" {
+                continue;
+            }
+            let Some(bytes) = package.part(&table.name)? else {
+                continue;
+            };
+            let file = xml::decode(&bytes)?;
+            let tree = Tree::new(&file.text)?;
+            // one with a row of totals has no room below
+            let counted = |id: usize| tree.attribute(id, "totalsRowCount");
+            let totals = tree.all("table").into_iter().filter_map(counted);
+            if totals.into_iter().any(|n| n != "0") {
+                continue;
+            }
+            let mut edits = Vec::new();
+            for name in ["table", "autoFilter"] {
+                for id in tree.all(name) {
+                    let open = tree.node(id).open.clone();
+                    let mut tag = tree.raw(open.clone()).to_owned();
+                    let Some(area) = tree.attribute(id, "ref") else {
+                        continue;
+                    };
+                    let Some((from, to)) = area.split_once(':') else {
+                        continue;
+                    };
+                    let Some((mut last, column)) = address(to) else {
+                        continue;
+                    };
+                    for row in &rows {
+                        if *row == last + 1 {
+                            last = *row;
+                        }
+                    }
+                    let to = format!("{from}:{}{}", letters(column), last + 1);
+                    if to != area {
+                        set(&mut tag, "ref", &to);
+                        edits.push((open, tag));
+                    }
+                }
+            }
+            if !edits.is_empty() {
+                let text = edited(&file.text, edits);
+                parts.insert(table.name.clone(), file.encode(&text)?);
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Ok(bytes);
+    }
+    package::with_parts(&bytes, &parts)
+}
+
 /// The same, where cells may be the names of a table's columns: `names` are the old ones and the new.
 pub(super) fn with_labels(
     bytes: &[u8],
@@ -270,9 +345,9 @@ pub(super) fn with_labels(
     let book = book(&mut package)?;
     let mut parts: HashMap<String, Vec<u8>> = HashMap::new();
     for place in &book.sheets {
-        let mut of: BTreeMap<u32, BTreeMap<u32, &str>> = BTreeMap::new();
+        let mut of: BTreeMap<u32, BTreeMap<u32, &Write>> = BTreeMap::new();
         for w in new.iter().filter(|w| w.sheet == place.name) {
-            of.entry(w.row).or_default().insert(w.column, &w.text);
+            of.entry(w.row).or_default().insert(w.column, w);
         }
         if of.is_empty() {
             continue;
@@ -291,13 +366,25 @@ pub(super) fn with_labels(
 
 fn cell_edits(
     file: &Decoded,
-    mut new: BTreeMap<u32, BTreeMap<u32, &str>>,
+    mut new: BTreeMap<u32, BTreeMap<u32, &Write>>,
 ) -> Result<Vec<(Range<usize>, String)>> {
     let tree = Tree::new(&file.text)?;
-    let written = |row: u32, column: u32, style: Option<String>, text: &str, prefix: &str| {
+    let rows = cells(&tree);
+    // the look of a cell above, for one that has none
+    let like = |w: &Write| {
+        let (.., of) = rows.iter().find(|(r, ..)| Some(*r) == w.like)?;
+        let (_, id) = of.iter().find(|(c, _)| *c == w.column)?;
+        tree.attribute(*id, "s")
+    };
+    let written = |row: u32, column: u32, style: Option<String>, w: &Write, prefix: &str| {
         let mut t = String::new();
-        escape(text, |c| file.has(c), &mut t);
+        escape(&w.text, |c| file.has(c), &mut t);
+        let style = style.or_else(|| like(w));
         let style = style.map(|s| format!(" s=\"{s}\"")).unwrap_or_default();
+        if w.number {
+            let at = format!("{}{}", letters(column), row + 1);
+            return format!("<{prefix}c r=\"{at}\"{style}><{prefix}v>{t}</{prefix}v></{prefix}c>");
+        }
         format!(
             "<{prefix}c r=\"{}{}\"{style} t=\"inlineStr\"><{prefix}is><{prefix}t xml:space=\"preserve\">{t}</{prefix}t></{prefix}is></{prefix}c>",
             letters(column),
@@ -314,7 +401,6 @@ fn cell_edits(
         .name
         .strip_suffix("sheetData")
         .unwrap_or_default();
-    let rows = cells(&tree);
     for (row, _, id, cells) in &rows {
         let Some(mut texts) = new.remove(row) else {
             continue;
@@ -802,21 +888,24 @@ mod tests {
         let xml = "<worksheet><sheetData><row r=\"1\" spans=\"1:2\"><c r=\"A1\" s=\"4\" t=\"s\"><v>0</v></c><c r=\"C1\"/></row>\
                    <row r=\"4\"/></sheetData></worksheet>";
         let file = xml::decode(xml.as_bytes()).unwrap();
-        let of = |list: &[(u32, u32, &'static str)]| {
-            let mut out: BTreeMap<u32, BTreeMap<u32, &str>> = BTreeMap::new();
-            for (r, c, t) in list {
-                out.entry(*r).or_default().insert(*c, t);
-            }
-            out
-        };
-        let new = of(&[
+        let list = [
             (0, 0, "a&"),
             (0, 1, "b"),
             (0, 3, "d"),
             (2, 0, "e"),
             (3, 1, "f"),
             (9, 0, "g"),
-        ]);
+        ];
+        let list = list.map(|(row, column, text)| Write {
+            row,
+            column,
+            text: text.to_owned(),
+            ..Write::default()
+        });
+        let mut new: BTreeMap<u32, BTreeMap<u32, &Write>> = BTreeMap::new();
+        for w in &list {
+            new.entry(w.row).or_default().insert(w.column, w);
+        }
         let out = edited(xml, cell_edits(&file, new).unwrap());
         let is = |at: &str, style: &str, t: &str| {
             format!(

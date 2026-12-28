@@ -251,7 +251,7 @@ impl Editor {
     }
 
     /// Shows an entry in the fields.
-    fn open_entry_of_tm(&mut self, id: EntryId, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_entry_of_tm(&mut self, id: EntryId, window: &mut Window, cx: &mut Context<Self>) {
         let read = self.tm_page.as_ref().map(|p| p.memory.get(id));
         let Some(Some(was)) = read.and_then(|r| self.tell(r, cx)) else {
             return;
@@ -479,6 +479,11 @@ impl Editor {
     pub fn leave_tm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.close_tm(cx) {
             Some(Page::Library) => self.library_again(window, cx),
+            // what was found may have been corrected meanwhile
+            Some(Page::TmReplace) => {
+                self.page = Page::TmReplace;
+                self.look_in_tms(cx);
+            }
             back => {
                 self.page = back.unwrap_or(Page::Start);
                 cx.notify();

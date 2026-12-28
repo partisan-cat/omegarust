@@ -32,7 +32,7 @@ fn glossary(project: &Project, path: &Path, language: &Language) -> Result<Gloss
     for e in errors {
         eprintln!("{}", text("error", &[&e]));
     }
-    Ok(glossary)
+    Ok(glossary.with_platforms(&project.platforms()?))
 }
 
 pub fn attach(project: &mut Project, path: &Path, args: &mut Args) -> Done {

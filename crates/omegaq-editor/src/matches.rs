@@ -15,6 +15,7 @@ use gpui_kit::{component::tooltip::Tooltip, prelude::FluentBuilder as _, *};
 use omegaq_core::{
     Error, Face, TagKind, Text, Turn,
     project::SegmentId,
+    terms::Swapped,
     text::Piece,
     tm::{
         From as Origin, Offer, Shelf, Wanted,
@@ -65,6 +66,8 @@ pub struct Matches {
     number: u64,
     /// For the open segment, the best first.
     pub offers: Vec<Offer>,
+    /// The translations of those that got known terms, by their place in `offers`.
+    swapped: Vec<Option<Swapped>>,
     /// Which segment they are for.
     offers_for: Option<SegmentId>,
     /// The best rate of each segment; 0: no match.
@@ -83,6 +86,7 @@ impl Matches {
     pub fn other_rows(&mut self) {
         self.rated = 0;
         self.offers.clear();
+        self.swapped.clear();
     }
 }
 
@@ -98,6 +102,9 @@ pub fn apply(shelf: &mut Shelf, changes: Option<Changes>) -> Result<(), Error> {
 impl Editor {
     /// Opens the language's TMs and takes in the project's own work, in the background.
     pub fn load_matches(&mut self, cx: &mut Context<Self>) {
+        // whatever asks for other matches has other segments
+        self.connect_queries(cx);
+        self.connect_screenshots(cx);
         let Some(o) = &mut self.open else {
             return;
         };
@@ -194,6 +201,7 @@ impl Editor {
                     o.matches.offers = offers;
                     o.matches.offers_for = id;
                 }
+                this.swap_terms();
                 if rows_wait {
                     this.rate_rows(cx);
                 }
@@ -202,6 +210,28 @@ impl Editor {
             .ok();
         })
         .detach();
+    }
+
+    /// Puts the terms of the open segment into the translations of its matches that are not quite the same.
+    pub fn swap_terms(&mut self) {
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        o.matches.swapped.clear();
+        let (Some(glossary), Some(s)) = (&o.terms.glossary, o.work.get(o.active)) else {
+            return;
+        };
+        if !self.settings.terms_in_matches || o.matches.offers_for != Some(s.id) {
+            return;
+        }
+        let ids = [s.name.as_str(), &s.context];
+        let offers = o.matches.offers.iter().map(|offer| {
+            let matched = &offer.found.entry.source;
+            (offer.found.rate < 100)
+                .then(|| glossary.swapped(&s.source, matched, &offer.fitted(&s.source), &ids))
+                .flatten()
+        });
+        o.matches.swapped = offers.collect();
     }
 
     /// The rates that a change can have touched: those of the rows with a source like it.
@@ -370,7 +400,8 @@ impl Editor {
         if let Some(why) = o.work.why_not(o.active) {
             return self.say_bad(why.to_string(), cx);
         }
-        let text = offer.fitted(&s.source);
+        let swapped = o.matches.swapped.get(number).and_then(Option::as_ref);
+        let text = swapped.map_or_else(|| offer.fitted(&s.source), |s| s.target.clone());
         self.set_translation(&text, window, cx);
     }
 
@@ -403,8 +434,17 @@ impl Editor {
                 let changed = difference(&s.source, &entry.source);
                 let show = self.settings.show();
                 let source = shown(changed.pieces.iter().map(|(p, t)| (*p, t)), show, look);
-                let target = offer.fitted(&s.source);
-                let translation = shown([(Part::Same, &target)], show, look);
+                let swapped = o.matches.swapped.get(i).and_then(Option::as_ref);
+                let target = swapped.map_or_else(|| offer.fitted(&s.source), |s| s.target.clone());
+                let mut parts = Vec::new();
+                let mut at = 0;
+                for place in swapped.iter().flat_map(|s| &s.places) {
+                    parts.push((Part::Same, target.slice(at..place.start)));
+                    parts.push((Part::New, target.slice(place.clone())));
+                    at = place.end;
+                }
+                parts.push((Part::Same, target.slice(at..target.chars().len())));
+                let translation = shown(parts.iter().map(|(p, t)| (*p, t)), show, look);
                 let origin = match &offer.from {
                     Origin::Project => t("match.project"),
                     Origin::Memory(name) => name.clone(),
@@ -421,6 +461,14 @@ impl Editor {
                 } else {
                     let insert = tw("match.insert", &[&(i + 1)]);
                     format!("{insert}\n{}", entry.document)
+                };
+                let tip = match swapped {
+                    Some(s) => {
+                        let terms = s.terms.iter().map(|(old, new)| format!("{old} → {new}"));
+                        let terms = terms.collect::<Vec<_>>().join(", ");
+                        format!("{tip}\n{}", tw("match.terms", &[&terms]))
+                    }
+                    None => tip,
                 };
                 let right = |on: bool, d: Div| if on { d.text_right() } else { d };
                 div()

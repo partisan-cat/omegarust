@@ -120,7 +120,7 @@ impl Project {
         Ok([of("comments")?, of("lqa_errors")?])
     }
 
-    pub(super) fn value(&self, key: &str) -> Result<Option<String>> {
+    pub(crate) fn value(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .db
             .query_row("SELECT value FROM project WHERE key = ?", [key], |r| {
@@ -129,7 +129,7 @@ impl Project {
             .optional()?)
     }
 
-    pub(super) fn set_value(&mut self, key: &str, value: &str) -> Result<()> {
+    pub(crate) fn set_value(&mut self, key: &str, value: &str) -> Result<()> {
         self.db.execute(
             "INSERT INTO project VALUES (?, ?) ON CONFLICT DO UPDATE SET value = excluded.value",
             [key, value],

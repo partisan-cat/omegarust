@@ -4,7 +4,7 @@
 
 use std::{collections::HashMap, fmt::Write as _};
 
-use super::{About, Back, Key, Kind, Piece, Row, comment_lines, escaped, status};
+use super::{About, Back, KIT, Key, Kind, More, Piece, Row, comment_lines, escaped, status};
 use crate::{
     Result, Tag, Text,
     formats::{
@@ -12,6 +12,7 @@ use crate::{
         xml::{self, Token, Tokens, local, value},
     },
     text::Piece as Part,
+    tm::{Offer, shelf::From},
 };
 
 /// The states of a segment that nobody, the translator, and the reviewers confirmed.
@@ -75,25 +76,71 @@ impl Codes {
     }
 }
 
-pub(super) fn write(rows: &[Row], about: &About, kind: Kind) -> String {
+/// A text of a match: its tags are what they are, as they are not those of the segment.
+fn foreign(text: &Text) -> String {
+    let mut out = String::new();
+    for (n, part) in text.pieces().enumerate() {
+        match part {
+            Part::Chars(s) => out += &escaped(s),
+            Part::Tag(tag) => {
+                let _ = write!(out, "<ph id=\"m{n}\">{}</ph>", escaped(&tag.code));
+            }
+        }
+    }
+    out
+}
+
+/// The matches of a segment, for programs that show those of the file.
+fn matches(offers: &[Offer]) -> String {
+    let mut out = String::new();
+    for o in offers {
+        let from = match &o.from {
+            From::Project => String::new(),
+            From::Memory(name) => format!(" origin=\"{}\"", escaped(name)),
+        };
+        let e = &o.found.entry;
+        let _ = write!(
+            out,
+            "        <alt-trans match-quality=\"{}\"{from}>\n          <source xml:space=\"preserve\">{}</source>\n          \
+             <target xml:space=\"preserve\">{}</target>\n        </alt-trans>\n",
+            o.found.rate.min(100),
+            foreign(&e.source),
+            foreign(&e.target)
+        );
+    }
+    out
+}
+
+pub(super) fn write(rows: &[Row], about: &About, kind: Kind, more: Option<More<'_>>) -> String {
     let (from, to) = (escaped(about.source.code()), escaped(about.target.code()));
     let document = escaped(&about.document);
     let note = escaped(&format!("{}: {}", about.project, about.person));
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     let two = kind != Kind::Xliff12;
+    let kit = more.map(|m| escaped(m.kit)).unwrap_or_default();
     if two {
+        let kit = if kit.is_empty() {
+            kit
+        } else {
+            format!("      <note category=\"{KIT}\">{kit}</note>\n")
+        };
         let version = if kind == Kind::Xliff20 { "2.0" } else { "2.2" };
         let _ = write!(
             out,
             "<xliff xmlns=\"urn:oasis:names:tc:xliff:document:{version}\" version=\"{version}\" srcLang=\"{from}\" \
-             trgLang=\"{to}\">\n  <file id=\"f1\" original=\"{document}\">\n    <notes>\n      <note>{note}</note>\n    \
+             trgLang=\"{to}\">\n  <file id=\"f1\" original=\"{document}\">\n    <notes>\n      <note>{note}</note>\n{kit}    \
              </notes>\n"
         );
     } else {
+        let kit = if kit.is_empty() {
+            kit
+        } else {
+            format!(" build-num=\"{kit}\"")
+        };
         let _ = write!(
             out,
             "<xliff version=\"1.2\" xmlns=\"urn:oasis:names:tc:xliff:document:1.2\">\n  <file original=\"{document}\" \
-             source-language=\"{from}\" target-language=\"{to}\" datatype=\"plaintext\" product-name=\"OmegaQ\">\n    \
+             source-language=\"{from}\" target-language=\"{to}\" datatype=\"plaintext\" product-name=\"OmegaQ\"{kit}>\n    \
              <header>\n      <note>{note}</note>\n    </header>\n    <body>\n"
         );
     }
@@ -148,13 +195,15 @@ pub(super) fn write(rows: &[Row], about: &About, kind: Kind) -> String {
                 out,
                 "      <trans-unit id=\"{key}\"{name}{locked}>\n        <source xml:space=\"preserve\">{source}</source>\n"
             );
-            if !target.is_empty() {
-                let state = OLD[level(row)];
-                let _ = writeln!(
-                    out,
-                    "        <target xml:space=\"preserve\" state=\"{state}\">{translated}</target>"
-                );
-            }
+            // also an empty one: a program that finds a state sets it
+            let state = OLD[if target.is_empty() { 0 } else { level(row) }];
+            let _ = writeln!(
+                out,
+                "        <target xml:space=\"preserve\" state=\"{state}\">{translated}</target>"
+            );
+            // the matches come before the notes, as the standard has them
+            let offers = more.and_then(|m| m.offers.get(&row.key.segment));
+            out += &matches(offers.map_or(&[], Vec::as_slice));
             let _ = write!(out, "        <note>{about}</note>\n      </trans-unit>\n");
         }
     }
@@ -170,13 +219,26 @@ fn levels(text: &str) -> Result<HashMap<String, u8>> {
     let mut out = HashMap::new();
     let mut tokens = Tokens::new(text);
     let mut unit = String::new();
+    // a match has a state of its own
+    let mut within = false;
     while let Some((token, _)) = tokens.next()? {
-        let Token::Start { name, tag, .. } = token else {
-            continue;
+        let (name, tag) = match token {
+            Token::Start { name, tag, .. } => (name, tag),
+            Token::End { name, .. } => {
+                within &= local(name) != "alt-trans";
+                continue;
+            }
+            _ => continue,
         };
         match local(name) {
-            "unit" | "trans-unit" => unit = value(tag, "id").unwrap_or_default(),
-            "segment" | "target" => {
+            "unit" | "trans-unit" => {
+                unit = value(tag, "id").unwrap_or_default();
+                if value(tag, "approved").as_deref() == Some("yes") {
+                    out.insert(unit.clone(), 1);
+                }
+            }
+            "alt-trans" => within = true,
+            "segment" | "target" if !within => {
                 if let Some(state) = value(tag, "state") {
                     let level = match state.as_str() {
                         "translated" | "needs-review-translation" => 1,
@@ -184,7 +246,8 @@ fn levels(text: &str) -> Result<HashMap<String, u8>> {
                         "final" => 3,
                         _ => 0,
                     };
-                    out.insert(unit.clone(), level);
+                    let now: &mut u8 = out.entry(unit.clone()).or_default();
+                    *now = level.max(*now);
                 }
             }
             _ => {}

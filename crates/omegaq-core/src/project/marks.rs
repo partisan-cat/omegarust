@@ -162,7 +162,7 @@ impl Project {
                         language,
                         person,
                         what: "text",
-                        step: None,
+                        role: None,
                         text: new.as_ref(),
                     }
                     .write(&tx)?;

@@ -91,14 +91,41 @@ Git's own data are in `C:\OmegaRust` (`tools/first-setup.cmd` set this up). Neve
   (Guido: not yet), signing, the Mac. **Next: module 7.**
 - 2026-12-26: **first part of module 7 written**: `segmentation/own.rs` (rules of one's own at import) with the editor's `cutting.rs`,
   `project/home.rs` (progress, later languages, documents renamed, removed, put back) with the editor's `home.rs`, weighted words
-  (`tm/analysis.rs`, the editor's `weights.rs`); project file version 8. 
+  (`tm/analysis.rs`, the editor's `weights.rs`); project file version 8.
 - 2026-12-26: **second part of module 7 written**: `library/` (the folder with TMs, term bases and templates; `template.rs`) with the
   editor's `wizard.rs`.
 - 2026-12-27: from Guido's tests: Find beside the text, `tagwindow.rs`, `MarkKind::Auto` pairs square and curly tags, drafts can be
-  undone (`project/undo.rs`), `open_to_earlier` (roles). Ideas from other tools are in the roadmap. 
+  undone (`project/undo.rs`), `open_to_earlier` (roles). Ideas from other tools are in the roadmap.
 - 2026-12-27: **third part of module 7 written**: `library/keeping.rs`, `tm/list.rs`, `terms/list.rs` in the core; `library.rs` (its page) and
   `tmlist.rs` (the entries of a TM) in the editor. **Next in module 7:** the ideas Guido chose (roadmap, "Ideas from other tools"), term files
   with other columns, then the dashboard.
+- 2026-12-27: **fourth part of module 7 written** (ideas Guido chose): `palette.rs` and `tmreplace.rs` in the editor, `tm/replace.rs`;
+  platforms (`terms/platform.rs`, the editor's `platforms.rs`, QA `OtherPlatform`); known terms in matches (`terms/swap.rs`,
+  `tm::delta::aligned`); the pane `Languages` (`Project::elsewhere`).
+- 2026-12-27: **fifth part of module 7 written, and with it module 7**: `terms/import.rs` (lists with other columns) with the editor's
+  `termlist.rs`; `project/overview.rs` (progress, deadline, words since the start) with `dashboard.rs`; `formats/icu.rs` and
+  `formats/forms.rs` (plural and gender forms as segments; `data/plurals.txt` from CLDR; tests in `tests/forms.rs`).
+- 2026-12-27: **first part of module 8 written** (Translate+ and idea 7): `pairing.rs` (which new segment is which old one),
+  `formats/moved.rs` (columns that moved), `project/update.rs` (the update, earlier versions; tests in `tests/update.rs`), the editor's
+  `updating.rs`, `omegaq update`.
+- 2026-12-27: **query sheets written** (idea 4; `docs/DECISIONS.md`): `queries/` in the core (`Format`: what the columns are; `connect.rs`,
+  `dates.rs`, `write.rs`), `project/queries.rs`, the editor's `queries.rs` (pane, page, marks, asking) and `querywindow.rs` (the wizard);
+  tests in `tests/queries.rs`.
+- 2026-12-27: **screenshots written** (idea 2): `screenshots/` in the core (`folder.rs`: names with string IDs; `connect.rs`; `here.rs`: another person's
+  path), `formats/pictures.rs` (pictures in Excel files), `project/screenshots.rs`, `Web` in `omegaq-net`; the editor's `screenshots.rs` (pane,
+  loading, pasting), `shotwindow.rs` and `shotsetup.rs`; tests in `tests/screenshots.rs`.
+- 2026-12-27: **slices, automated actions and the master TM written**: `project/slices.rs` with the editor's `slices.rs`; `actions.rs` in the core
+  (`Project::prepare`, `Prepared::run` in the background, `Project::finish`), the editor's and the command's `actions.rs`,
+  `Project::master`, `Memory::put`; tests in `tests/actions.rs`.
+- 2026-12-27: **translation kits, two versions and progress reports written**: `kit.rs`, `project/waiting.rs`, `project/progress.rs`,
+  `Project::take_work`, `tm::shelf::remember`; the editor's `kits.rs` (both pages) and `progress.rs`, the command's `kits.rs`; tests in
+  `tests/kits.rs`.
+- 2026-12-27: **term extraction, alignment and comparison written**: `terms/extract.rs` (stop words in `data/term-stops.txt`), `align/` (`pairs.rs` finds
+  them; its numbers were tried on real pairs, so change them only with a new trial), `project/compare.rs`; the editor's `extraction.rs`, `alignment.rs`
+  and `comparison.rs`, the command's `gathering.rs`; tests in `tests/align.rs` and `tests/compare.rs`.
+- 2026-12-27: **LQA written**: `project/lqa.rs` (errors, answers, score, `Lqa` with `corrects`), `project/lqa_report.rs`,
+  `project/corrections.rs`; `Confirmations::open_to_lqa`; project schema 10; the editor's `lqa.rs` (pane and page) and `corrections.rs`, the command's
+  `lqa.rs`; tests in `tests/lqa.rs` and `tests/corrections.rs`. **Next in module 8:** Google (linked sheets, Drive, the Project Hub).
 - **Manual tests** (Guido, 2026-12-26: keep them up to date with every delivery): the Claude Doc "OmegaQ in Rust: manual tests",
   https://claude.ai/artifact/PYTwbQEbM4sBXT7RCDSNxM. A new function gets a row; a change to an old one puts its row back
   to "To test". Read his results there before starting on something new.

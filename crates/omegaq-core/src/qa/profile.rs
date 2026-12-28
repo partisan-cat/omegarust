@@ -107,7 +107,9 @@ checks! {
     Corrupted "CORRUPTED_CHARACTERS" Segments Error "qa.check.corrupted",
     Untranslated "UNTRANSLATED_TEXT" Segments Warning "qa.check.untranslated",
     // only here: the Java version keeps the names of checks that it does not know
+    SourceChanged "SOURCE_CHANGED" Segments Warning "qa.check.source_changed",
     Spelling "SPELLING" Segments Warning "qa.check.spelling",
+    OpenQuery "OPEN_QUERY" Segments Warning "qa.check.open_query",
     // by an outside program, if there is one
     Grammar "LANGUAGETOOL" Segments Warning "qa.check.grammar",
     SameSource "SAME_SOURCE_DIFFERENT_TARGET" Consistency Warning "qa.check.same_source",
@@ -127,6 +129,8 @@ checks! {
     TermNotUsed "TERM_NOT_USED" Terms Warning "qa.check.term",
     ForbiddenWords "FORBIDDEN_WORDS" Terms Error "qa.check.words",
     ForbiddenTerm "FORBIDDEN_TERM" Terms Error "qa.check.forbidden_term",
+    // only here
+    OtherPlatform "TERM_OF_OTHER_PLATFORM" Terms Warning "qa.check.platform",
     TooLong "OVER_LENGTH_LIMIT" Length Error "qa.check.too_long",
     TooWide "OVER_PIXEL_LIMIT" Length Error "qa.check.too_wide",
     TooManyLines "OVER_LINE_COUNT" Length Error "qa.check.too_many_lines",

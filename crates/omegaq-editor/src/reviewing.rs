@@ -238,5 +238,9 @@ impl Editor {
             // several numbers to read, so it stays longer; the file is there to look into
             self.say_with_file(text, file, cx);
         }
+        let step = self.open.as_ref().and_then(|o| o.work.step());
+        if let Some(step) = step {
+            self.confirmed_now(&taken.news, step, window, cx);
+        }
     }
 }

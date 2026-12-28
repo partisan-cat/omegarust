@@ -16,13 +16,19 @@ use gpui_kit::{
 use omegaq_core::{
     Error, Language,
     library::{About, Deed, Event, Kind, Library, Resource, Template, User, Version},
-    terms::Base,
+    terms::{
+        Base,
+        import::{Columns, is_list, open_list},
+    },
     tm::{Memory, tmx},
 };
 
 use crate::{
+    commands::Command,
     editor::{Editor, Page},
+    querywindow::For,
     start::{languages, names},
+    termlist::To,
     terms::file_name,
     texts::{language, t, tw},
     tmlist::moment,
@@ -134,6 +140,12 @@ fn count(r: &Resource) -> Option<usize> {
 
 /// The first languages of a TMX file, to propose them.
 fn languages_of(file: &Path) -> [String; 2] {
+    if is_list(file).unwrap_or_default() {
+        let grid = open_list(file).unwrap_or_default();
+        let guess = grid.sheets.first().map(|s| Columns::guess(s, "", ""));
+        let found = guess.map(|g| g.languages).unwrap_or_default();
+        return found.map(Option::unwrap_or_default);
+    }
     let read = std::fs::File::open(file).ok();
     let found = read.and_then(|f| tmx::languages(f).ok());
     found
@@ -482,6 +494,21 @@ impl Editor {
         cx.notify();
     }
 
+    /// Back from the columns of a term list.
+    pub fn back_from_list(
+        &mut self,
+        r: Option<Resource>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.enter_page(Page::Library, window, cx);
+        self.read_library(cx);
+        if let Some(r) = r {
+            self.show_tab(Tab::Terms, cx);
+            self.choose_resource(r, window, cx);
+        }
+    }
+
     fn put_resource_back(&mut self, r: &Resource, window: &mut Window, cx: &mut Context<Self>) {
         let done = self.library().put_back(r, &self.settings.person());
         if let Some(r) = self.tell(done, cx) {
@@ -508,6 +535,7 @@ impl Editor {
         let tab = match ending.as_deref() {
             Some("tmx" | "omegatm") => Tab::Tms,
             _ if Base::is_one(&file) => Tab::Terms,
+            Some("xlsx" | "xlsm") => Tab::Terms,
             _ => {
                 let error = Error::new("library.not_one", &[&file.display()]);
                 return self.say_bad(error.to_string(), cx);
@@ -603,6 +631,22 @@ impl Editor {
         }
         let by = self.settings.person();
         let said = tw("library.made", &[&name]);
+        if let Some(file) = file.as_ref().filter(|_| kind == Kind::Terms)
+            && is_list(file).unwrap_or_default()
+            && let Some((source, target)) = &both
+        {
+            let about = About {
+                created_by: by,
+                ..About::default()
+            };
+            let made = self.library().create(kind, &name, source, target, about);
+            if let Some(r) = self.tell(made, cx) {
+                self.shelves.new = None;
+                let both = [source.clone(), target.clone()];
+                self.begin_term_lists(vec![file.clone()], both, To::Library(Box::new(r)), cx);
+            }
+            return;
+        }
         self.library_deed(
             said,
             move |l| {
@@ -647,6 +691,27 @@ impl Editor {
                 let Some(r) = open.map(|c| c.resource.clone()) else {
                     return;
                 };
+                let mut files = files;
+                if r.kind == Kind::Terms {
+                    let lists = |f: &PathBuf| is_list(f).unwrap_or_default();
+                    let (lists, others) = files.into_iter().partition(lists);
+                    files = others;
+                    let lists: Vec<PathBuf> = lists;
+                    if !lists.is_empty() {
+                        let both = this.tell(r.about.languages(), cx);
+                        if let Some(both) = both {
+                            this.begin_term_lists(
+                                lists,
+                                both,
+                                To::Library(Box::new(r.clone())),
+                                cx,
+                            );
+                        }
+                    }
+                    if files.is_empty() {
+                        return;
+                    }
+                }
                 let by = this.settings.person();
                 let said = tw("library.added", &[&r.name]);
                 this.library_deed(
@@ -843,6 +908,22 @@ impl Editor {
                 })
                 .into_any_element(),
         ];
+        if page.tab == Tab::Tms && page.lines.len() > 1 {
+            parts.push(
+                div()
+                    .pb_2()
+                    .flex()
+                    .child(
+                        Button::new("library-replace")
+                            .small()
+                            .label(t("tmreplace.open"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.enter_page(Page::TmReplace, window, cx);
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
         if let Some(new) = &page.new {
             parts.push(self.new_resource(new, cx));
         }
@@ -1429,6 +1510,12 @@ impl Editor {
         }
     }
 
+    /// Reads the templates again, if they are shown.
+    pub fn renew_templates(&mut self, cx: &mut Context<Self>) {
+        let templates = self.library().templates();
+        self.shelves.templates = self.tell(templates, cx).unwrap_or_default();
+    }
+
     fn template_lines(&self, words: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let look = self.look;
         let mut out = Vec::new();
@@ -1523,7 +1610,16 @@ impl Editor {
         let used = |key: &str, names: &[String]| {
             (!names.is_empty()).then(|| div().pt_1().child(tw(key, &[&names.join(", ")])))
         };
-        let of = template.name.clone();
+        let (of, whose) = (template.name.clone(), template.name.clone());
+        let shown = template.name.clone();
+        let queries = template.queries.as_ref().map(|q| {
+            t(if q.own.is_some() {
+                "queries.new.own"
+            } else {
+                "queries.new.common"
+            })
+        });
+        let platforms: Vec<_> = template.platforms.iter().map(|p| p.name.clone()).collect();
         div()
             .px_2()
             .pt_2()
@@ -1540,6 +1636,22 @@ impl Editor {
                             .label(t("library.template.use"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.new_from_template(&of, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("template-queries")
+                            .small()
+                            .label(Command::QuerySheet.short())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_query_window(For::Template(whose.clone()), window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("template-shots")
+                            .small()
+                            .label(Command::ScreenshotSetup.short())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_shot_setup(For::Template(shown.clone()), window, cx);
                             })),
                     )
                     .child(div().flex_1())
@@ -1585,6 +1697,8 @@ impl Editor {
             )
             .children(used("library.template.tms", &template.use_tms))
             .children(used("library.template.terms", &template.use_terms))
+            .children(used("library.template.platforms", &platforms))
+            .children(queries.map(|q| div().pt_1().child(tw("library.template.queries", &[&q]))))
             .child(self.hint(t("library.template.help")).pt_2())
             .into_any_element()
     }

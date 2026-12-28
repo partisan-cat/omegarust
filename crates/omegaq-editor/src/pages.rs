@@ -24,6 +24,7 @@ use gpui_kit::{
 };
 use omegaq_core::{
     Error, Language,
+    actions::{Action, What, When},
     formats::Options,
     library::{Pretranslation, Template},
     project::{Cutting, Document, Overwrite, TooLong},
@@ -57,6 +58,8 @@ pub struct Coming {
     /// A segment for each paragraph, entry or cell, and not for each sentence.
     uncut: bool,
     breaks_as_tags: bool,
+    /// A message with plural or gender forms is one segment.
+    whole_messages: bool,
     /// Rules of one's own.
     pub cuts: Cuts,
     /// A template said which tags are marked: others are only suggested.
@@ -73,6 +76,7 @@ impl Coming {
             reading: None,
             uncut: false,
             breaks_as_tags: false,
+            whole_messages: false,
             cuts: Cuts::new(window, cx),
             decided: false,
             sample: None,
@@ -107,6 +111,7 @@ impl Coming {
     pub fn take(&mut self, template: &Template, cx: &App) {
         self.uncut = template.whole;
         self.breaks_as_tags = template.breaks_as_tags;
+        self.whole_messages = template.whole_messages;
         self.cuts.rules.clone_from(&template.cuts);
         self.decided = true;
         self.marking.set(template.marks.clone(), cx);
@@ -118,6 +123,7 @@ impl Coming {
     pub fn give(&self, template: &mut Template) {
         template.whole = self.uncut;
         template.breaks_as_tags = self.breaks_as_tags;
+        template.whole_messages = self.whole_messages;
         template.cuts.clone_from(&self.cuts.rules);
         template.marks = self.marking.rules().unwrap_or_default();
     }
@@ -147,6 +153,7 @@ impl Coming {
                 .unwrap_or_default();
             options.marks.clone_from(&marks);
             options.breaks_as_tags = self.breaks_as_tags;
+            options.forms = !self.whole_messages;
             Incoming {
                 path: path.clone(),
                 cutting: if self.uncut {
@@ -207,6 +214,36 @@ pub struct Busy {
 /// The lowest rates to choose from.
 const RATES: [u8; 7] = [102, 101, 100, 95, 85, 75, 60];
 
+/// The words of an analysis that is written in a file.
+pub fn analysis_word(key: &str) -> String {
+    t(&format!("analysis.{key}"))
+}
+
+impl Busy {
+    pub fn new(all: usize) -> Self {
+        Self {
+            done: Arc::default(),
+            all,
+            stop: Stop::default(),
+        }
+    }
+
+    /// Where its steps are counted, and where it is asked to stop.
+    pub fn handles(&self) -> (Arc<AtomicUsize>, Arc<std::sync::atomic::AtomicBool>) {
+        (Arc::clone(&self.done), Arc::clone(&self.stop.0))
+    }
+
+    /// How far it is, if that is known.
+    pub fn words(&self) -> String {
+        if self.all == 0 {
+            t("busy.working")
+        } else {
+            let done = self.done.load(Ordering::Relaxed);
+            tw("busy.of", &[&done, &self.all])
+        }
+    }
+}
+
 impl Editor {
     /// A page with a title, and "Done" to go back to the segments.
     pub fn framed_page(
@@ -218,8 +255,8 @@ impl Editor {
     ) -> impl IntoElement + use<> {
         let look = self.look;
         let back = t(match self.page {
-            Page::Entries | Page::Entry => "page.back.one",
-            Page::Library if self.open.is_none() => "page.back.one",
+            Page::Entries | Page::Entry | Page::TermList => "page.back.one",
+            Page::Library | Page::TmReplace if self.open.is_none() => "page.back.one",
             _ => "page.back",
         });
         div()
@@ -262,10 +299,15 @@ impl Editor {
         if self.page == Page::Limits && !self.keep_limits(cx) {
             return;
         }
+        if self.page == Page::Lqa && !self.keep_lqa_set_up(cx) {
+            return;
+        }
         match self.page {
             Page::Entry => return self.leave_entry(window, cx),
             Page::Entries => return self.leave_entries(window, cx),
             Page::TmEntries => return self.leave_tm(window, cx),
+            Page::TmReplace => self.tm_replacer = None,
+            Page::TermList => return self.leave_term_list(window, cx),
             _ => {}
         }
         self.busy = None;
@@ -273,6 +315,8 @@ impl Editor {
         self.marking = None;
         self.new_view = None;
         self.home = None;
+        self.updating = None;
+        self.versions = None;
         self.saving_template = None;
         self.keys = KeysPage::default();
         self.choosing_key = None;
@@ -293,6 +337,9 @@ impl Editor {
         self.save_typed(cx);
         self.finder = None;
         self.go_to = None;
+        // what was open on the page before
+        self.leave_base(cx);
+        self.close_tm(cx);
         self.page = page;
         self.focus.focus(window, cx);
         match page {
@@ -300,9 +347,20 @@ impl Editor {
             Page::Analysis => self.analyse(cx),
             Page::Home => self.begin_home(window, cx),
             Page::Library => self.begin_library(window, cx),
+            Page::Dashboard => self.begin_dashboard(window, cx),
+            Page::Queries => self.want_pictures_of_queries(cx),
+            Page::TmReplace => self.begin_tm_replace(window, cx),
             Page::Checks => self.begin_checks(window, cx),
             Page::Limits => self.begin_limits(window, cx),
             Page::Terms => self.renew_terms(cx),
+            Page::Kits => self.begin_kits(window, cx),
+            Page::Corrections => self.begin_corrections(window, cx),
+            Page::Lqa => self.begin_lqa(cx),
+            Page::Extraction => self.begin_extraction(window, cx),
+            Page::Alignment => self.begin_alignment(),
+            Page::Comparison => self.begin_comparison(window, cx),
+            Page::Progress => self.begin_progress(cx),
+            Page::TwoVersions => self.begin_versions(cx),
             _ => {}
         }
         cx.notify();
@@ -370,12 +428,18 @@ impl Editor {
         let Some(o) = &mut self.open else {
             return;
         };
+        let before: Vec<_> = o.work.documents().iter().map(|d| d.id).collect();
         let done = o.work.add_documents(&files);
+        let new: Vec<_> = (o.work.documents().iter().map(|d| d.id))
+            .filter(|d| !before.contains(d))
+            .collect();
+        let languages = o.work.languages();
         if self.tell(done, cx).is_some() {
             self.leave_page(window, cx);
             self.rows_changed(Some(0), window, cx);
             // the new documents may have translations
             self.load_matches(cx);
+            self.happened(When::Import, &new, &languages, window, cx);
         }
     }
 
@@ -507,7 +571,7 @@ impl Editor {
         };
         let part = |name: &str, choice: RadioGroup| {
             div()
-                .flex_1()
+                .flex_none()
                 .child(div().pb_1().child(t(name)))
                 .child(choice)
         };
@@ -523,6 +587,12 @@ impl Editor {
             coming.breaks_as_tags,
             |c, on| c.breaks_as_tags = on,
         );
+        let forms = choice(
+            "forms",
+            ["cut.forms.apart", "cut.forms.whole"],
+            coming.whole_messages,
+            |c, on| c.whole_messages = on,
+        );
         let mut out = vec![
             div()
                 .pt_3()
@@ -533,9 +603,12 @@ impl Editor {
             div()
                 .pt_1()
                 .flex()
-                .gap_4()
+                .flex_wrap()
+                .gap_x_6()
+                .gap_y_3()
                 .child(part("cut.segments", segments))
                 .child(part("cut.breaks", breaks))
+                .child(part("cut.forms", forms))
                 .into_any_element(),
         ];
         if !coming.uncut {
@@ -709,7 +782,10 @@ impl Editor {
             let none = div().py_2().text_color(look.text3).child(t("tms.none"));
             parts.push(none.into_any_element());
         }
+        let master = o.work.master(o.work.language()).unwrap_or_default();
+        let has_master = master.is_some();
         for (i, a) in used.into_iter().enumerate() {
+            let is_master = master.as_ref().is_some_and(|m| m.id == a.id);
             let path = folder.join(&a.path);
             let name = path
                 .file_stem()
@@ -722,6 +798,7 @@ impl Editor {
             };
             let this = cx.entity().downgrade();
             let (stored, id) = (a.path.clone(), a.id);
+            let (that, for_master) = (cx.entity().downgrade(), a.clone());
             let (for_import, for_export) = (path.clone(), path.clone());
             let for_list = path.clone();
             parts.push(
@@ -740,22 +817,6 @@ impl Editor {
                                     .min_w_0()
                                     .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
                                     .child(self.hint(place)),
-                            )
-                            .child(
-                                Switch::new(("writes", i))
-                                    .checked(a.writes)
-                                    .label(t("tms.writes"))
-                                    .on_change(move |on, _, cx| {
-                                        this.update(cx, |this, cx| {
-                                            if let Some(o) = &mut this.open {
-                                                let done = o.work.attach(&stored, *on);
-                                                this.tell(done, cx);
-                                                this.load_matches(cx);
-                                            }
-                                            cx.notify();
-                                        })
-                                        .ok();
-                                    }),
                             )
                             .child(
                                 Button::new(("tm-entries-of", i))
@@ -805,6 +866,51 @@ impl Editor {
                                     })),
                             ),
                     )
+                    .child(
+                        div()
+                            .pt_1()
+                            .flex()
+                            .items_center()
+                            .gap_4()
+                            .child(
+                                Switch::new(("writes", i))
+                                    .checked(a.writes)
+                                    .label(t("tms.writes"))
+                                    .on_change(move |on, _, cx| {
+                                        this.update(cx, |this, cx| {
+                                            if let Some(o) = &mut this.open {
+                                                let mut done = o.work.attach(&stored, *on);
+                                                if *on && is_master {
+                                                    // each segment that is confirmed is no finished work
+                                                    done =
+                                                        done.and_then(|()| o.work.set_master(None));
+                                                }
+                                                this.tell(done, cx);
+                                                this.load_matches(cx);
+                                            }
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                    }),
+                            )
+                            .child(
+                                Switch::new(("master", i))
+                                    .checked(is_master)
+                                    .label(t("tms.master"))
+                                    .on_change(move |on, _, cx| {
+                                        that.update(cx, |this, cx| {
+                                            if let Some(o) = &mut this.open {
+                                                let tm = on.then_some(&for_master);
+                                                let done = o.work.set_master(tm);
+                                                this.tell(done, cx);
+                                                this.load_matches(cx);
+                                            }
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                    }),
+                            ),
+                    )
                     .into_any_element(),
             );
         }
@@ -835,6 +941,42 @@ impl Editor {
                 .into_any_element(),
         );
         parts.push(self.hint(t("tms.add.help")).pt_2().into_any_element());
+        parts.push(self.hint(t("tms.master.help")).pt_1().into_any_element());
+        if has_master {
+            parts.push(
+                div()
+                    .pt_2()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        Button::new("tm-to-master")
+                            .small()
+                            .label(t("tms.master.now"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let action = Action {
+                                    what: What::Master,
+                                    ..Action::default()
+                                };
+                                let Some(o) = &this.open else {
+                                    return;
+                                };
+                                let to = o.work.language().clone();
+                                let all: Vec<_> = o.work.documents().iter().map(|d| d.id).collect();
+                                this.do_actions(&[action], &all, &[to], window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("tm-actions")
+                            .small()
+                            .ghost()
+                            .label(t("tms.master.when"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.enter_page(Page::Actions, window, cx);
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
         parts.extend(self.progress_bar(cx));
         let title = tw("tms.title", &[&language(o.work.language().code())]);
         self.framed_page(title, t("tms.help"), parts, cx)
@@ -842,6 +984,16 @@ impl Editor {
     }
 
     fn new_tm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_tm_then(window, cx, |_, _, _| {});
+    }
+
+    /// Asks where a new TM goes, makes it for the project, and does something with it.
+    pub fn new_tm_then(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Context<Self>) + 'static,
+    ) {
         let Some(o) = &self.open else {
             return;
         };
@@ -857,7 +1009,9 @@ impl Editor {
             &name,
             |this, path, _, cx| {
                 let path = path.with_extension("omegatm");
-                this.make_tm(&path, true, cx);
+                if this.make_tm(&path, true, cx) {
+                    then(this, path, cx);
+                }
             },
             window,
             cx,
@@ -916,12 +1070,7 @@ impl Editor {
     }
 
     fn import_tmx(&mut self, to: &Path, files: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let busy = Busy {
-            done: Arc::default(),
-            all: 0,
-            stop: Stop::default(),
-        };
-        self.busy = Some(busy);
+        self.busy = Some(Busy::new(0));
         let to = to.to_owned();
         let done = cx.background_executor().spawn(async move {
             let mut memory = Memory::open(&to)?;
@@ -1304,21 +1453,23 @@ impl Editor {
         all: usize,
         cx: &mut Context<Self>,
     ) -> (Arc<AtomicUsize>, Arc<std::sync::atomic::AtomicBool>) {
-        let busy = Busy {
-            done: Arc::default(),
-            all,
-            stop: Stop::default(),
-        };
-        let out = (Arc::clone(&busy.done), Arc::clone(&busy.stop.0));
+        let busy = Busy::new(all);
+        let out = busy.handles();
         self.busy = Some(busy);
-        // the bar moves by itself
+        self.watch_busy(cx);
+        cx.notify();
+        out
+    }
+
+    /// The bars move by themselves.
+    pub fn watch_busy(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
                 let pause = cx.background_executor().timer(Duration::from_millis(150));
                 pause.await;
                 let on = this.update(cx, |this, cx| {
                     cx.notify();
-                    this.busy.is_some()
+                    this.busy.is_some() || this.automation.busy.is_some()
                 });
                 if !on.unwrap_or_default() {
                     break;
@@ -1326,13 +1477,16 @@ impl Editor {
             }
         })
         .detach();
-        cx.notify();
-        out
     }
 
     pub fn progress_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let stop = |this: &mut Self| this.busy = None;
+        Some(self.bar_of(self.busy.as_ref()?, stop, cx))
+    }
+
+    /// How far something is, and a button to stop it.
+    pub fn bar_of(&self, busy: &Busy, stop: fn(&mut Self), cx: &mut Context<Self>) -> AnyElement {
         let look = self.look;
-        let busy = self.busy.as_ref()?;
         let done = busy.done.load(Ordering::Relaxed);
         #[allow(clippy::cast_precision_loss)]
         let part = if busy.all == 0 {
@@ -1340,45 +1494,39 @@ impl Editor {
         } else {
             done as f32 / busy.all as f32
         };
-        let words = if busy.all == 0 {
-            t("busy.working")
-        } else {
-            tw("busy.of", &[&done, &busy.all])
-        };
-        Some(
-            div()
-                .pt_4()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_4()
-                        .child(words)
-                        .when(busy.all > 0, |d| {
-                            d.child(Button::new("stop").small().label(t("busy.stop")).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.busy = None;
-                                    cx.notify();
-                                }),
-                            ))
-                        }),
-                )
-                .child(
-                    div()
-                        .mt_1()
-                        .h(px(4.))
-                        .rounded(px(2.))
-                        .bg(look.border)
-                        .child(
-                            div()
-                                .h_full()
-                                .rounded(px(2.))
-                                .w(relative(part))
-                                .bg(look.accent),
-                        ),
-                )
-                .into_any_element(),
-        )
+        let words = busy.words();
+        div()
+            .pt_4()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(words)
+                    .when(busy.all > 0, |d| {
+                        d.child(Button::new("stop").small().label(t("busy.stop")).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                stop(this);
+                                cx.notify();
+                            }),
+                        ))
+                    }),
+            )
+            .child(
+                div()
+                    .mt_1()
+                    .h(px(4.))
+                    .rounded(px(2.))
+                    .bg(look.border)
+                    .child(
+                        div()
+                            .h_full()
+                            .rounded(px(2.))
+                            .w(relative(part))
+                            .bg(look.accent),
+                    ),
+            )
+            .into_any_element()
     }
 
     // ------------------------------------------------------------------ analysis
@@ -1548,9 +1696,7 @@ impl Editor {
         let (Some(o), Some(documents)) = (&self.open, &self.analysis) else {
             return;
         };
-        let table = csv(documents, &self.settings.weights, &|key| {
-            t(&format!("analysis.{key}"))
-        });
+        let table = csv(documents, &self.settings.weights, &analysis_word);
         let folder = o.work.path().parent().unwrap_or(Path::new("")).to_owned();
         let name = tw("analysis.file", &[&o.work.name(), o.work.language()]);
         self.ask_new_file(

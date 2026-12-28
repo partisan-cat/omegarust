@@ -192,6 +192,20 @@ impl Base {
         })
     }
 
+    /// One that is not there yet, with nothing in it. [`Self::create`] makes the file.
+    ///
+    /// # Errors
+    /// When the name is not that of a term base.
+    pub fn unwritten(path: &Path, source: &Language, target: &Language) -> Result<Self> {
+        Ok(Self {
+            path: path.to_owned(),
+            kind: Kind::of(path)?,
+            entries: Vec::new(),
+            languages: [source.clone(), target.clone()],
+            stamp: None,
+        })
+    }
+
     /// Makes a new, empty one.
     ///
     /// # Errors
@@ -219,19 +233,26 @@ impl Base {
     /// # Errors
     /// When the name is not that of a term base, or the file cannot be written.
     pub fn save_as(&self, path: &Path) -> Result<()> {
-        let kind = Kind::of(path)?;
-        let text = if kind == Kind::Tbx {
-            let empty = Decoded::new(tbx::EMPTY.as_bytes(), None)?;
-            let [source, target] = &self.languages;
-            tbx::with_new(&empty, &self.entries, [source, target], "c")?
-        } else {
-            let lines = self.entries.iter().flat_map(Entry::lines);
-            let lines = lines.map(|l| kind.written(&l) + "\n");
-            let head = "# Glossary in tab-separated format -*- coding: utf-8 -*-\n";
-            let head = if kind == Kind::Tabs { head } else { "" };
-            std::iter::once(head.to_owned()).chain(lines).collect()
-        };
+        let [source, target] = &self.languages;
+        let text = Self::written(&self.entries, [source, target], path)?;
         write_whole(path, text.as_bytes())
+    }
+
+    /// What a file with these entries has in it; the name says the format.
+    ///
+    /// # Errors
+    /// When the name is not that of a term base.
+    pub fn written(entries: &[Entry], languages: [&Language; 2], path: &Path) -> Result<String> {
+        let kind = Kind::of(path)?;
+        if kind == Kind::Tbx {
+            let empty = Decoded::new(tbx::EMPTY.as_bytes(), None)?;
+            return tbx::with_new(&empty, entries, languages, "c");
+        }
+        let lines = entries.iter().flat_map(Entry::lines);
+        let lines = lines.map(|l| kind.written(&l) + "\n");
+        let head = "# Glossary in tab-separated format -*- coding: utf-8 -*-\n";
+        let head = if kind == Kind::Tabs { head } else { "" };
+        Ok(std::iter::once(head.to_owned()).chain(lines).collect())
     }
 
     /// Whether somebody changed the file since it was read.
@@ -241,7 +262,7 @@ impl Base {
     }
 
     /// Replaces the lines of entries by those of others; `None` for a new one or for none. All of it, or nothing.
-    fn put(&mut self, changes: &[(Option<&Entry>, Option<&Entry>)]) -> Result<()> {
+    pub(super) fn put(&mut self, changes: &[(Option<&Entry>, Option<&Entry>)]) -> Result<()> {
         for new in changes.iter().filter_map(|(_, new)| *new) {
             new.check()?;
         }
@@ -362,6 +383,35 @@ impl Base {
             ..entry.clone()
         };
         self.put(&[(None, Some(&new))])
+    }
+
+    /// Adds several entries in one go, but for those whose terms it has as a pair already. How many it added.
+    ///
+    /// # Errors
+    /// As [`Self::add`].
+    pub fn add_new(&mut self, entries: &[Entry], by: By<'_>) -> Result<usize> {
+        let first = |t: &[Term]| t.first().map(|t| t.text.clone()).unwrap_or_default();
+        let mut new: Vec<Entry> = Vec::new();
+        for entry in entries {
+            let (source, target) = (first(&entry.source), first(&entry.target));
+            let twice = new.iter().any(|n| {
+                key(&first(&n.source)) == key(&source) && key(&first(&n.target)) == key(&target)
+            });
+            if twice || self.has(&source, &target) {
+                continue;
+            }
+            new.push(Entry {
+                id: String::new(),
+                made_by: by.person.to_owned(),
+                made_on: by.at.to_owned(),
+                ..entry.clone()
+            });
+        }
+        if !new.is_empty() {
+            let changes: Vec<_> = new.iter().map(|e| (None, Some(e))).collect();
+            self.put(&changes)?;
+        }
+        Ok(new.len())
     }
 
     /// Changes an entry, if it is still as it was.

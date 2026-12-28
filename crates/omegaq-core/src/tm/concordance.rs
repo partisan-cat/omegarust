@@ -511,7 +511,7 @@ fn pieces(text: &str, words: Words) -> Vec<Piece> {
 }
 
 /// "rojo", "roja" and "rojos" are one, where no endings are known.
-fn light_cut(word: &str) -> String {
+pub(crate) fn light_cut(word: &str) -> String {
     let n = word.chars().count();
     if n < 4 || !word.chars().all(char::is_alphabetic) {
         return word.to_owned();

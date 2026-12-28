@@ -6,13 +6,14 @@ use std::{collections::HashMap, ops::Range};
 use rusqlite::params;
 
 use super::{
-    Confirmed, DocumentId, Highlight, Project, Segment, SegmentId, now, person_id, undo::Before,
+    Confirmed, DocumentId, Highlight, Origin, Project, Segment, SegmentId, now, person_id,
+    undo::Before, waiting::Waiting,
 };
 use crate::{
     Error, Language, Result, Text,
     review::{About, Back, Key, Options, Row, write},
     tracked::{Mark, Tracked},
-    workflow::{Order, Role},
+    workflow::{Order, Role, Step},
 };
 
 /// What was taken from a review file.
@@ -26,12 +27,15 @@ pub struct Taken {
     pub comments: usize,
     /// Changed in the file, but locked or confirmed by a later step: left as they are.
     pub left: usize,
-    /// Changed in the file and here too since the file was made: left as they are. Their document and number, from 1.
+    /// Changed in the file and here too since the file was made: what came back waits beside them, and a person
+    /// chooses. Their document and number, from 1.
     pub newer: Vec<(String, usize)>,
     /// The project has no such segment.
     pub missing: usize,
     /// The first segment that changed.
     pub first: Option<SegmentId>,
+    /// Those that are confirmed now and were not, or have another text.
+    pub news: Vec<SegmentId>,
 }
 
 /// How far a segment is confirmed: 0 nobody, 1 to 3 the steps.
@@ -120,6 +124,7 @@ impl Project {
             rows: back.len(),
             ..Taken::default()
         };
+        let mut aside = Vec::new();
         self.together(|p| {
             for row in back {
                 let segment = match p.segment(row.key.segment, language) {
@@ -135,11 +140,106 @@ impl Project {
                     Err(e) => return Err(e),
                 };
                 let marks = highlights.get(&segment.id).map_or(&[][..], Vec::as_slice);
-                p.take_row(&segment, marks, number, language, role, row, by, &mut taken)?;
+                let to = (&mut taken, &mut aside);
+                p.take_row(&segment, marks, number, language, role, row, by, to)?;
             }
-            Ok(())
+            p.set_aside(aside)
         })?;
         Ok(taken)
+    }
+
+    /// Takes what somebody did in another program, as their work at a step. It goes into the segments, and what the
+    /// file says is confirmed is confirmed by them. Rows that are as the segments are change nothing.
+    pub(crate) fn take_work(
+        &mut self,
+        language: &Language,
+        step: Step,
+        back: &[Back],
+        by: &str,
+    ) -> Result<Taken> {
+        self.target(language)?;
+        let mut taken = Taken {
+            rows: back.len(),
+            ..Taken::default()
+        };
+        let me = std::mem::replace(&mut self.person, by.to_owned());
+        let done = self.together(|p| {
+            let mut aside = Vec::new();
+            for row in back {
+                match p.segment(row.key.segment, language) {
+                    Ok(s) if row.key.is_for(&s.source) => {
+                        let to = (&mut taken, &mut aside);
+                        p.take_translation(&s, language, step, row, by, to)?;
+                    }
+                    Ok(_) => taken.missing += 1,
+                    Err(e) if e.key == "segment.missing" => taken.missing += 1,
+                    Err(e) => return Err(e),
+                }
+            }
+            p.set_aside(aside)
+        });
+        self.person = me;
+        done?;
+        Ok(taken)
+    }
+
+    fn take_translation(
+        &mut self,
+        old: &Segment,
+        language: &Language,
+        step: Step,
+        row: &Back,
+        by: &str,
+        (taken, aside): (&mut Taken, &mut Vec<Waiting>),
+    ) -> Result<()> {
+        let was = old.target().cloned().unwrap_or_default();
+        let mut known = was.clone();
+        known.push_text(&old.source);
+        let text = row.read(&known).target.text();
+        let done = old.confirmed[step as usize..].iter().any(Option::is_some);
+        let confirms =
+            row.level.is_some_and(|l| l > 0) && (text != was || !done) && !text.is_blank();
+        if text == was && !confirms {
+            return Ok(());
+        }
+        if old.locked {
+            taken.left += 1;
+            return Ok(());
+        }
+        let role = Role::Works(step);
+        let mut newer = old.version != row.key.version && text != was && !was.is_blank();
+        if newer && old.draft.is_none() {
+            // the same person sends it again, with corrections: what is here is their own work
+            let mut last = self.history(old.id, language)?.into_iter();
+            newer = last.rfind(|e| e.text.is_some()).is_none_or(|e| e.by != by);
+        }
+        let later = old.confirmations().may_change(role).is_err();
+        if newer || later {
+            let place = self.place_of(old, language)?;
+            let theirs = (text, by);
+            let document = place.0.clone();
+            aside.push(Self::waiting_of(
+                old,
+                language,
+                theirs,
+                (step, confirms),
+                document,
+            ));
+            taken.newer.push(place);
+            return Ok(());
+        }
+        if confirms {
+            self.confirm(old.id, language, role, Order::SameTime, Some(&text))?;
+            taken.confirmed += 1;
+            taken.news.push(old.id);
+        } else {
+            self.register(old.id, language, role, Some(&text), Origin::Typed)?;
+        }
+        if text != was {
+            taken.changed += 1;
+        }
+        taken.first = taken.first.or(Some(old.id));
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -152,7 +252,7 @@ impl Project {
         role: Role,
         row: &Back,
         by: &str,
-        taken: &mut Taken,
+        (taken, aside): (&mut Taken, &mut Vec<Waiting>),
     ) -> Result<()> {
         taken.comments += self.take_comments(old.id, number, language, row, by)?;
         let was = old.target().cloned().unwrap_or_default();
@@ -187,8 +287,22 @@ impl Project {
         if text == was && same_marks && !confirms && !highlights {
             return Ok(());
         }
-        if old.version != row.key.version {
-            taken.newer.push(self.place_of(old, language)?);
+        if old.version != row.key.version && text != was && !was.is_blank() {
+            let place = self.place_of(old, language)?;
+            let step = match role {
+                Role::Works(step) => step,
+                Role::Lqa => Step::Translator,
+            };
+            let theirs = (text, by);
+            let document = place.0.clone();
+            aside.push(Self::waiting_of(
+                old,
+                language,
+                theirs,
+                (step, confirms),
+                document,
+            ));
+            taken.newer.push(place);
             return Ok(());
         }
         if highlights {
@@ -213,6 +327,7 @@ impl Project {
         if confirms && !text.is_blank() {
             self.confirm(old.id, language, role, Order::SameTime, None)?;
             taken.confirmed += 1;
+            taken.news.push(old.id);
         }
         self.db
             .prepare_cached(

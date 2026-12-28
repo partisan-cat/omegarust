@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `omegaq`: OmegaQ's work without a window.
 
+mod actions;
 mod args;
 mod commands;
+mod gathering;
+mod kits;
+mod lqa;
 mod memories;
 mod quality;
 mod reading;
 mod reviewing;
+mod updating;
 
 use std::{process::ExitCode, sync::LazyLock};
 
@@ -38,11 +43,16 @@ mod tests {
     #[test]
     fn every_text_is_used_and_there() {
         let code = concat!(
+            include_str!("actions.rs"),
             include_str!("commands.rs"),
+            include_str!("gathering.rs"),
+            include_str!("kits.rs"),
+            include_str!("lqa.rs"),
             include_str!("memories.rs"),
             include_str!("quality.rs"),
             include_str!("reading.rs"),
             include_str!("reviewing.rs"),
+            include_str!("updating.rs"),
             include_str!("args.rs"),
             include_str!("main.rs")
         );

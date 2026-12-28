@@ -178,9 +178,13 @@ impl Editor {
         let Some(o) = &mut self.open else {
             return Vec::new();
         };
-        let (Some(item), Some(glossary)) = (o.work.item(row), &o.terms.glossary) else {
+        let (Some(mut item), Some(glossary)) = (o.work.item(row), &o.terms.glossary) else {
             return Vec::new();
         };
+        item.open_query = o
+            .queries
+            .open_question(item.segment, o.work.language())
+            .map(str::to_owned);
         if !o.rules.profile.check_on_confirm {
             return Vec::new();
         }
@@ -239,12 +243,18 @@ impl Editor {
             return self.say(t("terms.opening"), cx);
         };
         let items = o.work.to_check(q.all);
-        let Some((items, names)) = self.tell(items, cx) else {
+        let Some((mut items, names)) = self.tell(items, cx) else {
             return;
         };
         let (Some(o), Some(q)) = (&mut self.open, &mut self.quality) else {
             return;
         };
+        for item in &mut items {
+            item.open_query = o
+                .queries
+                .open_question(item.segment, o.work.language())
+                .map(str::to_owned);
+        }
         o.rules.runs += 1;
         let run = o.rules.runs;
         q.running = Some(run);

@@ -7,6 +7,7 @@ use omegaq_core::{
     files::person_folder,
     library::{Making, Template},
     project::Unconfirmed,
+    screenshots::Moved,
     segmentation::OwnRules,
     tm::analysis::Weights,
 };
@@ -49,6 +50,8 @@ pub struct Settings {
     pub tab: TabKey,
     /// Ctrl+Enter goes to the next segment that is not confirmed, not just to the next.
     pub to_unconfirmed: bool,
+    /// Known terms go into matches that are not quite the same.
+    pub terms_in_matches: bool,
     /// What nobody confirmed is not in the exported files.
     pub only_confirmed: bool,
     pub ribbon: bool,
@@ -60,6 +63,16 @@ pub struct Settings {
     pub layouts: BTreeMap<String, Layout>,
     /// Each row shows the rate of its best match.
     pub match_column: bool,
+    /// The pane with the queries was opened, by the person or for them; `None`: never.
+    pub queries: Option<bool>,
+    /// The same of the one with the screenshots.
+    pub screenshots: Option<bool>,
+    /// Pictures of the web may be fetched. `None`: nobody has been asked yet.
+    pub web_pictures: Option<bool>,
+    /// Copies of them stay on this computer.
+    pub keep_pictures: bool,
+    /// Places that others say, and what they are on this computer.
+    pub moved: Vec<Moved>,
     /// The filter above the segments.
     pub filter: bool,
     /// Lines under words that no dictionary has.
@@ -104,11 +117,17 @@ impl Default for Settings {
             arrows: Arrows::default(),
             tab: TabKey::default(),
             to_unconfirmed: false,
+            terms_in_matches: true,
             only_confirmed: false,
             ribbon: true,
             side: true,
             layout: Layout::default(),
             layouts: BTreeMap::new(),
+            queries: None,
+            screenshots: None,
+            web_pictures: None,
+            keep_pictures: true,
+            moved: Vec::new(),
             match_column: true,
             filter: true,
             spelling: true,
@@ -138,7 +157,7 @@ const KNOWN: usize = 300;
 
 impl Settings {
     /// The file: not beside the Java version's settings, which stay as they are.
-    fn path() -> Option<PathBuf> {
+    pub fn path() -> Option<PathBuf> {
         if let Some(path) = std::env::var_os("OMEGAQ_SETTINGS") {
             return Some(path.into());
         }

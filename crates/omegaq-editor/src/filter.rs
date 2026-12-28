@@ -102,15 +102,22 @@ impl Editor {
         let active = o.work.get(o.active).map(|s| s.id).or(self.filter.last);
         self.filter.last = active;
         let role = o.work.role;
+        let queries = o.queries.states(o.work.language());
         let highlighted = o.work.highlighted();
+        let two = o.work.with_two().clone();
+        let lqa_open = o.work.lqa_open().clone();
         let done = o.work.remarked().and_then(|[commented, lqa]| {
             let known = Known {
                 role,
                 rates: &o.matches.rates,
                 commented: &commented,
                 lqa: &lqa,
+                lqa_open: &lqa_open,
                 highlighted: &highlighted,
                 found: &found,
+                queries: &queries,
+                pictured: o.screens.pictured(),
+                two: &two,
                 measurer: o.measurer.as_deref(),
             };
             o.work.filter(&filter, &known)

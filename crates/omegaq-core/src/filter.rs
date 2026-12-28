@@ -52,12 +52,26 @@ named! {
         Locked = "locked",
         Found = "found",
         Commented = "commented",
+        /// Somebody asked about it in the query sheet.
+        Query = "query",
+        /// And nobody has answered yet.
+        OpenQuery = "open_query",
+        /// There is an answer or a query that the person has not seen.
+        QueryNews = "query_news",
+        Pictured = "pictured",
+        NotPictured = "not_pictured",
         /// With tracked changes.
         Tracked = "tracked",
         Highlighted = "highlighted",
         Lqa = "lqa",
+        /// With an LQA error that nobody has answered.
+        LqaOpen = "lqa_open",
         Repeated = "repeated",
         NotRepeated = "not_repeated",
+        /// A new version of the document changed it, and nobody has confirmed it since.
+        SourceChanged = "source_changed",
+        /// Work came back for it when it was another one already.
+        TwoVersions = "two_versions",
         Tags = "tags",
         TooLong = "too_long",
         Limited = "limited",
@@ -118,7 +132,14 @@ pub struct Known<'a> {
     pub rates: &'a HashMap<SegmentId, u8>,
     pub commented: &'a HashSet<SegmentId>,
     pub lqa: &'a HashSet<SegmentId>,
+    pub lqa_open: &'a HashMap<SegmentId, usize>,
     pub highlighted: &'a HashSet<SegmentId>,
+    /// Those with a query, whether one is open, and whether there is news.
+    pub queries: &'a HashMap<SegmentId, (bool, bool)>,
+    /// Those with a screenshot.
+    pub pictured: &'a HashSet<SegmentId>,
+    /// Those with two versions.
+    pub two: &'a HashSet<SegmentId>,
     /// Those in which QA found something that nobody ignored.
     pub found: &'a HashSet<SegmentId>,
     /// For what may only be so wide.
@@ -239,11 +260,19 @@ impl Filter {
                 State::Locked => s.locked,
                 State::Found => known.found.contains(&s.id),
                 State::Commented => known.commented.contains(&s.id),
+                State::Query => known.queries.contains_key(&s.id),
+                State::OpenQuery => known.queries.get(&s.id).is_some_and(|q| q.0),
+                State::QueryNews => known.queries.get(&s.id).is_some_and(|q| q.1),
+                State::Pictured => known.pictured.contains(&s.id),
+                State::NotPictured => !known.pictured.contains(&s.id),
                 State::Tracked => s.tracked.is_some(),
                 State::Highlighted => known.highlighted.contains(&s.id),
                 State::Lqa => known.lqa.contains(&s.id),
+                State::LqaOpen => known.lqa_open.contains_key(&s.id),
                 State::Repeated => repeated(s) > 1,
                 State::NotRepeated => repeated(s) < 2,
+                State::SourceChanged => s.source_changed(),
+                State::TwoVersions => known.two.contains(&s.id),
                 State::Tags => !s.source.tags().is_empty(),
                 State::TooLong => {
                     let limit = s.max_length.map(|n| n as usize);
@@ -382,8 +411,12 @@ mod tests {
             rates: &rates,
             commented: &commented,
             lqa: &lqa,
+            lqa_open: &HashMap::new(),
             highlighted: &HashSet::new(),
             found: &found,
+            queries: &HashMap::new(),
+            pictured: &HashSet::new(),
+            two: &HashSet::new(),
             measurer: None,
         };
         let rows = |f: Filter| f.apply(&segments, None, &known).unwrap();

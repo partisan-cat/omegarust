@@ -4,20 +4,31 @@
 //! Every change is one transaction, written to the disk before the call returns. If the program or the computer stops
 //! in the middle, the file has either the whole change or nothing of it.
 
+pub mod compare;
+pub mod corrections;
 mod cuts;
 mod documents;
 mod edit;
 mod export;
 mod highlights;
 mod home;
+pub mod lqa;
+pub mod lqa_report;
 mod marks;
 mod memories;
+mod overview;
+pub mod progress;
 mod quality;
+mod queries;
 mod read;
 mod review;
+pub mod screenshots;
+pub mod slices;
 mod track;
 mod undo;
+mod update;
 mod views;
+pub mod waiting;
 
 use std::{
     collections::HashMap,
@@ -32,17 +43,21 @@ use rusqlite::{
 
 pub use cuts::next_is_hidden;
 use cuts::own_cut;
+pub(crate) use documents::cut_source;
 pub use documents::{Added, Cutting, Document};
 pub use edit::{Origin, Severity};
 pub use export::{TooLong, Unconfirmed};
 pub use highlights::{Highlight, Highlights};
 pub use home::{Details, NewLanguage, Removed, Stand};
 pub use marks::TakenOut;
+use memories::for_reading;
 pub use memories::{Attached, Overwrite, Own, context, contexts, entry};
 pub(crate) use memories::{resource_moved, uses_of};
+pub use overview::{Change, Growth, Overview, Progress};
 pub use quality::Ignored;
-pub use read::{Comment, Confirmed, Event, LqaError, Segment};
+pub use read::{Comment, Confirmed, Event, Segment};
 pub use review::Taken;
+pub use update::{Band, Choices, Earlier, Fate, Line, Sums, Takes, Update, Updated, Version};
 pub use views::View;
 
 use crate::{
@@ -54,7 +69,7 @@ use crate::{
 /// "OmQ1": says that an `SQLite` file is one of ours.
 const APPLICATION: i32 = 0x4F6D_5131;
 /// The version of `schema.sql`. A file with a higher one was made by a newer program.
-const SCHEMA: i32 = 8;
+const SCHEMA: i32 = 10;
 /// What version 3 has more than 2.
 const LOOK: &str = "ALTER TABLE units ADD COLUMN look TEXT;";
 /// What version 5 has more: a column. Its limits are among the values of `project`.
@@ -68,6 +83,20 @@ const OPEN_TO_EARLIER: &str = "open_to_earlier";
 const REMOVED: &str = "ALTER TABLE documents ADD COLUMN removed TEXT; \
      ALTER TABLE documents ADD COLUMN removed_at INTEGER; \
      ALTER TABLE documents ADD COLUMN removed_by INTEGER REFERENCES people;";
+
+/// What version 9 has more, besides the table of the earlier translations.
+const VERSIONS: &str = "ALTER TABLE documents ADD COLUMN version_of INTEGER REFERENCES documents ON DELETE CASCADE; \
+     ALTER TABLE documents ADD COLUMN version TEXT;";
+
+/// What version 10 has more: the correction of an LQA error, and what became of it.
+const LQA: &str = "ALTER TABLE lqa_errors ADD COLUMN before TEXT; \
+     ALTER TABLE lqa_errors ADD COLUMN before_tags TEXT; \
+     ALTER TABLE lqa_errors ADD COLUMN proposal TEXT; \
+     ALTER TABLE lqa_errors ADD COLUMN proposal_tags TEXT; \
+     ALTER TABLE lqa_errors ADD COLUMN state TEXT NOT NULL DEFAULT 'open'; \
+     ALTER TABLE lqa_errors ADD COLUMN answer TEXT NOT NULL DEFAULT ''; \
+     ALTER TABLE lqa_errors ADD COLUMN answered_by INTEGER REFERENCES people; \
+     ALTER TABLE lqa_errors ADD COLUMN answered_at INTEGER;";
 
 /// The ids of the database. They are never used again for something else.
 pub type DocumentId = i64;
@@ -94,6 +123,7 @@ pub struct Project {
     tracks: [bool; 3],
     /// An earlier role may change what a later one has confirmed.
     open_to_earlier: bool,
+    lqa: lqa::Lqa,
     /// The segment and the language of the last draft, and the draft it had before, if nothing else was changed since:
     /// more of it is one change.
     drafted: Option<(SegmentId, i64, Option<Text>)>,
@@ -116,6 +146,8 @@ fn prepare(db: &Connection) -> Result<()> {
     // on the disk before a change is said to be done
     db.pragma_update(None, "synchronous", "FULL")?;
     db.pragma_update(None, "foreign_keys", true)?;
+    // no texts of a project in files elsewhere
+    db.pragma_update(None, "temp_store", "MEMORY")?;
     db.set_prepared_statement_cache_capacity(64);
     Ok(())
 }
@@ -249,7 +281,14 @@ impl Project {
             if version < 7 {
                 steps += table("views");
             }
-            steps += REMOVED;
+            if version < 8 {
+                steps += REMOVED;
+            }
+            if version < 9 {
+                steps += VERSIONS;
+                steps += table("earlier");
+            }
+            steps += LQA;
             db.execute_batch(&format!(
                 "BEGIN; {steps} PRAGMA user_version = {SCHEMA}; COMMIT;"
             ))?;
@@ -316,11 +355,13 @@ impl Project {
             finder: Finder::default(),
             tracks: [false; 3],
             open_to_earlier: false,
+            lqa: lqa::Lqa::default(),
             drafted: None,
             db,
         };
         project.finder = project.limits()?.finder();
         project.tracks = project.read_tracks()?;
+        project.lqa = project.read_lqa()?;
         project.open_to_earlier = project.value(OPEN_TO_EARLIER)?.is_some_and(|v| v == "1");
         Ok(project)
     }

@@ -17,17 +17,25 @@ use gpui_kit::{
 };
 use omegaq_core::{
     Language,
+    actions::{Action, When},
     files::file_name,
     library::{
         Kind, Library, Made, Making, Pretranslation, Resource, Template, name_of, step_name,
     },
     project::{Details, Overwrite},
+    queries::QuerySheet,
+    screenshots::Screenshots,
     workflow::{Role, Step},
 };
 
 use crate::{
+    actions::Whose,
+    commands::Command,
+    dashboard::read_moment,
     editor::Editor,
     pages::Coming,
+    platforms::PlatformRows,
+    querywindow::For,
     start::{languages, names},
     texts::{language, t, tw},
     work::Work,
@@ -68,10 +76,12 @@ pub struct NewProject {
     targets: Entity<InputState>,
     /// Client, subject, domain and description.
     details: [Entity<InputState>; 4],
+    deadline: Entity<InputState>,
+    pub platforms: PlatformRows,
     /// Where it goes; `None`: beside its first document.
     path: Option<PathBuf>,
     /// How new TMs and term bases are called.
-    patterns: [Entity<InputState>; 2],
+    patterns: [Entity<InputState>; 3],
     /// What the fields of the form do not hold.
     template: Template,
     templates: Vec<Template>,
@@ -89,10 +99,10 @@ pub struct TemplateName {
 }
 
 /// The lowest rates to choose from.
-const RATES: [u8; 7] = [102, 101, 100, 95, 85, 75, 60];
-const CONFIRM: [u8; 4] = [0, 102, 101, 100];
+pub const RATES: [u8; 7] = [102, 101, 100, 95, 85, 75, 60];
+pub const CONFIRM: [u8; 4] = [0, 102, 101, 100];
 
-fn rate_name(rate: u8) -> String {
+pub fn rate_name(rate: u8) -> String {
     match rate {
         0 => t("fill.confirm.none"),
         102 => t("fill.rate.102"),
@@ -130,8 +140,10 @@ impl Editor {
             source: new(t("new.source.example")),
             targets: new(t("new.targets.example")),
             details: [(); 4].map(|()| new(String::new())),
+            deadline: new(t("details.deadline.example")),
+            platforms: PlatformRows::default(),
             path: None,
-            patterns: [(); 2].map(|()| new(String::new())),
+            patterns: [(); 3].map(|()| new(String::new())),
             template: Template {
                 tms: self.settings.new_tms.clone(),
                 terms: self.settings.new_terms.clone(),
@@ -142,7 +154,12 @@ impl Editor {
             library: resources,
             _subscriptions: Vec::new(),
         };
-        let boxes = [&project.name, &project.source, &project.targets];
+        let boxes = [
+            &project.name,
+            &project.source,
+            &project.targets,
+            &project.deadline,
+        ];
         let boxes = boxes.into_iter().chain(&project.patterns);
         let again = boxes.map(|state| {
             cx.subscribe(state, |_, _, e: &InputEvent, cx| {
@@ -152,7 +169,8 @@ impl Editor {
             })
         });
         project._subscriptions = again.collect();
-        let patterns = [&project.template.tms, &project.template.terms];
+        let of = &project.template;
+        let patterns = [&of.tms, &of.terms, &of.master];
         for (state, making) in project.patterns.iter().zip(patterns) {
             state.update(cx, |s, cx| s.set_value(making.pattern.clone(), window, cx));
         }
@@ -262,10 +280,12 @@ impl Editor {
                 domain: of(domain),
                 description: of(description),
             },
+            platforms: new.platforms.read(cx),
             source: codes(&of(&new.source)).pop().unwrap_or_default(),
             targets: codes(&of(&new.targets)),
             tms: making(&new.template.tms, &new.patterns[0]),
             terms: making(&new.template.terms, &new.patterns[1]),
+            master: making(&new.template.master, &new.patterns[2]),
             ..new.template.clone()
         };
         coming.give(&mut out);
@@ -306,6 +326,8 @@ impl Editor {
         }
         set(&new.patterns[0], &template.tms.pattern);
         set(&new.patterns[1], &template.terms.pattern);
+        set(&new.patterns[2], &template.master.pattern);
+        new.platforms = PlatformRows::new(&template.platforms, window, cx);
         coming.take(&template, cx);
         new.template = template;
         self.renew_sample(window, cx);
@@ -461,6 +483,11 @@ impl Editor {
         else {
             return;
         };
+        let deadline = self
+            .new_project
+            .as_ref()
+            .map(|n| n.deadline.read(cx).value());
+        let deadline = deadline.and_then(|d| read_moment(&d));
         let person = self.settings.person();
         let library = self.library();
         let done = Work::create(&path, &name, source, &targets, &person, &files);
@@ -472,17 +499,28 @@ impl Editor {
         self.settings.targets = codes.join(", ");
         self.settings.new_tms = template.tms.clone();
         self.settings.new_terms = template.terms.clone();
-        let done = work.set_up(&template, &library);
+        let done = work
+            .set_deadline(deadline)
+            .and_then(|()| work.set_up(&template, &library));
         self.start_work(work, window, cx);
         let Some(done) = self.tell(done, cx) else {
             return;
         };
         let mut said = made_words(&done.made);
+        if template.actions.iter().any(|a| a.when == When::Import) {
+            let wrong = done.wrong.iter().map(ToString::to_string);
+            self.automation.before = said.iter().cloned().chain(wrong).collect();
+        }
         self.say_all(said.clone(), &done.wrong, cx);
         if let Some(how) = template.pretranslate {
             said.extend(done.wrong.iter().map(ToString::to_string));
-            self.fill_languages(targets, how, Overwrite::Nothing, said, cx);
+            self.fill_languages(targets.clone(), how, Overwrite::Nothing, said, cx);
         }
+        let all = self.open.as_ref().map(|o| {
+            let documents = o.work.documents().iter();
+            documents.map(|d| d.id).collect::<Vec<_>>()
+        });
+        self.happened(When::Import, &all.unwrap_or_default(), &targets, window, cx);
     }
 
     /// Says what was done, and what could not be.
@@ -641,6 +679,24 @@ impl Editor {
                 .children(details)
                 .into_any_element(),
         );
+        let deadline = new.deadline.read(cx).value().trim().to_owned();
+        let bad = !deadline.is_empty() && read_moment(&deadline).is_none();
+        out.push(
+            self.field(t("details.deadline"))
+                .w(px(310.))
+                .child(
+                    Input::new(&new.deadline)
+                        .small()
+                        .aria_label(t("details.deadline")),
+                )
+                .when(bad, |d| {
+                    d.child(
+                        self.hint(t("details.deadline.bad"))
+                            .text_color(self.look.error_text),
+                    )
+                })
+                .into_any_element(),
+        );
         let place = self.project_path(cx).map(|p| p.display().to_string());
         let place = place.unwrap_or_else(|| t("new.place.none"));
         out.push(
@@ -724,8 +780,6 @@ impl Editor {
         let source = languages(&new.source.read(cx).value()).unwrap_or_default();
         let source = source.into_iter().next().unwrap_or_else(Language::english);
         let targets = languages(&new.targets.read(cx).value()).unwrap_or_default();
-        let project = new.name.read(cx).value().trim().to_owned();
-        let client = new.details[0].read(cx).value().trim().to_owned();
         let mut out = Vec::new();
         for (i, kind) in Kind::ALL.into_iter().enumerate() {
             let (making, used, keys) = match kind {
@@ -764,26 +818,7 @@ impl Editor {
                     .into_any_element(),
             );
             if making.new {
-                let pattern = new.patterns[i].read(cx).value().trim().to_owned();
-                let mut called = targets
-                    .iter()
-                    .map(|l| name_of(&pattern, &project, &source, l, &client));
-                let first: Vec<String> = called.by_ref().take(3).collect();
-                let more = if called.next().is_some() { "..." } else { "" };
-                out.push(
-                    div()
-                        .pt_1()
-                        .pl(px(24.))
-                        .child(
-                            div().w(px(320.)).child(
-                                Input::new(&new.patterns[i])
-                                    .small()
-                                    .aria_label(t("new.pattern")),
-                            ),
-                        )
-                        .child(self.hint(tw("new.pattern.help", &[&(first.join(", ") + more)])))
-                        .into_any_element(),
-                );
+                out.push(self.pattern_box(new, i, cx));
             }
             let fitting = new.library[i]
                 .iter()
@@ -827,9 +862,71 @@ impl Editor {
                     .when(none, |d| d.child(self.hint(t(none_key))))
                     .into_any_element(),
             );
+            if kind == Kind::Tm {
+                out.extend(self.master_part(new, cx));
+            }
         }
+        out.extend(self.platforms_part(&new.platforms, cx));
         out.push(self.library_line(cx).into_any_element());
         out
+    }
+
+    fn master_part(&self, new: &NewProject, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        out.push(self.heading(t("new.master")).into_any_element());
+        out.push(
+            Checkbox::new("new-master")
+                .label(t("new.master.use"))
+                .checked(new.template.master.new)
+                .on_change(cx.listener(|this, on: &bool, _, cx| {
+                    if let Some(new) = &mut this.new_project {
+                        new.template.master.new = *on;
+                    }
+                    cx.notify();
+                }))
+                .into_any_element(),
+        );
+        if new.template.master.new {
+            out.push(self.pattern_box(new, 2, cx));
+        }
+        out.push(self.hint(t("new.master.help")).into_any_element());
+        out
+    }
+
+    /// How new TMs or term bases are called, and what comes of it.
+    fn pattern_box(&self, new: &NewProject, i: usize, cx: &App) -> AnyElement {
+        let (source, targets) = self.new_languages(cx);
+        let project = new.name.read(cx).value().trim().to_owned();
+        let client = new.details[0].read(cx).value().trim().to_owned();
+        let pattern = new.patterns[i].read(cx).value().trim().to_owned();
+        let mut called = targets
+            .iter()
+            .map(|l| name_of(&pattern, &project, &source, l, &client));
+        let first: Vec<String> = called.by_ref().take(3).collect();
+        let more = if called.next().is_some() { "..." } else { "" };
+        div()
+            .pt_1()
+            .pl(px(24.))
+            .child(
+                div().w(px(320.)).child(
+                    Input::new(&new.patterns[i])
+                        .small()
+                        .aria_label(t("new.pattern")),
+                ),
+            )
+            .child(self.hint(tw("new.pattern.help", &[&(first.join(", ") + more)])))
+            .into_any_element()
+    }
+
+    /// What the new project will do by itself.
+    pub fn new_actions(&self) -> Option<Vec<Action>> {
+        Some(self.new_project.as_ref()?.template.actions.clone())
+    }
+
+    pub fn set_new_actions(&mut self, all: Vec<Action>) {
+        if let Some(new) = &mut self.new_project {
+            new.template.actions = all;
+        }
     }
 
     /// Where the library is, and a button to choose another folder.
@@ -927,6 +1024,19 @@ impl Editor {
                 .into_any_element(),
         );
         out.push(self.hint(t("roles.open.help")).into_any_element());
+        out.push(
+            Checkbox::new("new-lqa-corrects")
+                .label(t("roles.lqa"))
+                .checked(new.template.lqa.corrects)
+                .on_change(cx.listener(|this, on: &bool, _, cx| {
+                    if let Some(new) = &mut this.new_project {
+                        new.template.lqa.corrects = *on;
+                    }
+                    cx.notify();
+                }))
+                .into_any_element(),
+        );
+        out.push(self.hint(t("roles.lqa.help")).into_any_element());
 
         out.push(self.heading(t("new.fill")).into_any_element());
         let how = new.template.pretranslate;
@@ -943,82 +1053,95 @@ impl Editor {
                 .into_any_element(),
         );
         if let Some(how) = how {
-            let this = cx.entity().downgrade();
-            let list =
-                |id: &'static str, rates: Vec<u8>, now: u8, set: fn(&mut Pretranslation, u8)| {
-                    let this = this.clone();
-                    Button::new(id)
-                        .small()
-                        .label(rate_name(now))
-                        .dropdown_caret(true)
-                        .dropdown_menu(move |mut menu: PopupMenu, _, _| {
-                            for rate in rates.clone() {
-                                let this = this.clone();
-                                let item = PopupMenuItem::new(rate_name(rate)).checked(rate == now);
-                                menu = menu.item(item.on_click(move |_, _, cx| {
-                                    this.update(cx, |this, cx| {
-                                        let new = this.new_project.as_mut();
-                                        if let Some(how) =
-                                            new.and_then(|n| n.template.pretranslate.as_mut())
-                                        {
-                                            set(how, rate);
-                                            how.lock &= how.confirms();
-                                        }
-                                        cx.notify();
-                                    })
-                                    .ok();
-                                }));
-                            }
-                            menu
-                        })
-                };
-            let line = |key: &str, control: AnyElement| {
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(div().w(px(180.)).text_color(look.text2).child(t(key)))
-                    .child(control)
+            let set = |this: &mut Self, how, cx: &mut Context<Self>| {
+                if let Some(new) = &mut this.new_project {
+                    new.template.pretranslate = Some(how);
+                }
+                cx.notify();
             };
-            let lowest = list("fill-lowest", RATES.to_vec(), how.lowest, |h, r| {
-                h.lowest = r;
-            });
-            let confirm = list(
-                "fill-confirm",
-                CONFIRM.to_vec(),
-                how.confirm_from,
-                |h, r| {
-                    h.confirm_from = r;
-                },
-            );
-            out.push(
-                div()
-                    .pt_2()
-                    .pl(px(24.))
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(line("fill.lowest", lowest.into_any_element()))
-                    .child(line("fill.confirm", confirm.into_any_element()))
-                    .child(
-                        Checkbox::new("fill-lock")
-                            .label(t("fill.lock"))
-                            .checked(how.lock)
-                            .disabled(!how.confirms())
-                            .on_change(cx.listener(|this, on: &bool, _, cx| {
-                                let new = this.new_project.as_mut();
-                                if let Some(how) =
-                                    new.and_then(|n| n.template.pretranslate.as_mut())
-                                {
-                                    how.lock = *on;
-                                }
+            out.push(self.fill_choices(0, how, set, cx).into_any_element());
+        }
+        out.push(self.hint(t("new.fill.help")).pt_1().into_any_element());
+
+        out.push(self.heading(t("auto.title")).into_any_element());
+        out.push(self.hint(t("auto.new.help")).into_any_element());
+        out.extend(self.action_list(Whose::New, cx));
+
+        out.push(self.heading(t("queries.title")).into_any_element());
+        let said = match &new.template.queries {
+            None => t("queries.new.none"),
+            Some(q) => {
+                let file = if q.file.is_empty() {
+                    t("queries.new.no_file")
+                } else {
+                    q.file.clone()
+                };
+                let how = if q.own.is_some() {
+                    t("queries.new.own")
+                } else {
+                    t("queries.new.common")
+                };
+                format!("{file} · {how}")
+            }
+        };
+        out.push(div().text_color(look.text2).child(said).into_any_element());
+        out.push(
+            div()
+                .pt_1()
+                .flex()
+                .gap_2()
+                .child(
+                    Button::new("new-queries")
+                        .small()
+                        .label(Command::QuerySheet.short())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_query_window(For::New, window, cx);
+                        })),
+                )
+                .when(new.template.queries.is_some(), |d| {
+                    d.child(
+                        Button::new("new-no-queries")
+                            .small()
+                            .ghost()
+                            .label(t("queries.new.remove"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_new_query_sheet(None);
                                 cx.notify();
                             })),
                     )
-                    .into_any_element(),
-            );
-        }
-        out.push(self.hint(t("new.fill.help")).pt_1().into_any_element());
+                })
+                .into_any_element(),
+        );
+
+        out.push(self.heading(t("side.screenshots")).into_any_element());
+        let said = match &new.template.screenshots {
+            None => t("shots.new.none"),
+            Some(s) => {
+                let places = [&s.folder, &s.list].map(String::as_str);
+                let places: Vec<&str> = places.into_iter().filter(|p| !p.is_empty()).collect();
+                if places.is_empty() {
+                    t("shots.new.later")
+                } else {
+                    places.join(" · ")
+                }
+            }
+        };
+        out.push(div().text_color(look.text2).child(said).into_any_element());
+        out.push(
+            div()
+                .pt_1()
+                .flex()
+                .gap_2()
+                .child(
+                    Button::new("new-shots")
+                        .small()
+                        .label(Command::ScreenshotSetup.short())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_shot_setup(For::New, window, cx);
+                        })),
+                )
+                .into_any_element(),
+        );
 
         out.push(self.heading(t("new.checks")).into_any_element());
         let mut said = Vec::new();
@@ -1038,6 +1161,27 @@ impl Editor {
                 .into_any_element(),
         );
         out
+    }
+
+    /// The query sheet of the project that is being made.
+    pub fn new_query_sheet(&self) -> Option<&QuerySheet> {
+        self.new_project.as_ref()?.template.queries.as_ref()
+    }
+
+    pub fn new_screenshots(&self) -> Option<&Screenshots> {
+        self.new_project.as_ref()?.template.screenshots.as_ref()
+    }
+
+    pub fn set_new_screenshots(&mut self, said: Option<Screenshots>) {
+        if let Some(new) = &mut self.new_project {
+            new.template.screenshots = said;
+        }
+    }
+
+    pub fn set_new_query_sheet(&mut self, sheet: Option<QuerySheet>) {
+        if let Some(new) = &mut self.new_project {
+            new.template.queries = sheet;
+        }
     }
 
     fn change_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {

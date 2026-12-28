@@ -324,3 +324,97 @@ fn an_earlier_role_may_change_what_a_later_one_confirmed_if_the_project_says_so(
     let s = p.segments(id, &es).unwrap().remove(0);
     assert!(s.confirmed[0].is_some() && s.confirmed[2].is_none());
 }
+
+#[test]
+fn a_project_has_its_platforms() {
+    use omegaq_core::terms::Platform;
+    let f = File::new("platforms");
+    let mut p = new(&f, &["es"]);
+    assert!(p.platforms().unwrap().is_empty());
+    let mut all = Platform::usual();
+    all.push(Platform::default());
+    p.set_platforms(&all).unwrap();
+    drop(p);
+    let p = Project::open(&f.0, "Ana").unwrap();
+    assert_eq!(p.platforms().unwrap(), Platform::usual());
+}
+
+#[test]
+fn a_segment_in_the_other_languages() {
+    use omegaq_core::workflow::{Role, Step};
+    let f = File::new("elsewhere");
+    let mut p = new(&f, &["es", "fr", "pt"]);
+    let d = add(&mut p, "a.txt", "One is here. Two is there.");
+    let [es, fr, pt] = ["es", "fr", "pt"].map(lang);
+    let all = p.segments(d, &es).unwrap();
+    let role = Role::Works(Step::Translator);
+    let text = "Un.".into();
+    p.confirm(all[0].id, &fr, role, Order::SameTime, Some(&text))
+        .unwrap();
+    // French has both in one segment
+    p.join(all[0].id, &fr, role).unwrap();
+    let there = p.elsewhere(all[1].id, &es).unwrap();
+    assert_eq!(there.iter().map(|(l, _)| l).collect::<Vec<_>>(), [&fr, &pt]);
+    assert_eq!(there[0].1.len(), 1);
+    assert_eq!(there[0].1[0].source.chars(), "One is here. Two is there.");
+    assert_eq!(there[1].1[0].id, all[1].id);
+    let joined = there[0].1[0].id;
+    assert_eq!(p.elsewhere(joined, &fr).unwrap()[0].1.len(), 2);
+}
+
+#[test]
+fn how_far_a_project_is() {
+    use omegaq_core::project::Overview;
+    let f = File::new("overview");
+    let mut p = new(&f, &["es", "fr"]);
+    let a = add(
+        &mut p,
+        "a.txt",
+        "One two three. Four five.\n\nSix <b>seven</b> %s",
+    );
+    let b = add(&mut p, "b.txt", "Eight nine ten");
+    let es = lang("es");
+    let first = p.segments(a, &es).unwrap()[0].id;
+    p.confirm(first, &es, T, Order::SameTime, Some(&"Uno.".into()))
+        .unwrap();
+    p.set_deadline(Some(5000)).unwrap();
+    let o = p.overview().unwrap();
+    let words = |p: &Project, d| p.size_of(d, &es).unwrap().words;
+    let all = words(&p, a) + words(&p, b);
+    assert!(all >= 10);
+    assert_eq!(
+        (o.documents, o.deadline, o.source.as_str()),
+        (2, Some(5000), "en")
+    );
+    assert_eq!((o.growth.start, o.growth.now), (all, all));
+    let of = &o.languages[0];
+    assert_eq!((of.words, of.translated, of.confirmed), (all, 3, [3, 0, 0]));
+    assert_eq!((o.languages[1].words, o.languages[1].translated), (all, 0));
+    assert_eq!(o.sum().words, 2 * all);
+    assert!(o.worked_at > 0 && o.growth.changes.is_empty());
+
+    // from now on
+    p.count_from_now().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    add(&mut p, "c.txt", "Eleven twelve");
+    p.remove_document(b).unwrap();
+    p.delete_document(b).unwrap();
+    let g = p.overview().unwrap().growth;
+    assert_eq!((g.start, g.now), (all, all - 3 + 2));
+    let told: Vec<(&str, usize, bool)> = g
+        .changes
+        .iter()
+        .map(|c| (c.document.as_str(), c.words, c.gone))
+        .collect();
+    assert_eq!(told, [("c.txt", 2, false), ("b.txt", 3, true)]);
+
+    // somebody has it open
+    let own = p.overview().unwrap();
+    assert_eq!(
+        Overview::read(&f.0).unwrap_err().key,
+        "project.open_elsewhere"
+    );
+    drop(p);
+    assert_eq!(Overview::read(&f.0).unwrap(), own);
+    assert!(Project::open(&f.0, "Ana").is_ok());
+}

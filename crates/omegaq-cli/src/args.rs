@@ -6,7 +6,7 @@ use std::{collections::HashMap, ffi::OsString, path::PathBuf};
 use crate::{commands::Failure, text};
 
 /// Options with a value after them.
-const WITH_VALUE: [&str; 29] = [
+const WITH_VALUE: [&str; 50] = [
     "from",
     "to",
     "name",
@@ -36,6 +36,27 @@ const WITH_VALUE: [&str; 29] = [
     "encoding",
     "kind",
     "by",
+    "document",
+    "revision",
+    "status",
+    "run",
+    "for",
+    "slice",
+    "kit",
+    "html",
+    "times",
+    "words",
+    "letters",
+    "add-to",
+    "no-term",
+    "tm",
+    "since",
+    "report",
+    "corrects",
+    "severity",
+    "category",
+    "note",
+    "reject",
 ];
 
 #[derive(Debug, Default)]
@@ -141,5 +162,23 @@ mod tests {
         );
         assert!(a.path("FILE").is_err());
         assert!(Args::new(["x", "--to"].map(OsString::from).into_iter()).is_err());
+    }
+
+    /// Otherwise the command would say that it has no such option.
+    #[test]
+    fn options_with_a_value_are_in_the_list() {
+        let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut seen = 0;
+        for file in std::fs::read_dir(folder).unwrap() {
+            let source = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            for asked in source.split(".value(\"").skip(1) {
+                let name = asked.split('"').next().unwrap();
+                if name.chars().all(|c| c.is_ascii_lowercase() || c == '-') && !name.is_empty() {
+                    assert!(WITH_VALUE.contains(&name), "--{name}");
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > 20);
     }
 }

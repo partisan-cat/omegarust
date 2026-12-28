@@ -9,7 +9,7 @@ use std::{
 use omegaq_core::{
     Language,
     library::Pretranslation,
-    project::{Document, Overwrite, Project, SegmentId, contexts, entry},
+    project::{Document, Overwrite, Project, SegmentId, contexts},
     tm::{
         From, Memory, Shelf, Wanted,
         analysis::{Analysis, Band, Bands, Weights, csv, number},
@@ -86,6 +86,7 @@ pub fn export(args: &mut Args) -> Done {
 pub fn attach(project: &mut Project, path: &Path, args: &mut Args) -> Done {
     let languages = chosen(project, args)?;
     let (off, read_only) = (args.flag("off"), args.flag("read-only"));
+    let master = args.flag("master");
     args.end()?;
     if let Some(tm) = args.next().map(PathBuf::from) {
         let tm = std::path::absolute(tm)?;
@@ -101,7 +102,12 @@ pub fn attach(project: &mut Project, path: &Path, args: &mut Args) -> Done {
                 continue;
             }
             Memory::open(&tm)?.is_for(project.source(), language)?;
-            project.attach(language, &tm, !read_only)?;
+            project.attach(language, &tm, !read_only && !master)?;
+            if master {
+                let mut all = project.memories(language)?.into_iter();
+                let id = all.find(|a| a.path == tm).map(|a| a.id);
+                project.set_master(language, id)?;
+            }
         }
     }
     for language in &languages {
@@ -148,34 +154,6 @@ fn wanted(project: &Project, document: i64, language: &Language) -> Result<Vec<W
             context,
         })
         .collect())
-}
-
-/// Puts a segment that was just confirmed in the TMs that take it.
-pub fn confirmed(
-    project: &Project,
-    path: &Path,
-    language: &Language,
-    id: SegmentId,
-) -> Result<(), Failure> {
-    let writes = memories_of(project, path, language)?;
-    if !writes.iter().any(|(_, writes)| *writes) {
-        return Ok(());
-    }
-    for document in project.documents()? {
-        let segments = project.segments(document.id, language)?;
-        let Some(at) = segments.iter().position(|s| s.id == id) else {
-            continue;
-        };
-        let context = contexts(&segments).swap_remove(at);
-        let Some(entry) = entry(&segments[at], &context, &document.name) else {
-            break;
-        };
-        for (path, _) in writes.iter().filter(|(_, writes)| *writes) {
-            Memory::open(path)?.replace(&entry)?;
-        }
-        break;
-    }
-    Ok(())
 }
 
 fn rate(args: &mut Args, name: &str) -> Result<Option<u8>, Failure> {

@@ -17,7 +17,8 @@ use super::{
 };
 use crate::{
     Error, Language, Result,
-    formats::{Format, Options, table::Role},
+    formats::{Format, Options, forms::SHOWN, table::Role},
+    terms::Platform,
     tm::delta::{Size, size},
 };
 
@@ -122,6 +123,32 @@ impl Project {
         Ok(())
     }
 
+    /// The platforms whose segments have terms of their own.
+    ///
+    /// # Errors
+    /// When the file cannot be read.
+    pub fn platforms(&self) -> Result<Vec<Platform>> {
+        let kept = self.value("platforms")?;
+        Ok(kept
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default())
+    }
+
+    /// Keeps the platforms; those without a name are left out.
+    ///
+    /// # Errors
+    /// When the file cannot be written.
+    pub fn set_platforms(&mut self, all: &[Platform]) -> Result<()> {
+        // a comma would make two names in the rule of a term
+        let kept = all.iter().map(|p| Platform {
+            name: p.name.replace(',', " ").trim().to_owned(),
+            ids: p.ids.trim().to_owned(),
+        });
+        let all: Vec<Platform> = kept.filter(|p| !p.name.is_empty()).collect();
+        let written = serde_json::to_string(&all).unwrap_or_default();
+        self.set_value("platforms", &written)
+    }
+
     /// How far each document is in a language.
     ///
     /// # Errors
@@ -132,7 +159,7 @@ impl Project {
              FROM units u JOIN segments s ON s.unit = u.id \
              JOIN document_languages d ON d.document = u.document AND d.language = ?1 \
              LEFT JOIN translations t ON t.segment = s.id AND t.language = ?1 \
-             WHERE (u.form IS NULL OR d.forms IS NULL OR u.form < d.forms) AND {CURRENT} GROUP BY u.document"
+             WHERE {SHOWN} AND {CURRENT} GROUP BY u.document"
         ))?;
         let mut rows = q.query([self.target(language)?])?;
         let mut out = HashMap::new();
@@ -244,7 +271,7 @@ impl Project {
                 ],
             )?;
         }
-        let forms = format.plural_forms(&bytes, None, language)?;
+        let forms = format.plural_forms(&bytes, &options, None, language)?;
         self.db.execute(
             "INSERT INTO document_languages VALUES (?, ?, ?)",
             params![document, id, forms],
@@ -288,7 +315,7 @@ impl Project {
     }
 
     /// How a table is read when it has one more language: with that language's column, if it has one that nobody uses.
-    fn with_column(
+    pub(super) fn with_column(
         &self,
         format: Format,
         bytes: &[u8],
@@ -402,7 +429,7 @@ impl Project {
     pub fn removed_documents(&self) -> Result<Vec<Removed>> {
         let mut q = self.db.prepare_cached(
             "SELECT id, removed, coalesce(removed_at, 0) FROM documents WHERE removed IS NOT NULL \
-             ORDER BY removed_at DESC, id DESC",
+             AND version_of IS NULL ORDER BY removed_at DESC, id DESC",
         )?;
         let rows = q.query_map([], |r| {
             Ok(Removed {
@@ -417,7 +444,7 @@ impl Project {
     fn removed_name(&self, id: DocumentId) -> Result<String> {
         self.db
             .query_row(
-                "SELECT removed FROM documents WHERE id = ? AND removed IS NOT NULL",
+                "SELECT removed FROM documents WHERE id = ? AND removed IS NOT NULL AND version_of IS NULL",
                 [id],
                 |r| r.get(0),
             )
@@ -444,6 +471,7 @@ impl Project {
     /// # Errors
     /// When it was not taken out, or the file cannot be written.
     pub fn delete_document(&mut self, id: DocumentId) -> Result<()> {
+        self.remember_document(id)?;
         self.removed_name(id)?;
         self.db
             .execute("DELETE FROM documents WHERE id = ?", [id])?;

@@ -18,16 +18,25 @@ use gpui_kit::{
 use omegaq_core::{
     Error, Face, Language, Text,
     limits::Measurer,
-    project::{Comment, Event as Past, SegmentId},
+    project::lqa::LqaError,
+    project::progress::ProgressReport,
+    project::{Choices, Comment, Event as Past, SegmentId},
     tm::analysis::Bands,
     workflow::{Role, Step},
 };
+use omegaq_net::Web;
 
 use crate::{
+    actions::Automation,
+    alignment::AlignmentPage,
     changes::taken_out,
     commands::{Command, Do, InsertMatch},
+    comparison::ComparePage,
     concordance::Finder,
+    corrections::CorrectionsPage,
+    dashboard::Dashboard,
     entry::EntryForm,
+    extraction::ExtractionPage,
     faces::{Show, Typing, View, text_of, view},
     filter::FilterBar,
     grammar::Tool,
@@ -35,24 +44,36 @@ use crate::{
     home::HomePage,
     inside::TagBox,
     keys::KeysPage,
+    kits::{KitForm, TwoPage},
+    layout::Pane,
     library::LibraryPage,
     limits::LimitsPage,
     look::Look,
+    lqa::{LqaForm, LqaPage},
     marking::Marking,
     matches::Matches,
     pace::Pace,
     pages::{Busy, Coming, Filler, Making},
+    palette::Palette,
     panes::Panes,
     pick::Picker,
     quality::{Checks, Quality, Rules},
+    queries::Queries,
+    querywindow::{For, SetUp},
     replace::Replacer,
     reviewing::{Reviewing, is_review},
+    screenshots::Screens,
     settings::{Arrows, Settings, TabKey},
+    shotsetup::ShotSetUp,
+    slices::SlicePage,
     spelling::{Misspelt, Spelling},
     tags,
+    termlist::TermList,
     terms::{Browser, Terms},
     texts::{t, tw},
     tmlist::TmPage,
+    tmreplace::TmReplacer,
+    updating::{Updating, Versions},
     views::{Listed, NewView},
     weights::Weighing,
     wizard::{NewProject, TemplateName},
@@ -108,10 +129,42 @@ pub enum Page {
     Panes,
     /// The keys of the commands.
     Keys,
+    /// All projects, and how far they are.
+    Dashboard,
     /// The library: its TMs, term bases and templates.
     Library,
     /// The entries of a TM.
     TmEntries,
+    /// Search and replace in several TMs.
+    TmReplace,
+    /// The columns of a term list of another program.
+    TermList,
+    /// New versions of documents.
+    Update,
+    /// The earlier versions of a document.
+    Versions,
+    /// All queries of the query sheet.
+    Queries,
+    /// A document that is being cut into slices.
+    Slices,
+    /// What the project does by itself.
+    Actions,
+    /// Translation kits.
+    Kits,
+    /// Segments with two versions.
+    TwoVersions,
+    /// How far each document is, and who has it.
+    Progress,
+    /// The LQA errors, the score, and how LQA works in the project.
+    Lqa,
+    /// Corrections into the client's own table.
+    Corrections,
+    /// Words that come back often, for the term base.
+    Extraction,
+    /// An old document and its translation as pairs.
+    Alignment,
+    /// What was changed in the translations.
+    Comparison,
 }
 
 /// What the program says at the bottom of the window for some seconds.
@@ -143,7 +196,13 @@ pub struct Open {
     pub progress: Progress,
     pub last_step: usize,
     pub comments: Vec<Comment>,
+    /// The LQA errors of the open segment.
+    pub lqa: Vec<LqaError>,
     pub history: Vec<Past>,
+    /// The open segment in the other languages, while their pane is open.
+    pub elsewhere: Vec<(Language, Vec<omegaq_core::project::Segment>)>,
+    pub queries: Queries,
+    pub screens: Screens,
     pub from_file: Option<Text>,
     pub matches: Matches,
     pub terms: Terms,
@@ -165,6 +224,8 @@ pub struct Editor {
     pub source: Entity<TextareaState>,
     pub target: Entity<TextareaState>,
     pub comment: Entity<InputState>,
+    /// A question about the open segment for the query sheet.
+    pub question: Entity<InputState>,
     pub go_to: Option<Entity<InputState>>,
     pub new_project: Option<NewProject>,
     /// Documents on their way into a project.
@@ -180,11 +241,40 @@ pub struct Editor {
     pub saving_template: Option<TemplateName>,
     /// The window for the tag rules of documents that come in, if it was opened.
     pub tag_window: Option<AnyWindowHandle>,
+    pub slicing: Option<SlicePage>,
+    pub automation: Automation,
+    pub kit_form: Option<KitForm>,
+    pub two: TwoPage,
+    pub report: Option<ProgressReport>,
+    pub extraction: Option<ExtractionPage>,
+    pub lqa_form: Option<LqaForm>,
+    pub lqa_page: LqaPage,
+    pub corrections: Option<CorrectionsPage>,
+    pub alignment: Option<AlignmentPage>,
+    pub comparison: Option<ComparePage>,
+    pub query_window: Option<AnyWindowHandle>,
+    /// The query sheet that is being set up in that window.
+    pub query_setup: Option<SetUp>,
+    /// The large window for screenshots.
+    pub shot_window: Option<AnyWindowHandle>,
+    pub shot_setup_window: Option<AnyWindowHandle>,
+    /// What is being said about the screenshots in that window.
+    pub shot_setup: Option<ShotSetUp>,
+    /// Asks the web for pictures.
+    pub web: Web,
     /// The page of the project.
     pub home: Option<HomePage>,
     pub finder: Option<Finder>,
     pub shelves: LibraryPage,
     pub tm_page: Option<TmPage>,
+    pub tm_replacer: Option<TmReplacer>,
+    pub term_list: Option<TermList>,
+    pub dashboard: Dashboard,
+    pub updating: Option<Updating>,
+    pub versions: Option<Versions>,
+    pub palette: Option<Palette>,
+    /// The commands that were found by their names, the last first.
+    pub last_commands: Vec<Command>,
     pub browser: Option<Browser>,
     pub entry: Option<EntryForm>,
     /// The list of QA's findings, when it is open.
@@ -246,7 +336,8 @@ impl Open {
                 let measurer = self.measurer.as_ref();
                 let placed =
                     measurer.is_some_and(|m| m.measure(&Text::default(), &s.room).is_some());
-                let foot = s.max_length.is_some()
+                let foot = omegaq_core::formats::forms::is_cut(s.form)
+                    || s.max_length.is_some()
                     || placed
                     || target.is_some_and(|t| {
                         let none =
@@ -288,6 +379,7 @@ impl Editor {
                 .default_value(t("settings.arrows.sample"))
         });
         let comment = cx.new(|cx| InputState::new(window, cx).placeholder(t("side.comment.add")));
+        let question = cx.new(|cx| InputState::new(window, cx).placeholder(t("queries.ask")));
         let name_box = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(Settings::default().person())
@@ -300,6 +392,11 @@ impl Editor {
             cx.subscribe_in(&comment, window, |this, _, e: &InputEvent, window, cx| {
                 if matches!(e, InputEvent::PressEnter { .. }) {
                     this.add_comment(window, cx);
+                }
+            }),
+            cx.subscribe_in(&question, window, |this, _, e: &InputEvent, window, cx| {
+                if matches!(e, InputEvent::PressEnter { .. }) {
+                    this.ask_query(window, cx);
                 }
             }),
             cx.subscribe_in(&name_box, window, |this, name, e: &InputEvent, _, cx| {
@@ -367,6 +464,7 @@ impl Editor {
             source,
             target,
             comment,
+            question,
             go_to: None,
             new_project: None,
             coming: None,
@@ -376,11 +474,35 @@ impl Editor {
             analysis: None,
             home: None,
             tag_window: None,
+            slicing: None,
+            automation: Automation::default(),
+            kit_form: None,
+            two: TwoPage::default(),
+            report: None,
+            extraction: None,
+            lqa_form: None,
+            lqa_page: LqaPage::default(),
+            corrections: None,
+            alignment: None,
+            comparison: None,
+            query_window: None,
+            query_setup: None,
+            shot_window: None,
+            shot_setup_window: None,
+            shot_setup: None,
+            web: Web::new(),
             saving_template: None,
             weighing: None,
             finder: None,
             shelves: LibraryPage::default(),
             tm_page: None,
+            tm_replacer: None,
+            term_list: None,
+            dashboard: Dashboard::default(),
+            updating: None,
+            versions: None,
+            palette: None,
+            last_commands: Vec::new(),
             browser: None,
             entry: None,
             quality: None,
@@ -492,6 +614,8 @@ impl Editor {
                 self.renew_terms(cx);
             }
         }
+        self.queries_now_and_then(cx);
+        self.screenshots_now_and_then(cx);
         if self.note.as_ref().is_some_and(|n| n.until < Instant::now()) {
             self.note = None;
             cx.notify();
@@ -529,7 +653,11 @@ impl Editor {
             settled_at: Instant::now(),
             fixing: false,
             comments: Vec::new(),
+            lqa: Vec::new(),
             history: Vec::new(),
+            elsewhere: Vec::new(),
+            queries: Queries::default(),
+            screens: Screens::default(),
             from_file: None,
             matches: Matches::default(),
             terms: Terms::default(),
@@ -557,6 +685,8 @@ impl Editor {
         self.jump(first, window, cx);
         self.load_matches(cx);
         self.load_terms(cx);
+        self.load_queries(cx);
+        self.load_screenshots(cx);
     }
 
     pub fn open_project(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
@@ -580,7 +710,14 @@ impl Editor {
         self.replacer = None;
         self.filter = FilterBar::new(window, cx);
         self.busy = None;
+        self.automation.busy = None;
         self.analysis = None;
+        self.extraction = None;
+        self.lqa_form = None;
+        self.lqa_page = LqaPage::default();
+        self.corrections = None;
+        self.alignment = None;
+        self.comparison = None;
         self.home = None;
         self.saving_template = None;
         self.go_to = None;
@@ -600,6 +737,11 @@ impl Editor {
             if self.open.is_some() && !others.is_empty() {
                 self.take_files(others, window, cx);
             }
+        } else if let [file] = files.as_slice()
+            && matches!(self.page, Page::Grid | Page::Kits)
+            && let Some(kit) = self.returned_kit(file)
+        {
+            self.take_kit(&kit, window, cx);
         } else if let [file] = files.as_slice()
             && self.open.is_some()
             && self.page == Page::Grid
@@ -642,6 +784,31 @@ impl Editor {
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = paths.await {
                 this.update_in(cx, |this, window, cx| then(this, paths, window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Asks for a folder.
+    pub fn ask_folder(
+        &mut self,
+        prompt: String,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(prompt.into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = paths.await
+                && let Some(folder) = paths.into_iter().next()
+            {
+                this.update_in(cx, |this, window, cx| then(this, folder, window, cx))
                     .ok();
             }
         })
@@ -758,7 +925,7 @@ impl Editor {
     }
 
     /// Texts or states of some rows changed, not how many rows there are.
-    fn texts_changed(&mut self, before: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn texts_changed(&mut self, before: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(o) = &self.open else {
             return;
         };
@@ -823,10 +990,24 @@ impl Editor {
             o.fixing = false;
             o.work.draft_done();
         }
+        self.queries_of(Some(id), cx);
+        if let Some(o) = &mut self.open {
+            o.screens.looking_at = None;
+        }
+        self.want_screenshots(cx);
+        let Some(o) = &mut self.open else {
+            return;
+        };
         o.side = side;
         o.comments = o.work.comments(row);
+        o.lqa = o.work.lqa_errors(row);
         o.history = o.work.history(row);
         o.from_file = o.work.file_text(row);
+        o.elsewhere = if self.settings.layout.place(Pane::Languages).is_some() {
+            o.work.elsewhere(row)
+        } else {
+            Vec::new()
+        };
         let old = o.work.get(before).map(|s| s.id);
         o.closed
             .retain(|(seg, _), _| *seg != id && Some(*seg) != old);
@@ -1211,7 +1392,7 @@ impl Editor {
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.rows().len() > 1 {
-            return self.on_rows(&t("done.confirmed"), Work::confirm_rows, window, cx);
+            return self.confirm_rows(window, cx);
         }
         let text = self.now_typed();
         let to_unconfirmed = self.settings.to_unconfirmed;
@@ -1223,6 +1404,13 @@ impl Editor {
             return;
         }
         let number = o.work.number(row);
+        let step = o.work.step();
+        // pressing the key again on something finished is no news
+        let new = o.work.get(row).filter(|s| {
+            let has = step.is_some_and(|step| s.confirmations().has(step));
+            !has || s.target() != Some(&text)
+        });
+        let new = new.map(|s| s.id).zip(step);
         let done = o.work.confirm(row, &text);
         if done.is_ok() {
             o.typed = None;
@@ -1253,16 +1441,56 @@ impl Editor {
             self.go(next, window, cx);
         }
         if let Some(first) = found.first() {
-            let mut text = tw("done.confirmed_qa", &[&number, &first.message]);
+            // LQA saves its corrections, and confirms nothing
+            let key = if step.is_some() {
+                "done.confirmed_qa"
+            } else {
+                "done.saved_qa"
+            };
+            let mut text = tw(key, &[&number, &first.message]);
             if found.len() > 1 {
                 text.push(' ');
                 text += &tw("done.confirmed_more", &[&(found.len() - 1)]);
             }
             self.say_bad(text, cx);
         } else if check.is_fine() {
-            self.say(t("done.confirmed"), cx);
+            let key = if step.is_some() {
+                "done.confirmed"
+            } else {
+                "done.saved"
+            };
+            self.say(t(key), cx);
         } else {
-            self.say_bad(tw("done.confirmed_tags", &[&number]), cx);
+            let key = if step.is_some() {
+                "done.confirmed_tags"
+            } else {
+                "done.saved_tags"
+            };
+            self.say_bad(tw(key, &[&number]), cx);
+        }
+        if let Some((id, step)) = new {
+            self.confirmed_now(&[id], step, window, cx);
+        }
+    }
+
+    fn confirm_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut new = Vec::new();
+        let mut now = None;
+        let act = |w: &mut Work, rows: &[usize]| {
+            let step = w.step();
+            let has = |w: &Work, row: usize| {
+                let s = w.get(row)?;
+                Some((s.id, s.confirmations().has(step?) && s.draft.is_none()))
+            };
+            let before: Vec<_> = rows.iter().filter_map(|&r| has(w, r)).collect();
+            let done = w.confirm_rows(rows)?;
+            new = before.iter().filter(|b| !b.1).map(|b| b.0).collect();
+            now = step;
+            Ok(done)
+        };
+        self.on_rows(&t("done.confirmed"), act, window, cx);
+        if let Some(step) = now {
+            self.confirmed_now(&new, step, window, cx);
         }
     }
 
@@ -1272,8 +1500,12 @@ impl Editor {
         }
         match command {
             Command::Confirm => {
-                if self.comment.read(cx).focus_handle(cx).is_focused(window) {
+                if self.question.read(cx).focus_handle(cx).is_focused(window) {
+                    self.ask_query(window, cx);
+                } else if self.comment.read(cx).focus_handle(cx).is_focused(window) {
                     self.add_comment(window, cx);
+                } else if self.in_lqa_form(window, cx) {
+                    self.record_lqa(window, cx);
                 } else {
                     self.confirm(window, cx);
                 }
@@ -1351,6 +1583,8 @@ impl Editor {
                 let done = o.work.join(o.active);
                 if let Some(row) = self.tell(done, cx) {
                     self.rows_changed(Some(row), window, cx);
+                    self.connect_queries(cx);
+                    self.connect_screenshots(cx);
                     self.say(t("done.joined"), cx);
                 }
             }
@@ -1379,6 +1613,7 @@ impl Editor {
                 self.save_settings(cx);
                 self.rows_changed(None, window, cx);
             }
+            Command::OtherLanguages => self.other_languages(cx),
             Command::ShortTags => {
                 self.settings.short_tags = !self.settings.short_tags;
                 self.save_settings(cx);
@@ -1424,7 +1659,28 @@ impl Editor {
             Command::NewView => self.begin_view(Vec::new(), window, cx),
             Command::RenewView => self.renew_open_view(window, cx),
             Command::Home => self.enter_page(Page::Home, window, cx),
+            Command::Dashboard => self.enter_page(Page::Dashboard, window, cx),
+            Command::AskQuery => self.begin_asking(window, cx),
+            Command::Queries => self.enter_page(Page::Queries, window, cx),
+            Command::QuerySheet => self.open_query_window(For::Project, window, cx),
+            Command::Slices => self.cut_document(None, window, cx),
+            Command::Actions => self.enter_page(Page::Actions, window, cx),
+            Command::Kits => self.enter_page(Page::Kits, window, cx),
+            Command::Corrections => self.enter_page(Page::Corrections, window, cx),
+            Command::Lqa => self.enter_page(Page::Lqa, window, cx),
+            Command::AddLqaError => self.begin_lqa_error(None, window, cx),
+            Command::ExtractTerms => self.enter_page(Page::Extraction, window, cx),
+            Command::Align => self.enter_page(Page::Alignment, window, cx),
+            Command::Compare => self.enter_page(Page::Comparison, window, cx),
+            Command::Progress => self.enter_page(Page::Progress, window, cx),
+            Command::TwoVersions => self.enter_page(Page::TwoVersions, window, cx),
+            Command::Screenshots => self.show_screenshot(None, window, cx),
+            Command::PasteScreenshot => self.paste_screenshot(window, cx),
+            Command::ScreenshotSetup => self.open_shot_setup(For::Project, window, cx),
+            Command::Update => self.ask_newer(None, Choices::default(), window, cx),
             Command::Library => self.enter_page(Page::Library, window, cx),
+            Command::ReplaceInTms => self.enter_page(Page::TmReplace, window, cx),
+            Command::Palette => self.open_palette(window, cx),
             Command::Views => self.enter_page(Page::Views, window, cx),
             Command::Panes => self.begin_panes(window, cx),
             Command::Keys => self.begin_keys(window, cx),
@@ -1561,6 +1817,8 @@ impl Editor {
         let done = o.work.split(row, at.unwrap_or_default());
         if self.tell(done, cx).is_some() {
             self.rows_changed(Some(row), window, cx);
+            self.connect_queries(cx);
+            self.connect_screenshots(cx);
             self.say(t("done.split"), cx);
         }
     }
@@ -1575,6 +1833,9 @@ impl Editor {
             return;
         };
         let done = o.work.undo();
+        // it may have been a join or a split
+        self.connect_queries(cx);
+        self.connect_screenshots(cx);
         match self.tell(done, cx) {
             Some(Undone::Row(row)) => {
                 let number = self.open.as_ref().map_or(0, |o| o.work.number(row));
@@ -1625,7 +1886,7 @@ impl Editor {
             }
         });
         // one box at a time: the subscription of the one before goes with this one
-        self.subscriptions.truncate(5);
+        self.subscriptions.truncate(6);
         self.subscriptions.push(subscription);
         self.go_to = Some(state);
         cx.notify();
@@ -1803,6 +2064,22 @@ impl Render for Editor {
             Page::Keys => self.keys_page(cx),
             Page::Library => self.library_page(cx),
             Page::TmEntries => self.tm_entries_page(cx),
+            Page::TmReplace => self.tm_replace_page(cx),
+            Page::TermList => self.term_list_page(cx),
+            Page::Dashboard => self.dashboard_page(cx),
+            Page::Update => self.update_page(cx),
+            Page::Versions => self.versions_page(cx),
+            Page::Queries => self.queries_page(cx),
+            Page::Slices => self.slices_page(cx),
+            Page::Actions => self.actions_page(cx),
+            Page::Kits => self.kits_page(cx),
+            Page::Corrections => self.corrections_page(cx),
+            Page::Lqa => self.lqa_page(cx),
+            Page::Extraction => self.extraction_page(cx),
+            Page::Alignment => self.alignment_page(cx),
+            Page::Comparison => self.comparison_page(cx),
+            Page::Progress => self.progress_page(cx),
+            Page::TwoVersions => self.two_versions_page(cx),
         };
         div()
             .id("editor")
@@ -1814,7 +2091,9 @@ impl Render for Editor {
                 this.insert_match(action.0, window, cx);
             }))
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
-                if this.picker.is_some() {
+                if this.palette.is_some() {
+                    this.close_palette(window, cx);
+                } else if this.picker.is_some() {
                     this.close_picker(window, cx);
                 } else if this.tag_box.is_some() {
                     this.close_tag_box(window, cx);
@@ -1835,7 +2114,16 @@ impl Render for Editor {
                 this.switch_side(true, window, cx);
             }))
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
-                this.take_files(files.paths().to_vec(), window, cx);
+                let files = files.paths().to_vec();
+                let pictures = files.iter().all(|f| {
+                    omegaq_core::screenshots::is_picture(&f.to_string_lossy().to_lowercase())
+                });
+                // pictures are no documents
+                if this.open.is_some() && this.page == Page::Grid && pictures && !files.is_empty() {
+                    this.add_screenshots(files, window, cx);
+                } else {
+                    this.take_files(files, window, cx);
+                }
             }))
             .relative()
             .size_full()
@@ -1848,6 +2136,7 @@ impl Render for Editor {
             .children(self.finder_box(cx))
             .children(self.picker_box(cx))
             .children(self.tag_popup(cx))
+            .children(self.palette_box(cx))
             .children(self.note(cx))
             .children(self.drag_cover(cx))
             // painted last: here the picture is complete

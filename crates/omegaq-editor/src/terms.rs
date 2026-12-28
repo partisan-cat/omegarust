@@ -21,7 +21,7 @@ use omegaq_core::{
     Language,
     library::{Deed, Resource},
     project::SegmentId,
-    terms::{Base, By, Entry, Filter, Glossary, Hit, Show, Target, Term, people},
+    terms::{Base, By, Entry, Filter, Glossary, Hit, Show, Target, Term, import::is_list, people},
 };
 
 use crate::{
@@ -30,6 +30,7 @@ use crate::{
     entry::EntryForm,
     faces::View,
     look::Look,
+    termlist::To,
     texts::{language, t, tw},
     work::Work,
 };
@@ -144,13 +145,15 @@ impl Editor {
         o.terms.number += 1;
         let number = o.terms.number;
         let (from, to) = (o.work.source_language().clone(), o.work.language().clone());
+        let platforms = o.work.platforms().to_vec();
         let files = o.work.term_files();
         let Some(files) = self.tell(files, cx) else {
             return;
         };
-        let opened = cx
-            .background_executor()
-            .spawn(async move { Glossary::open(&from, &to, &files) });
+        let opened = cx.background_executor().spawn(async move {
+            let (glossary, errors) = Glossary::open(&from, &to, &files);
+            (glossary.with_platforms(&platforms), errors)
+        });
         cx.spawn(async move |this, cx| {
             let (glossary, errors) = opened.await;
             this.update(cx, |this, cx| {
@@ -159,6 +162,7 @@ impl Editor {
                 };
                 o.terms.glossary = Some(Arc::new(glossary));
                 o.terms.hits_for = None;
+                this.swap_terms();
                 if let Some(e) = errors.first() {
                     this.say_bad(e.to_string(), cx);
                 }
@@ -603,6 +607,19 @@ impl Editor {
                 return;
             };
             let (from, to) = (o.work.source_language().clone(), o.work.language().clone());
+            let folder = o.work.path().parent().unwrap_or(Path::new("")).to_owned();
+            // the columns of another program's list have to be told first
+            let list = is_list(&file);
+            let Some(list) = self.tell(list, cx) else {
+                continue;
+            };
+            if list {
+                let path = Self::base_for_list(&folder, &file);
+                return self.begin_term_lists(vec![file], [from, to], To::New(path), cx);
+            }
+            let Some(o) = &mut self.open else {
+                return;
+            };
             // a TBX is mostly somebody else's: new terms go into it when a person says so
             let tbx = file
                 .extension()

@@ -52,7 +52,20 @@ pub enum Severity {
 }
 
 impl Severity {
-    fn name(self) -> &'static str {
+    pub const ALL: [Self; 4] = [Self::Neutral, Self::Minor, Self::Major, Self::Critical];
+
+    /// Its name among the texts.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Neutral => "lqa.severity.neutral",
+            Self::Minor => "lqa.severity.minor",
+            Self::Major => "lqa.severity.major",
+            Self::Critical => "lqa.severity.critical",
+        }
+    }
+
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Neutral => "neutral",
             Self::Minor => "minor",
@@ -62,7 +75,7 @@ impl Severity {
     }
 
     pub(super) fn from_name(name: &str) -> Result<Self> {
-        [Self::Neutral, Self::Minor, Self::Major, Self::Critical]
+        Self::ALL
             .into_iter()
             .find(|s| s.name() == name)
             .ok_or_else(|| Error::new("project.damaged", &[&name]))
@@ -74,11 +87,15 @@ impl From<Refused> for Error {
         let step = |s: Step| crate::message::text(s.key(), &[]);
         match r {
             Refused::LqaOnlyRecords => Self::new("workflow.lqa", &[]),
+            Refused::LqaConfirmsNothing => Self::new("workflow.lqa.confirms", &[]),
             Refused::WaitingFor(s) => Self::new("workflow.waiting", &[&step(s)]),
             Refused::ConfirmedLater(s) => Self::new("workflow.later", &[&step(s)]),
         }
     }
 }
+
+/// How the history says that it was LQA; the steps are 1 to 3.
+pub(super) const LQA: i64 = 4;
 
 /// What a line of the history says.
 pub(super) struct Entry<'a> {
@@ -86,7 +103,8 @@ pub(super) struct Entry<'a> {
     pub language: i64,
     pub person: i64,
     pub what: &'a str,
-    pub step: Option<Step>,
+    /// Who did it; nobody of these when it was the program.
+    pub role: Option<Role>,
     pub text: Option<&'a Text>,
 }
 
@@ -102,7 +120,7 @@ impl Entry<'_> {
             now(),
             self.person,
             self.what,
-            self.step.map(|s| s as i64 + 1),
+            self.role.map(|r| r.step().map_or(LQA, |s| s as i64 + 1)),
             self.text.map(Text::chars),
             self.text.and_then(tags_of)
         ])?;
@@ -111,7 +129,7 @@ impl Entry<'_> {
 }
 
 /// Makes sure there is a row to change, and says who changed it.
-fn touch(tx: &Connection, segment: SegmentId, language: i64, person: i64) -> Result<()> {
+pub(super) fn touch(tx: &Connection, segment: SegmentId, language: i64, person: i64) -> Result<()> {
     tx.prepare_cached(
         "INSERT INTO translations (segment, language, changed_by, changed_at) VALUES (?, ?, ?, ?) \
          ON CONFLICT DO UPDATE SET changed_by = excluded.changed_by, changed_at = excluded.changed_at, \
@@ -121,7 +139,7 @@ fn touch(tx: &Connection, segment: SegmentId, language: i64, person: i64) -> Res
     Ok(())
 }
 
-fn set_text(
+pub(super) fn set_text(
     tx: &Connection,
     segment: SegmentId,
     language: i64,
@@ -144,8 +162,11 @@ fn set_text(
     Ok(())
 }
 
-/// Takes back the confirmations of a step and of all after it.
-fn reopen(tx: &Connection, segment: SegmentId, language: i64, from: Step) -> Result<()> {
+/// Takes back the confirmations of a role's step and of all after it. LQA comes after all: it takes back none.
+fn reopen(tx: &Connection, segment: SegmentId, language: i64, role: Role) -> Result<()> {
+    let Some(from) = role.step() else {
+        return Ok(());
+    };
     let columns = Step::ALL
         .into_iter()
         .filter(|&s| s >= from)
@@ -161,19 +182,19 @@ fn reopen(tx: &Connection, segment: SegmentId, language: i64, from: Step) -> Res
 }
 
 impl Project {
-    /// The segment, if this role may change it now, and the step it works at.
+    /// The segment, if this role may change it now.
     pub(super) fn to_change(
         &self,
         id: SegmentId,
         language: &Language,
         role: Role,
-    ) -> Result<(Segment, Step)> {
+    ) -> Result<Segment> {
         let segment = self.segment(id, language)?;
-        let step = segment.confirmations().may_change(role)?;
+        segment.confirmations().may_change(role)?;
         if segment.locked {
             return Err(Error::new("segment.locked", &[]));
         }
-        Ok((segment, step))
+        Ok(segment)
     }
 
     /// Keeps what was typed, without registering it: it is not exported, and takes back nothing.
@@ -187,7 +208,7 @@ impl Project {
         role: Role,
         text: &Text,
     ) -> Result<()> {
-        let (old, _) = self.to_change(id, language, role)?;
+        let old = self.to_change(id, language, role)?;
         if old.target().map_or(text.is_empty(), |t| t == text) {
             return Ok(());
         }
@@ -267,10 +288,10 @@ impl Project {
     ) -> Result<()> {
         let mut changes = Vec::new();
         for (id, text) in texts {
-            let (old, step) = self.to_change(id, language, role)?;
+            let old = self.to_change(id, language, role)?;
             if old.draft.is_some() || old.translation != text {
                 let tracked = self.tracked_after(&old, text.as_ref(), role, origin);
-                changes.push((old, step, text, tracked));
+                changes.push((old, text, tracked));
             }
         }
         if changes.is_empty() {
@@ -280,7 +301,7 @@ impl Project {
         let ids: Vec<SegmentId> = changes.iter().map(|(old, ..)| old.id).collect();
         let before = Before::of(&self.db, language, &ids)?;
         let (tx, person) = self.change()?;
-        for (old, step, text, tracked) in changes {
+        for (old, text, tracked) in changes {
             let (id, text, tracked) = (old.id, text.as_ref(), tracked.as_ref());
             touch(&tx, id, language, person)?;
             if old.translation.as_ref() == text {
@@ -290,13 +311,13 @@ impl Project {
                 continue;
             }
             set_text(&tx, id, language, text, origin, tracked)?;
-            reopen(&tx, id, language, step)?;
+            reopen(&tx, id, language, role)?;
             Entry {
                 segment: id,
                 language,
                 person,
                 what: "text",
-                step: Some(step),
+                role: Some(role),
                 text,
             }
             .write(&tx)?;
@@ -336,7 +357,9 @@ impl Project {
             .map(|s| s.translation.as_ref().map(Text::spelled))
             .collect();
         let header = header.map(|h| h.join("\n"));
-        let forms = Format::from_name(&format)?.plural_forms(&bytes, header.as_deref(), &code)?;
+        let options = self.options(document)?;
+        let forms =
+            Format::from_name(&format)?.plural_forms(&bytes, &options, header.as_deref(), &code)?;
         self.db.execute(
             "UPDATE document_languages SET forms = ? WHERE document = ? AND language = ?",
             params![forms, document, language],
@@ -356,7 +379,7 @@ impl Project {
         order: Order,
         text: Option<&Text>,
     ) -> Result<()> {
-        let (old, step) = self.to_change(id, language, role)?;
+        let old = self.to_change(id, language, role)?;
         let text = text
             .or(old.target())
             .filter(|t| !t.is_blank())
@@ -379,22 +402,27 @@ impl Project {
         };
         set_text(&tx, id, language, Some(text), origin, tracked.as_ref())?;
         if changed {
-            reopen(&tx, id, language, step)?;
+            reopen(&tx, id, language, role)?;
         }
-        let n = step as usize + 1;
-        tx.prepare_cached(&format!(
-            "UPDATE translations SET by{n} = ?, at{n} = ? WHERE segment = ? AND language = ?"
-        ))?
-        .execute(params![person, now(), id, language])?;
-        Entry {
-            segment: id,
-            language,
-            person,
-            what: "confirmed",
-            step: Some(step),
-            text: Some(text),
+        let step = role.step();
+        if let Some(step) = step {
+            let n = step as usize + 1;
+            tx.prepare_cached(&format!(
+                "UPDATE translations SET by{n} = ?, at{n} = ? WHERE segment = ? AND language = ?"
+            ))?
+            .execute(params![person, now(), id, language])?;
         }
-        .write(&tx)?;
+        if step.is_some() || changed {
+            Entry {
+                segment: id,
+                language,
+                person,
+                what: if step.is_some() { "confirmed" } else { "text" },
+                role: Some(role),
+                text: Some(text),
+            }
+            .write(&tx)?;
+        }
         tx.commit()?;
         self.keep(before);
         self.header_changed(id, language)?;
@@ -406,7 +434,8 @@ impl Project {
     /// # Errors
     /// When a later step has confirmed, the segment is locked, or the role confirms nothing.
     pub fn take_back(&mut self, id: SegmentId, language: &Language, role: Role) -> Result<()> {
-        let (old, step) = self.to_change(id, language, role)?;
+        let step = role.step().ok_or(Refused::LqaConfirmsNothing)?;
+        let old = self.to_change(id, language, role)?;
         if !old.confirmations().has(step) {
             return Ok(());
         }
@@ -414,14 +443,14 @@ impl Project {
         let before = Before::of(&self.db, language, &[id])?;
         let (tx, person) = self.change()?;
         touch(&tx, id, language, person)?;
-        reopen(&tx, id, language, step)?;
+        reopen(&tx, id, language, role)?;
         let what = "reopened";
         Entry {
             segment: id,
             language,
             person,
             what,
-            step: Some(step),
+            role: Some(role),
             text: None,
         }
         .write(&tx)?;
@@ -452,7 +481,7 @@ impl Project {
             language,
             person,
             what,
-            step: None,
+            role: None,
             text: None,
         }
         .write(&tx)?;
@@ -472,29 +501,6 @@ impl Project {
         tx.execute(
             "INSERT INTO comments (segment, language, at, person, text) VALUES (?, ?, ?, ?, ?)",
             params![id, language, now(), person, text],
-        )?;
-        Ok(tx.commit()?)
-    }
-
-    /// Records an LQA error.
-    ///
-    /// # Errors
-    /// When there is no such segment.
-    pub fn add_lqa_error(
-        &mut self,
-        id: SegmentId,
-        language: &Language,
-        category: &str,
-        severity: Severity,
-        note: &str,
-    ) -> Result<()> {
-        self.segment(id, language)?;
-        let language = self.target(language)?;
-        let (tx, person) = self.change()?;
-        tx.execute(
-            "INSERT INTO lqa_errors (segment, language, at, person, category, severity, note) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
-            params![id, language, now(), person, category, severity.name(), note],
         )?;
         Ok(tx.commit()?)
     }

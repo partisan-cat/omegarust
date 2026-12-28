@@ -14,7 +14,9 @@ use omegaq_core::{
     filter::{Filter, Known, Order as SortOrder},
     formats::{Mark, Options},
     limits::{From, Gives, LimitRule, Limits},
-    project::{Cutting, Origin, Overwrite, Project, Segment, Severity, Taken, Unconfirmed},
+    project::{
+        Cutting, Origin, Overwrite, Project, Segment, Severity, Taken, Unconfirmed, lqa::Found,
+    },
     pseudo::Pseudo,
     review::{self, Kind},
     tm::Fill,
@@ -231,8 +233,13 @@ fn confirmations_follow_the_roles() {
     );
     p.comment(1, &es, "Why?").unwrap();
     assert_eq!(p.all_comments(&es).unwrap()[&1], ["Why?"]);
-    p.add_lqa_error(1, &es, "Accuracy", Severity::Major, "wrong")
-        .unwrap();
+    let found = Found {
+        category: "Accuracy".to_owned(),
+        severity: Severity::Major,
+        note: "wrong".to_owned(),
+        proposal: None,
+    };
+    p.record_lqa(1, &es, Role::Lqa, &found).unwrap();
     assert_eq!(p.comments(1, &es).unwrap()[0].text, "Why?");
     assert_eq!(p.lqa_errors(1, &es).unwrap()[0].severity, Severity::Major);
     let what: Vec<String> = p
@@ -752,7 +759,7 @@ fn a_project_and_its_tms() {
     let db = rusqlite::Connection::open(f.project()).unwrap();
     db.execute_batch(
         "DROP TABLE memories; DROP TABLE term_bases; DROP TABLE qa_ignored; \
-         ALTER TABLE units DROP COLUMN look; ALTER TABLE units DROP COLUMN room; DROP TABLE highlights; DROP TABLE views; ALTER TABLE translations DROP COLUMN tracked; ALTER TABLE documents DROP COLUMN removed; ALTER TABLE documents DROP COLUMN removed_at; ALTER TABLE documents DROP COLUMN removed_by; PRAGMA user_version = 1;",
+         ALTER TABLE units DROP COLUMN look; ALTER TABLE units DROP COLUMN room; DROP TABLE highlights; DROP TABLE views; ALTER TABLE translations DROP COLUMN tracked; ALTER TABLE documents DROP COLUMN removed; ALTER TABLE documents DROP COLUMN removed_at; ALTER TABLE documents DROP COLUMN removed_by; DROP TABLE earlier; ALTER TABLE documents DROP COLUMN version_of; ALTER TABLE documents DROP COLUMN version; ALTER TABLE lqa_errors DROP COLUMN before; ALTER TABLE lqa_errors DROP COLUMN before_tags; ALTER TABLE lqa_errors DROP COLUMN proposal; ALTER TABLE lqa_errors DROP COLUMN proposal_tags; ALTER TABLE lqa_errors DROP COLUMN state; ALTER TABLE lqa_errors DROP COLUMN answer; ALTER TABLE lqa_errors DROP COLUMN answered_by; ALTER TABLE lqa_errors DROP COLUMN answered_at; PRAGMA user_version = 1;",
     )
     .unwrap();
     drop(db);
@@ -1039,7 +1046,7 @@ fn a_reviewers_changes_are_tracked() {
     let p = Project::open(&folder.project(), "Bob").unwrap();
     assert_eq!(
         [T, R1, R2, Role::Lqa].map(|r| p.tracks(r)),
-        [true, false, true, false]
+        [true, false, true, true]
     );
 }
 
@@ -1225,7 +1232,11 @@ fn a_view_has_segments_of_several_documents() {
         rates: &HashMap::new(),
         commented: &none,
         lqa: &none,
+        lqa_open: &HashMap::new(),
         highlighted: &none,
+        queries: &std::collections::HashMap::new(),
+        pictured: &HashSet::new(),
+        two: &HashSet::new(),
         found: &none,
         measurer: None,
     };

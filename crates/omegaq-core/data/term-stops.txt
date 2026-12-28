@@ -1,0 +1,45 @@
+# Words with which no term begins or ends, by language. From the Java version (`workspace/terms/stopwords`).
+[de]
+aber alle allem allen aller alles als also am an ander andere anderem anderen anderer anderes auch auf aus bei beim
+bin bis bist da damit dann das dass dem den denn der des deshalb dessen die dies diese diesem diesen dieser dieses
+doch dort du durch ein eine einem einen einer eines er es etwa euch euer für gegen hat hatte hätte ich ihm ihn ihnen
+ihr ihre ihrem ihren ihrer im in ins ist ja jede jedem jeden jeder jedes jetzt kann kein keine keinem keinen keiner
+können man mehr mein meine mich mir mit muss nach nicht noch nun nur ob oder ohne sehr sein seine seinem seinen seiner
+sich sie sind so solche soll sollte sondern um und uns unser unter viel vom von vor wann war waren was weil welche
+welchem welchen welcher welches wenn wer werden wie wieder will wir wird wo wurde würde zu zum zur zwischen über
+[en]
+a about above after again against all also am an and any are aren't as at be because been before being below between
+both but by can can't could did do does doesn't doing don't down during each either else even ever every few for from
+further had has have having he her here here's hers herself him himself his how however i i'm if in into is isn't it
+it's its itself just less let let's may me might more most must my myself neither no nor not now of off on once only
+or other ought our ours ourselves out over own per rather same shall she should since so some such than that that's
+the their theirs them themselves then there there's these they they're this those though through thus to too toward
+towards under until up upon us very via was we we're were what what's whatever when whenever where whereas whether
+which while who whom whose why will with within without won't would yet you you're your yours yourself yourselves
+[es]
+a al algo algunas algunos ante antes aquel aquella aquellas aquellos aqui aquí así cada como con contra cual cuales
+cualquier cuando de del desde donde dos durante e el ella ellas ellos en entre era eran es esa esas ese eso esos esta
+estas este esto estos está están fue fueron ha han hasta hay la las le les lo los me mi mis mismo muy más nada ni no
+nos nosotros o os otra otras otro otros para pero poco por porque que quien quién qué se sea según ser si sido sin
+sobre son su sus sí también tan tanto te tiene tienen todo todos tu tus tú u un una unas uno unos usted ustedes
+vosotros y ya yo él
+[fr]
+a afin ai aie aient ainsi alors au aucun aucune aussi autre autres aux avec avez avoir ayant c car ce ceci cela celle
+celles celui ces cet cette ceux chaque comme d dans de des du elle elles en encore entre es est et eu eux il ils j je
+l la le les leur leurs lui m ma mais me mes moi mon même n ne ni nos notre nous on ont ou où par pas peu plus pour qu
+quand que quel quelle quelles quels qui s sa sans se ses si son sont sous sur t ta te tes toi ton tous tout toute
+toutes très tu un une vos votre vous y à ça étaient était été être
+[it]
+a ad agli ai al alla alle allo anche avere c che chi ci come con contro cui da dagli dai dal dalla dalle dallo degli
+dei del della delle dello di dove e ed era essere gli ha hanno i il in io la le lei li lo loro lui ma mi mia mio ne
+negli nei nel nella nelle nello noi non nostro o per perché più quale quando quella quelle quello questa queste questo
+se si sia sono su sua sue sugli sui sul sulla sulle suo tra tu tutti tutto un una uno voi è
+[nl]
+aan al alles als altijd andere ben bij daar dan dat de der deze die dit doch doen door dus een eens en er ge geen
+geweest haar had heb hebben heeft hem het hier hij hoe hun iemand iets ik in is ja je kan kon kunnen maar me meer men
+met mij mijn moet na naar niet niets nog nu of om omdat onder ons ook op over reeds te tegen toch toen tot u uit uw
+van veel voor want waren was wat werd wezen wie wil worden wordt zal ze zelf zich zij zijn zo zonder zou
+[pt]
+a ao aos as até com como da das de dela dele deles do dos e ela elas ele eles em entre era essa esse esta este eu foi
+for há isso isto já la lhe mais mas me mesmo meu minha muito na nas nem no nos não nós o os ou para pela pelas pelo
+pelos por qual quando que quem se sem seu seus sua suas também te tem um uma umas uns você vocês à às é

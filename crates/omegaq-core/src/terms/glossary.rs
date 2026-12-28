@@ -11,6 +11,8 @@ use super::{
     Base, Entry, Finder, Sought,
     find::{Cut, Index},
     place::Place,
+    platform::{Platform, Platforms},
+    same,
 };
 use crate::{
     Error, Language, Text,
@@ -67,6 +69,9 @@ pub struct Glossary {
     targets: Vec<Vec<Vec<Sought>>>,
     /// For which segments each entry is, where it says so.
     places: Vec<Vec<Option<Place>>>,
+    platforms: Platforms,
+    /// The entries that are only for some platforms, and the names of those.
+    limited: Vec<(usize, usize, String)>,
 }
 
 impl Glossary {
@@ -93,16 +98,91 @@ impl Glossary {
             index: Index::default(),
             targets: Vec::new(),
             places: Vec::new(),
+            platforms: Platforms::default(),
+            limited: Vec::new(),
         };
         out.prepare();
         (out, errors)
+    }
+
+    /// The same for a project with platforms, whose names the entries can have.
+    #[must_use]
+    pub fn with_platforms(mut self, all: &[Platform]) -> Self {
+        self.platforms = Platforms::new(all);
+        self.find_places();
+        self
+    }
+
+    fn find_places(&mut self) {
+        let all = self.bases.iter().map(|(base, _)| self.places_of(base));
+        self.places = all.collect();
+        self.limited.clear();
+        for (b, (base, _)) in self.bases.iter().enumerate() {
+            for (e, entry) in base.entries.iter().enumerate() {
+                let of = self.platforms.of_term(&entry.only_for);
+                if !of.is_empty() {
+                    self.limited.push((b, e, of.join(", ")));
+                }
+            }
+        }
+    }
+
+    /// For which segments each entry of a term base is.
+    fn places_of(&self, base: &Base) -> Vec<Option<Place>> {
+        let of = |e: &Entry| {
+            let limited = !e.only_for.trim().is_empty();
+            limited.then(|| self.platforms.place(&e.only_for))
+        };
+        base.entries.iter().map(of).collect()
+    }
+
+    /// The platforms that a segment is for.
+    #[must_use]
+    pub fn platforms_of(&self, ids: &[&str]) -> Vec<&str> {
+        self.platforms.of(ids)
+    }
+
+    /// Terms in a translation that are only for other platforms than those of the segment, and for which ones they are.
+    /// Nothing for a segment whose ID names no platform.
+    #[must_use]
+    pub fn of_other_platforms(&self, ids: &[&str], text: &Cut) -> Vec<(&str, String)> {
+        if self.limited.is_empty() || self.platforms.of(ids).is_empty() {
+            return Vec::new();
+        }
+        let mut found: Vec<(&str, String)> = Vec::new();
+        for (b, e, of) in &self.limited {
+            if self.places[*b][*e].as_ref().is_none_or(|p| p.accepts(ids)) {
+                continue;
+            }
+            let entry = &self.bases[*b].0.entries[*e];
+            for (t, sought) in entry.target.iter().zip(&self.targets[*b][*e]) {
+                let new = !found.iter().any(|(text, _)| *text == t.text);
+                if new && !t.matching.is_forbidden() && !sought.find(text).is_empty() {
+                    found.push((&t.text, of.clone()));
+                }
+            }
+        }
+        if found.is_empty() {
+            return found;
+        }
+        // the same words may be right here by another entry
+        let right = |text: &str| {
+            let all = self.bases.iter().zip(&self.places);
+            let mut all = all.flat_map(|((base, _), places)| base.entries.iter().zip(places));
+            all.any(|(entry, place)| {
+                let mut targets = entry.target.iter();
+                place.as_ref().is_none_or(|p| p.accepts(ids))
+                    && targets.any(|t| !t.matching.is_forbidden() && same(&t.text, text))
+            })
+        };
+        found.retain(|(t, _)| !right(t));
+        found
     }
 
     /// Makes the terms ready to be found.
     fn prepare(&mut self) {
         for (b, (base, _)) in self.bases.iter().enumerate() {
             let mut targets = Vec::with_capacity(base.entries.len());
-            let mut places = Vec::with_capacity(base.entries.len());
             for (e, entry) in base.entries.iter().enumerate() {
                 for term in entry.source.iter().filter(|t| !t.matching.is_forbidden()) {
                     let sought = self.from.sought(&term.text, &term.matching);
@@ -121,14 +201,10 @@ impl Glossary {
                         .map(|t| self.to.sought(&t.text, &t.matching))
                         .collect(),
                 );
-                places.push((!entry.only_for.is_empty()).then(|| {
-                    let rule = super::place::with_rule("", &entry.only_for);
-                    Place::of(&rule).unwrap_or_default()
-                }));
             }
             self.targets.push(targets);
-            self.places.push(places);
         }
+        self.find_places();
     }
 
     pub fn bases(&self) -> impl Iterator<Item = (&Base, bool)> {
@@ -223,17 +299,21 @@ impl Glossary {
         self.terms_of(segment.source.chars(), &[&segment.name, &segment.context])
     }
 
+    /// Where a translation of a term is in a text.
+    pub(super) fn places_in(&self, target: &Target, text: &Cut) -> Vec<Range<usize>> {
+        let entry = &self.bases[target.base].0.entries[target.entry];
+        let at = entry.target.iter().position(|x| x.text == target.text);
+        let sought = at.and_then(|i| self.targets[target.base][target.entry].get(i));
+        sought.map(|s| s.find(text)).unwrap_or_default()
+    }
+
     /// Which of a term's translations are in a text: those that may be used, or those that may not.
     #[must_use]
     pub fn used<'a>(&self, hit: &'a Hit, text: &Cut, forbidden: bool) -> Vec<&'a str> {
         hit.targets
             .iter()
             .filter(|t| t.forbidden == forbidden)
-            .filter(|t| {
-                let entry = &self.bases[t.base].0.entries[t.entry];
-                let at = entry.target.iter().position(|x| x.text == t.text);
-                at.is_some_and(|i| !self.targets[t.base][t.entry][i].find(text).is_empty())
-            })
+            .filter(|t| !self.places_in(t, text).is_empty())
             .map(|t| t.text.as_str())
             .collect()
     }
@@ -312,6 +392,33 @@ mod tests {
         assert_eq!(g.used(&hits[2], &text, true), ["pulsador"]);
         assert!(g.terms_of("nothing", &[]).is_empty());
         assert!(!g.is_old());
+
+        let c = folder.join("c.tsv");
+        std::fs::write(
+            &c,
+            "stick\tstick izquierdo\t[ID: PlayStation]\nstick\tpalanca\t[ID: Xbox]\ncross\tcruz\t[ID: PlayStation]\nD-pad\tcruz\n",
+        )
+        .unwrap();
+        let (h, _) = Glossary::open(&en, &es, &[(c, false)]);
+        assert!(h.terms_of("stick", &["ui.PS5.a"]).is_empty());
+        let h = h.with_platforms(&Platform::usual());
+        assert_eq!(
+            told(&h.terms_of("stick", &["ui.PS5.a"])),
+            ["stick: stick izquierdo"]
+        );
+        let wrong = |id: &str, text: &str| -> Vec<(String, String)> {
+            let all = h
+                .of_other_platforms(&[id, ""], &h.cut(&text.into()))
+                .into_iter();
+            all.map(|(t, of)| (t.to_owned(), of)).collect()
+        };
+        let one = [("palanca".to_owned(), "Xbox".to_owned())];
+        assert_eq!(wrong("ui.PS5.a", "Mueve la palanca"), one);
+        assert!(wrong("ui.XB1.a", "Mueve la palanca").is_empty());
+        // nobody knows what it is for
+        assert!(wrong("ui.a", "Mueve la palanca").is_empty());
+        // the word is right everywhere by another entry
+        assert!(wrong("ui.XB1.a", "Pulsa la cruz").is_empty());
         std::fs::write(&a, "exit\tsalir\n").unwrap();
         assert!(g.is_old());
     }

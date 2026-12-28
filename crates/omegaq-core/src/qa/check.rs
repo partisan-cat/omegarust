@@ -11,6 +11,7 @@ use regex::Regex;
 use super::{Check, Profile, Rule, Severity};
 use crate::{
     Language, Tag, TagProblem, Text,
+    formats::forms,
     limits::{Measured, Measurer, Room},
     message::text,
     project::{Segment, SegmentId},
@@ -59,9 +60,15 @@ pub struct Item {
     pub target: Option<Text>,
     /// The segment's name and its context, for the terms that are only for some.
     pub ids: [String; 2],
+    /// Which plural or gender form it is.
+    pub form: Option<u8>,
     pub max_length: Option<u32>,
     /// Where it is shown, for its length in pixels.
     pub room: Room,
+    /// The source and the translation that it had before a new version of the document came.
+    pub earlier: Option<Box<(Text, Text)>>,
+    /// The question of a query about it that nobody has answered.
+    pub open_query: Option<String>,
     /// The format has bold and the like, which a translation may use where the source does not.
     pub faces: bool,
 }
@@ -76,8 +83,14 @@ impl Item {
             source: segment.source.clone(),
             target: segment.target().cloned(),
             ids: [segment.name.clone(), segment.context.clone()],
+            form: segment.form,
             max_length: segment.max_length,
             room: segment.room.clone(),
+            earlier: segment
+                .earlier
+                .as_ref()
+                .map(|e| Box::new((e.source.clone(), e.target.clone()))),
+            open_query: None,
             faces,
         }
     }
@@ -123,6 +136,7 @@ impl Finding {
 pub struct Checker<'a> {
     profile: &'a Profile,
     base: String,
+    language: Language,
     words: Vec<(String, Option<Pattern>)>,
     rules: Vec<(&'a Rule, Option<Pattern>, Option<Pattern>)>,
     speller: Option<&'a Speller>,
@@ -266,6 +280,7 @@ impl<'a> Checker<'a> {
         });
         Self {
             base: target.base().to_owned(),
+            language: target.clone(),
             words: words.collect(),
             rules: rules.collect(),
             profile,
@@ -328,7 +343,20 @@ impl<'a> Checker<'a> {
                 terms.push((hit, !own(false).is_empty(), own(true)));
             }
         }
-        self.with_terms(item, &terms)
+        let mut out = self.with_terms(item, &terms);
+        if let Some(target) = &item.target
+            && self.profile.is_on(Check::OtherPlatform)
+        {
+            let ids = [item.ids[0].as_str(), &item.ids[1]];
+            let own = glossary.platforms_of(&ids).join(", ");
+            if !own.is_empty() {
+                for (term, of) in glossary.of_other_platforms(&ids, &glossary.cut(target)) {
+                    let message = text("qa.platform", &[term, &of, &own]);
+                    self.add(&mut out, item, Check::OtherPlatform, message, term);
+                }
+            }
+        }
+        out
     }
 
     fn checks_terms(&self) -> bool {
@@ -352,6 +380,17 @@ impl<'a> Checker<'a> {
         let (src, trg) = (src.as_str(), trg.as_str());
         if src == trg && src.contains(char::is_alphabetic) {
             self.add(out, item, Check::SameAsSource, text("qa.same", &[]), "");
+        }
+        if let Some(question) = &item.open_query {
+            let message = text("qa.open_query", &[question]);
+            self.add(out, item, Check::OpenQuery, message, question);
+        }
+        if let Some((source, before)) = item.earlier.as_deref()
+            && before == target
+            && source != &item.source
+        {
+            let message = text("qa.source_changed", &[&source.spelled()]);
+            self.add(out, item, Check::SourceChanged, message, "");
         }
         let outer = |t: &Text| {
             let s = with_words(t);
@@ -610,7 +649,15 @@ impl<'a> Checker<'a> {
             return;
         }
         let check = target.check_tags_in(&item.source, item.faces);
+        // "one file" need not say the number, if the form is for that number only
+        let one = item
+            .form
+            .is_some_and(|f| forms::is_one_number(f, &item.ids[1], &self.language));
+        let is_number = |code: &str| code == "#" || code.ends_with(", number}");
         for tag in &check.missing {
+            if one && is_number(&tag.code) {
+                continue;
+            }
             let name = tag_name(tag);
             let message = text("qa.tag.missing", &[&name]);
             self.add(out, item, Check::MissingTags, message, &name);
@@ -822,6 +869,11 @@ impl<'a> Checker<'a> {
                     (source, target)
                 } else {
                     (target, source)
+                };
+                // each form of a message has a translation of its own
+                let by = match item.form.filter(|f| forms::is_cut(Some(*f))) {
+                    Some(_) => format!("{}\0{}", trim(&by), forms::choices(&item.ids[1])),
+                    None => by,
                 };
                 let at = *groups.entry(trim(&by).to_owned()).or_insert_with(|| {
                     order.push(Vec::new());

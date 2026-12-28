@@ -7,6 +7,7 @@ use gpui_kit::{
     component::{
         Icon, Sizable as _,
         button::{Button, ButtonVariants as _},
+        checkbox::Checkbox,
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     },
@@ -50,6 +51,23 @@ pub struct EntryForm {
     like: Vec<Entry>,
     pub back: Page,
     subscriptions: Vec<Subscription>,
+}
+
+fn has_name(list: &str, name: &str) -> bool {
+    let name = name.to_lowercase();
+    list.split(',').any(|n| n.trim().to_lowercase() == name)
+}
+
+/// A list of names with commas, with or without this one.
+fn with_name(list: &str, name: &str, with: bool) -> String {
+    let all = list.split(',').map(str::trim);
+    let mut out: Vec<&str> = all
+        .filter(|n| !n.is_empty() && n.to_lowercase() != name.to_lowercase())
+        .collect();
+    if with {
+        out.push(name);
+    }
+    out.join(", ")
 }
 
 fn input(value: &str, window: &mut Window, cx: &mut Context<Editor>) -> Entity<InputState> {
@@ -298,6 +316,48 @@ impl Editor {
             self.say(t("entry.deleted"), cx);
             self.leave_entry(window, cx);
         }
+    }
+
+    /// The platforms of the open project, to choose from instead of typing words.
+    fn platforms_of_entry(
+        &self,
+        state: &Entity<InputState>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let all = self.open.as_ref()?.work.platforms();
+        if all.is_empty() {
+            return None;
+        }
+        let now = state.read(cx).value().to_string();
+        let boxes = all.iter().enumerate().map(|(i, p)| {
+            let (name, state) = (p.name.clone(), state.clone());
+            Checkbox::new(("only-platform", i))
+                .label(name.clone())
+                .checked(has_name(&now, &name))
+                .on_change(cx.listener(move |_, on: &bool, window, cx| {
+                    let new = with_name(&state.read(cx).value(), &name, *on);
+                    state.update(cx, |s, cx| s.set_value(new, window, cx));
+                    cx.notify();
+                }))
+        });
+        let boxes: Vec<_> = boxes.collect();
+        Some(
+            div()
+                .pl(px(228.))
+                .pb_1()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x_3()
+                .gap_y_1()
+                .child(
+                    div()
+                        .text_color(self.look.text2)
+                        .child(t("entry.only_for.platforms")),
+                )
+                .children(boxes)
+                .into_any_element(),
+        )
     }
 
     /// Puts the terms written here into an entry that is there, and opens that one.
@@ -588,6 +648,7 @@ impl Editor {
                     .into_any_element(),
             );
             if *name == "only_for" {
+                parts.extend(self.platforms_of_entry(state, cx));
                 parts.push(
                     self.hint(t("entry.only_for.help"))
                         .pl(px(228.))
@@ -645,5 +706,18 @@ impl Editor {
         });
         let help = tw("entry.in", &[&file_name(&form.base)]);
         self.framed_page(title, help, parts, cx).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{has_name, with_name};
+
+    #[test]
+    fn a_name_in_a_list() {
+        assert_eq!(with_name("demo, playstation", "PlayStation", false), "demo");
+        assert_eq!(with_name("demo", "Xbox", true), "demo, Xbox");
+        assert_eq!(with_name("", "Xbox", true), "Xbox");
+        assert!(has_name("demo,xbox", "Xbox") && !has_name("Xbox One", "Xbox"));
     }
 }

@@ -5,10 +5,10 @@ use std::{collections::HashMap, rc::Rc};
 
 use rusqlite::{OptionalExtension as _, Row, params};
 
-use super::{DocumentId, Origin, Project, SegmentId, Severity, from_place, text_from};
+use super::{DocumentId, Earlier, Origin, Project, SegmentId, edit::LQA, from_place, text_from};
 use crate::{
     Error, Face, Language, Result, Text,
-    formats::{Note, is_header},
+    formats::{Note, forms::SHOWN, is_header},
     limits::{About, Room},
     tracked::Tracked,
     workflow::{Confirmations, Step},
@@ -59,8 +59,12 @@ pub struct Segment {
     pub room: Room,
     /// The source that the file's translation was made for, if it has changed.
     pub previous: Option<String>,
+    /// The translation it had before a new version of the document changed its source, or did not take it.
+    pub earlier: Option<Box<Earlier>>,
     /// The project lets an earlier role change what a later one has confirmed.
     pub open_to_earlier: bool,
+    /// The project lets LQA change it.
+    pub open_to_lqa: bool,
 }
 
 impl Segment {
@@ -70,10 +74,19 @@ impl Segment {
         self.draft.as_ref().or(self.translation.as_ref())
     }
 
+    /// A new version of the document has another source here than the one that was translated, and nobody has confirmed
+    /// a translation since.
+    #[must_use]
+    pub fn source_changed(&self) -> bool {
+        let other = |e: &Earlier| e.source != self.source;
+        self.earlier.as_deref().is_some_and(other) && self.confirmed.iter().all(Option::is_none)
+    }
+
     #[must_use]
     pub fn confirmations(&self) -> Confirmations {
         Confirmations::from_steps(self.confirmed.each_ref().map(Option::is_some))
             .open_to_earlier(self.open_to_earlier)
+            .open_to_lqa(self.open_to_lqa)
     }
 }
 
@@ -82,9 +95,12 @@ impl Segment {
 pub struct Event {
     pub at: i64,
     pub by: String,
-    /// "text", "confirmed", "reopened", "locked", "unlocked", "joined", "split".
+    /// "text", "confirmed", "reopened", "locked", "unlocked", "joined", "split"; with a new version of the document
+    /// "source" (`text` is the source that it had) and "moved" (the confirmations went, as it is somewhere else now).
     pub what: String,
     pub step: Option<Step>,
+    /// It was LQA, or a correction of LQA that somebody accepted.
+    pub lqa: bool,
     pub text: Option<Text>,
 }
 
@@ -93,15 +109,6 @@ pub struct Comment {
     pub at: i64,
     pub by: String,
     pub text: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LqaError {
-    pub at: i64,
-    pub by: String,
-    pub category: String,
-    pub severity: Severity,
-    pub note: String,
 }
 
 /// The segments a language has: those of its own cut, or the shared ones.
@@ -131,6 +138,28 @@ impl Project {
             .ok_or_else(|| Error::new("segment.missing", &[&id]))
     }
 
+    /// A segment in the other languages of the project, in their order. A language that is cut in another way has
+    /// several segments there; one without the document, or without this plural form, has none and is left out.
+    ///
+    /// # Errors
+    /// When the file cannot be read.
+    pub fn elsewhere(
+        &self,
+        id: SegmentId,
+        language: &Language,
+    ) -> Result<Vec<(Language, Vec<Segment>)>> {
+        const HERE: &str = "EXISTS (SELECT 1 FROM segments h WHERE h.id = ?2 AND h.unit = s.unit \
+                            AND s.first < h.last AND s.last > h.first)";
+        let mut out = Vec::new();
+        for other in self.targets().filter(|l| *l != language) {
+            let found = self.select(other, HERE, id)?;
+            if !found.is_empty() {
+                out.push((other.clone(), found));
+            }
+        }
+        Ok(out)
+    }
+
     /// The segments of a unit in a language, in order.
     pub(super) fn of_unit(&self, unit: i64, language: &Language) -> Result<Vec<Segment>> {
         self.select(language, "u.id = ?2", unit)
@@ -147,7 +176,7 @@ impl Project {
              LEFT JOIN translations t ON t.segment = s.id AND t.language = ?1 \
              LEFT JOIN people p1 ON p1.id = t.by1 LEFT JOIN people p2 ON p2.id = t.by2 \
              LEFT JOIN people p3 ON p3.id = t.by3 \
-             WHERE {only} AND (u.form IS NULL OR d.forms IS NULL OR u.form < d.forms) AND {CURRENT} \
+             WHERE {only} AND {SHOWN} AND {CURRENT} \
              ORDER BY u.position, s.first"
         ))?;
         // the rules may be for one document only
@@ -157,12 +186,16 @@ impl Project {
             let all = self.documents()?.into_iter();
             all.map(|d| (d.id, d.name)).collect()
         };
-        let mut rows = q.query(params![self.target(language)?, id])?;
+        let target = self.target(language)?;
+        let mut earlier = self.earlier_of(target, only, id)?;
+        let mut rows = q.query(params![target, id])?;
         let mut units = Units::new();
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
             let mut one = segment(r, &mut units)?;
             one.open_to_earlier = self.open_to_earlier;
+            one.open_to_lqa = self.lqa.corrects;
+            one.earlier = earlier.remove(&one.id).map(Box::new);
             if !self.finder.is_empty() && !one.header {
                 let document: DocumentId = r.get(30)?;
                 let name = names.iter().find(|(id, _)| *id == document);
@@ -195,13 +228,13 @@ impl Project {
         let mut rows = q.query(params![id, self.target(language)?])?;
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
+            let step: Option<i64> = r.get(3)?;
             out.push(Event {
                 at: r.get(0)?,
                 by: r.get(1)?,
                 what: r.get(2)?,
-                step: r
-                    .get::<_, Option<i64>>(3)?
-                    .and_then(|n| Step::ALL.into_iter().find(|s| *s as i64 + 1 == n)),
+                step: step.and_then(|n| Step::ALL.into_iter().find(|s| *s as i64 + 1 == n)),
+                lqa: step == Some(LQA),
                 text: optional_text(r, 4)?,
             });
         }
@@ -237,27 +270,6 @@ impl Project {
         let mut out: HashMap<SegmentId, Vec<String>> = HashMap::new();
         while let Some(r) = rows.next()? {
             out.entry(r.get(0)?).or_default().push(r.get(1)?);
-        }
-        Ok(out)
-    }
-
-    /// # Errors
-    /// When the language is not of the project, or the file cannot be read.
-    pub fn lqa_errors(&self, id: SegmentId, language: &Language) -> Result<Vec<LqaError>> {
-        let mut q = self.db.prepare_cached(
-            "SELECT e.at, coalesce(p.name, ''), e.category, e.severity, e.note FROM lqa_errors e \
-             LEFT JOIN people p ON p.id = e.person WHERE e.segment = ? AND e.language = ? ORDER BY e.id",
-        )?;
-        let mut rows = q.query(params![id, self.target(language)?])?;
-        let mut out = Vec::new();
-        while let Some(r) = rows.next()? {
-            out.push(LqaError {
-                at: r.get(0)?,
-                by: r.get(1)?,
-                category: r.get(2)?,
-                severity: Severity::from_name(&r.get::<_, String>(3)?)?,
-                note: r.get(4)?,
-            });
         }
         Ok(out)
     }
@@ -351,8 +363,10 @@ fn segment(r: &Row<'_>, units: &mut Units) -> Result<Segment> {
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default(),
         previous: r.get(21)?,
+        earlier: None,
         // the project says it
         open_to_earlier: false,
+        open_to_lqa: false,
         face: r
             .get::<_, Option<String>>(27)?
             .map(|names| Face::of_names(&names))

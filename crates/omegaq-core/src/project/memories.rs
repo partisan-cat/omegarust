@@ -2,6 +2,7 @@
 //! What a project has to do with TMs: which ones it uses, and what of its own work can be a match.
 
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -11,10 +12,13 @@ use rusqlite::{Connection, OpenFlags, params};
 use super::{Origin, Project, Segment, SegmentId, now};
 use crate::{
     Error, Language, Result, Text,
+    formats::forms::is_cut,
     library::Kind,
     tm::{Context, Entry, Fill},
     workflow::{Order, Role},
 };
+
+const MASTERS: &str = "masters";
 
 /// A TM that a project uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,10 +29,13 @@ pub struct Attached {
     pub writes: bool,
 }
 
+/// The number of a segment's earlier translation is this less the segment's.
+const EARLIER: SegmentId = -(1 << 48);
+
 /// A registered translation of the project, as a TM would have it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Own {
-    /// Below 0: it is no segment's; the file has it for a source that has changed since.
+    /// Below 0: it is no segment's; its source has changed since.
     pub segment: SegmentId,
     pub entry: Entry,
 }
@@ -80,6 +87,11 @@ pub fn context(segments: &[Segment], at: usize) -> Context {
         };
         match s.form {
             // the forms of a plural have the same name, and often the same source
+            Some(form) if is_cut(Some(form)) && !s.name.is_empty() => {
+                format!("{name}[{}]", s.context)
+            }
+            // the context says the form too
+            Some(form) if is_cut(Some(form)) => name.clone(),
             Some(form) if !name.is_empty() => format!("{name}[{form}]"),
             _ => name.clone(),
         }
@@ -133,6 +145,26 @@ fn for_resources(project: &Path) -> Result<Connection> {
         return Err(wrong());
     }
     db.busy_timeout(Duration::from_secs(5))?;
+    Ok(db)
+}
+
+/// The database of a project that is not open, to read it.
+pub(super) fn for_reading(project: &Path) -> Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let wrong = super::on_open(project);
+    let db = Connection::open_with_flags(project, flags).map_err(&wrong)?;
+    // whoever has it open does not let go of it
+    db.busy_timeout(Duration::from_millis(100))?;
+    // so that it works in a shared folder too
+    db.pragma_update(None, "locking_mode", "EXCLUSIVE")
+        .map_err(&wrong)?;
+    let is: i32 = db
+        .pragma_query_value(None, "application_id", |r| r.get(0))
+        .map_err(&wrong)?;
+    if is != super::APPLICATION {
+        return Err(Error::new("project.not_one", &[&project.display()]));
+    }
+    db.pragma_update(None, "query_only", true)?;
     Ok(db)
 }
 
@@ -257,8 +289,51 @@ impl Project {
     /// # Errors
     /// When the file cannot be written.
     pub fn detach(&mut self, id: i64) -> Result<()> {
-        self.db.execute("DELETE FROM memories WHERE id = ?", [id])?;
-        Ok(())
+        self.together(|p| {
+            p.db.execute("DELETE FROM memories WHERE id = ?", [id])?;
+            let mut all = p.masters()?;
+            if all.values().any(|&m| m == id) {
+                all.retain(|_, m| *m != id);
+                p.keep_masters(&all)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The master TM of each language, by the language's code.
+    fn masters(&self) -> Result<BTreeMap<String, i64>> {
+        let kept = self.value(MASTERS)?;
+        let read = kept.and_then(|v| serde_json::from_str(&v).ok());
+        Ok(read.unwrap_or_default())
+    }
+
+    fn keep_masters(&mut self, all: &BTreeMap<String, i64>) -> Result<()> {
+        let written = serde_json::to_string(all).unwrap_or_default();
+        self.set_value(MASTERS, &written)
+    }
+
+    /// The master TM of a language, if it has one: one of its TMs, which gets only translations that are finished, when
+    /// somebody or an action says so.
+    ///
+    /// # Errors
+    /// When the language is not of the project, or the file cannot be read.
+    pub fn master(&self, language: &Language) -> Result<Option<Attached>> {
+        let id = self.masters()?.remove(language.code());
+        let all = self.memories(language)?.into_iter();
+        Ok(id.and_then(|id| all.into_iter().find(|a| a.id == id)))
+    }
+
+    /// Makes one of the TMs of a language its master TM, or none.
+    ///
+    /// # Errors
+    /// When the file cannot be written.
+    pub fn set_master(&mut self, language: &Language, tm: Option<i64>) -> Result<()> {
+        let mut all = self.masters()?;
+        match tm {
+            Some(id) => all.insert(language.code().to_owned(), id),
+            None => all.remove(language.code()),
+        };
+        self.keep_masters(&all)
     }
 
     /// Every registered translation into a language, for other segments to use.
@@ -281,6 +356,20 @@ impl Project {
                             source,
                             target,
                             document: document.name.clone(),
+                            ..Entry::default()
+                        },
+                    });
+                }
+                // so does a segment that a new version of the document changed
+                if let Some(earlier) = &s.earlier {
+                    out.push(Own {
+                        segment: EARLIER - s.id,
+                        entry: Entry {
+                            source: earlier.source.clone(),
+                            target: earlier.target.clone(),
+                            document: document.name.clone(),
+                            changed_by: earlier.by.clone(),
+                            changed_at: earlier.at,
                             ..Entry::default()
                         },
                     });

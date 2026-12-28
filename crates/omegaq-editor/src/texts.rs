@@ -81,7 +81,9 @@ mod tests {
             let lists = concat!(
                 include_str!("../../omegaq-core/src/tm/list.rs"),
                 include_str!("../../omegaq-core/src/terms/list.rs"),
+                include_str!("../../omegaq-core/src/terms/import.rs"),
                 include_str!("../../omegaq-core/src/library/keeping.rs"),
+                include_str!("../../omegaq-core/src/queries/mod.rs"),
             );
             let core = [core, bands, faces, terms, filter, lists].concat();
             let ends = [
@@ -107,11 +109,13 @@ mod tests {
                 "tm.show.",
                 "tm.order.",
                 "library.deed.",
+                "query_field.",
             ];
             let end = ends.iter().find_map(|p| key.strip_prefix(p));
             let end = end.map(|e| format!("\"{}\"", e.rsplit('.').next().unwrap()));
             assert!(
                 made || code.contains(&format!("\"{key}\""))
+                    || core.contains(&format!("\"{key}\""))
                     || end.is_some_and(|e| code.contains(&e) || core.contains(&e)),
                 "not used: {key}"
             );

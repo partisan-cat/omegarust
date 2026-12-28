@@ -19,9 +19,14 @@ use crate::{
     Error, Language, Result,
     files::{file_name, write_whole},
     project::now,
+    queries, screenshots,
     terms::Base,
     tm::Memory,
 };
+
+/// How the query sheets of all projects are made.
+const QUERIES: &str = "query-sheet.json";
+const SCREENSHOTS: &str = "screenshots.json";
 
 /// What the library has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -213,6 +218,35 @@ impl Library {
         Ok(out)
     }
 
+    /// How the query sheets of all projects are made, but for those that have a format of their own; `None`: nobody has
+    /// said it yet.
+    #[must_use]
+    pub fn query_format(&self) -> Option<queries::Format> {
+        let bytes = std::fs::read(self.root.join(QUERIES)).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    /// # Errors
+    /// When the folder cannot be written.
+    pub fn set_query_format(&self, format: &queries::Format) -> Result<()> {
+        let json = serde_json::to_vec_pretty(format).unwrap_or_default();
+        write_whole(&self.root.join(QUERIES), &json)
+    }
+
+    /// How screenshots find their segments in all projects, but for those that have rules of their own.
+    #[must_use]
+    pub fn screenshot_rules(&self) -> Option<screenshots::Rules> {
+        let bytes = std::fs::read(self.root.join(SCREENSHOTS)).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    /// # Errors
+    /// When the folder cannot be written.
+    pub fn set_screenshot_rules(&self, rules: &screenshots::Rules) -> Result<()> {
+        let json = serde_json::to_vec_pretty(rules).unwrap_or_default();
+        write_whole(&self.root.join(SCREENSHOTS), &json)
+    }
+
     fn templates_folder(&self) -> PathBuf {
         self.root.join("templates")
     }
@@ -309,7 +343,8 @@ fn about(kind: Kind, path: &Path) -> About {
     out
 }
 
-/// A name from a pattern: `{project}`, `{lang}` (the target language), `{source}` and `{client}` are replaced.
+/// A name from a pattern: `{project}`, `{lang}` (the target language), `{source}` and `{client}` are replaced. Without
+/// a client, the dash that joins it to the rest goes too.
 #[must_use]
 pub fn name_of(
     pattern: &str,
@@ -318,6 +353,12 @@ pub fn name_of(
     target: &Language,
     client: &str,
 ) -> String {
+    let mut pattern = pattern.to_owned();
+    if client.trim().is_empty() {
+        for joined in ["{client}-", "-{client}", "{client} ", " {client}"] {
+            pattern = pattern.replace(joined, "");
+        }
+    }
     let name = pattern
         .replace("{lang}", target.code())
         .replace("{source}", source.code())

@@ -33,6 +33,8 @@ use crate::{
     limits::width_note,
     look::Look,
     matches::rate_colour,
+    side::form_label,
+    slices::slice_label,
     tags,
     texts::{language, t, tw},
 };
@@ -40,6 +42,7 @@ use crate::{
 /// The space the toolkit's text box leaves around its text.
 const SPACE_X: f32 = 10.;
 const SPACE_Y: f32 = 8.;
+/// The least that the column of the numbers has.
 const GUTTER: f32 = 76.;
 /// The column of the match rates; the scroll bar is over its end.
 const RATE: f32 = 60.;
@@ -180,7 +183,7 @@ impl Editor {
                     .border_b_1()
                     .border_color(look.border)
                     .text_color(look.text2)
-                    .child(div().w(px(GUTTER)).flex_none())
+                    .child(div().w(px(self.gutter_width())).flex_none())
                     .child(head(from))
                     .child(head(to))
                     .when(self.settings.match_column, |d| {
@@ -307,9 +310,16 @@ impl Editor {
                 .dropdown_caret(true)
         };
         let view = o.work.view().map(|v| v.id);
+        let slice = o.work.slice().map(|(s, n)| (s.name.clone(), n));
         let name = match (o.work.view(), o.work.document()) {
             (Some(view), _) => view.name.clone(),
-            (None, document) => document.map(|d| d.name.clone()).unwrap_or_default(),
+            (None, document) => {
+                let name = document.map(|d| d.name.clone()).unwrap_or_default();
+                match &slice {
+                    Some((slice, n)) => slice_label(&name, slice, *n),
+                    None => name,
+                }
+            }
         };
         let views: Vec<(i64, String)> = {
             let all = o.work.views().iter();
@@ -320,23 +330,36 @@ impl Editor {
         } else {
             "file-text"
         };
-        let names: Vec<String> = o.work.documents().iter().map(|d| d.name.clone()).collect();
+        let slice = slice.map(|(name, _)| name);
+        let code = o.work.language().code();
+        // each document, and its slices with who works on them
+        let mut names: Vec<(usize, Option<String>, String)> = Vec::new();
+        for (i, d) in o.work.documents().iter().enumerate() {
+            names.push((i, None, d.name.clone()));
+            let all = o.work.slices(d.id);
+            names.extend(all.iter().map(|s| {
+                let mut label = tw("slices.menu", &[&s.name, &all.len()]);
+                if let Some(person) = s.people.get(code) {
+                    label = format!("{label} · {person}");
+                }
+                (i, Some(s.name.clone()), format!("    {label}"))
+            }));
+        }
         let (at, now) = (o.work.document_index(), o.work.language().clone());
         let documents = pick("document", icon, name, &t("bar.document")).dropdown_menu({
             let (this, now) = (this.clone(), now.clone());
             move |mut menu: PopupMenu, _, _| {
-                for (i, name) in names.iter().enumerate() {
+                for (i, part, name) in names.clone() {
                     let (this, now) = (this.clone(), now.clone());
-                    menu = menu.item(
-                        PopupMenuItem::new(name.clone())
-                            .checked(view.is_none() && i == at)
-                            .on_click(move |_, window, cx| {
-                                this.update(cx, |this, cx| {
-                                    this.show_document(i, now.clone(), window, cx);
-                                })
-                                .ok();
-                            }),
-                    );
+                    let here = view.is_none() && i == at && part == slice;
+                    menu = menu.item(PopupMenuItem::new(name).checked(here).on_click(
+                        move |_, window, cx| {
+                            this.update(cx, |this, cx| {
+                                this.show_part(i, part.clone(), now.clone(), window, cx);
+                            })
+                            .ok();
+                        },
+                    ));
                 }
                 menu = menu.separator();
                 for (id, name) in views.clone() {
@@ -377,7 +400,9 @@ impl Editor {
                             .checked(l == now)
                             .on_click(move |_, window, cx| {
                                 this.update(cx, |this, cx| {
-                                    this.show_document(at, l.clone(), window, cx);
+                                    let slice = this.open.as_ref().and_then(|o| o.work.slice());
+                                    let slice = slice.map(|(s, _)| s.name.clone());
+                                    this.show_part(at, slice, l.clone(), window, cx);
                                 })
                                 .ok();
                             }),
@@ -458,7 +483,13 @@ impl Editor {
         if let Some(o) = &self.open {
             if o.work.len() > 0 {
                 let number = o.work.number(o.active);
-                parts.push(tw("status.segment", &[&number, &o.work.total()]));
+                parts.push(match o.work.slice() {
+                    Some((slice, n)) => {
+                        let label = tw("slices.menu", &[&slice.name, &n]);
+                        tw("status.slice", &[&number, &label, &o.work.total()])
+                    }
+                    None => tw("status.segment", &[&number, &o.work.total()]),
+                });
             }
             if o.work.view().is_some()
                 && let Some((document, number)) = o.work.home_of(o.active)
@@ -490,6 +521,9 @@ impl Editor {
             .text_size(px(11.))
             .text_color(look.text3)
             .children(parts)
+            .children(self.queries_status(cx))
+            .children(self.versions_status(cx))
+            .children(self.actions_status(cx))
             .child(div().flex_1())
             .child(
                 div()
@@ -529,6 +563,7 @@ impl Editor {
 
         let state = row.state();
         let label = tw("grid.row", &[&row.number, &total, &state]);
+        let form = form_label(s, &language);
         let gutter = self.gutter(&row, last_step, chosen, cx);
         let check = if row.target.is_empty() {
             omegaq_core::TagCheck::default()
@@ -644,6 +679,13 @@ impl Editor {
                 cell()
                     .on_mouse_down(MouseButton::Left, beside_source)
                     .text_color(look.text2)
+                    .children(form.map(|form| {
+                        div()
+                            .text_size(px(11.))
+                            .line_height(px(15.))
+                            .text_color(look.accent)
+                            .child(form)
+                    }))
                     .child(source)
                     .children(frame(at_source)),
             )
@@ -692,7 +734,7 @@ impl Editor {
         heights.measures(Measures {
             width: width.into(),
             // each cell has 8 at both sides and a line; and a little less than there is, to be sure
-            room: (f32::from(width) - GUTTER - rate) / 2. - 17. - 4.,
+            room: (f32::from(width) - self.gutter_width() - rate) / 2. - 17. - 4.,
             letter,
         });
         let mut seen = o.list.logical_scroll_top().item_ix;
@@ -727,6 +769,24 @@ impl Editor {
         }
     }
 
+    /// The state, a QA mark, the mark of a query if there is a query sheet, and the number have to fit.
+    fn gutter_width(&self) -> f32 {
+        let Some(o) = &self.open else {
+            return GUTTER;
+        };
+        let digits = o.work.total().max(1).ilog10() + 1;
+        #[expect(clippy::cast_precision_loss, reason = "it has a few digits")]
+        let number = digits as f32 * 7.5;
+        let query = if o.queries.sheet.is_some() { 17. } else { 0. };
+        let shot = if o.screens.has_some() { 16. } else { 0. };
+        let lqa = if o.work.lqa_open().is_empty() {
+            0.
+        } else {
+            16.
+        };
+        (55. + query + shot + lqa + number).max(GUTTER)
+    }
+
     /// The number and the state: the only place that shows them.
     fn gutter(
         &self,
@@ -750,7 +810,7 @@ impl Editor {
         let (ix, open) = (row.ix, row.open);
         div()
             .id(("number", ix))
-            .w(px(GUTTER))
+            .w(px(self.gutter_width()))
             .flex_none()
             .flex()
             .items_start()
@@ -791,6 +851,9 @@ impl Editor {
                                 }),
                         )
                     })
+                    .children(self.lqa_mark(row.id))
+                    .children(self.query_mark(row.id))
+                    .children(self.screenshot_mark(row.id))
                     .when(row.locked, |d| {
                         d.child(
                             Icon::empty()

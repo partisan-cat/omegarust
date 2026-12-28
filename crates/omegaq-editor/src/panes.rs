@@ -57,10 +57,29 @@ impl Editor {
     fn arrange(&mut self, change: impl FnOnce(&mut Layout), cx: &mut Context<Self>) {
         change(&mut self.settings.layout);
         self.save_settings(cx);
+        self.read_languages();
         if let Some(o) = &self.open {
             o.list.remeasure();
         }
         cx.notify();
+    }
+
+    /// Opens or closes the pane with the segment in the other languages.
+    pub fn other_languages(&mut self, cx: &mut Context<Self>) {
+        let open = self.settings.layout.place(Pane::Languages).is_none();
+        if open {
+            self.settings.side = true;
+        }
+        self.arrange(
+            |l| {
+                if open {
+                    l.open(Pane::Languages);
+                } else {
+                    l.close(Pane::Languages);
+                }
+            },
+            cx,
+        );
     }
 
     /// How wide the dock beside the grid is.

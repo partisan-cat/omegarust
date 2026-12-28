@@ -8,10 +8,11 @@ use omegaq_core::{
     Language,
     formats::{Mark, MarkKind},
     library::{About, Deed, Kind, Library, Making, Pretranslation, Template, User},
-    project::{Details, Project},
+    project::{Details, Project, lqa::Lqa},
+    search::{Search, Wanted},
     segmentation::{After, OwnRules, SplitRule},
     terms::Base,
-    tm::{Entry, Filter, Memory, Order, Place, Show, tmx},
+    tm::{Entry, Filter, Memory, Order, Place, Show, Within, tmx},
     workflow::{Role, Step},
 };
 
@@ -115,6 +116,10 @@ fn template() -> Template {
         use_tms: vec!["Main".to_owned(), "Gone".to_owned()],
         track_from: "reviewer1".to_owned(),
         open_to_earlier: true,
+        lqa: Lqa {
+            corrects: true,
+            ..Lqa::default()
+        },
         pretranslate: Some(Pretranslation::default()),
         ..Template::default()
     }
@@ -173,6 +178,7 @@ fn a_project_in_several_languages_from_a_template() {
     assert!(p.memories(&lang("fr")).unwrap().is_empty());
     assert_eq!(p.term_bases(&lang("fr")).unwrap().len(), 1);
     assert!(p.tracks(Role::Works(Step::Reviewer1)) && !p.tracks(Role::Works(Step::Translator)));
+    assert!(p.lqa().corrects);
     let of = library
         .find(Kind::Tm, "Game-TM-es-AR")
         .unwrap()
@@ -473,4 +479,67 @@ fn the_entries_of_a_tm_as_a_list() {
             .key,
         "tm.entry_gone"
     );
+}
+
+#[test]
+fn words_are_replaced_in_a_tm() {
+    let (en, es) = (lang("en"), lang("es"));
+    let mut tm = Memory::temporary(&en, &es).unwrap();
+    let mut add = |name: &str, source: &str, target: &str| {
+        let mut e = entry(source, target, "Ana", 100);
+        name.clone_into(&mut e.context.name);
+        tm.add(&e).unwrap()
+    };
+    let ids = [
+        add("menu.PS.save", "Save the game", "Guardar la partida"),
+        add("menu.XBOX.save", "Save the game", "Guardar partida"),
+        add("menu.quit", "Quit", "Salir"),
+        add("odd", "Partida", "partida"),
+    ];
+    let search = |find: &str, replace: &str| {
+        Search::new(&Wanted {
+            find: find.into(),
+            replace: replace.into(),
+            ..Wanted::default()
+        })
+        .unwrap()
+    };
+    let go = AtomicBool::new(false);
+    let game = search("partida", "juego");
+    let find = |tm: &Memory, search: &Search, name: &str, source: bool, most: usize| {
+        let within = Within {
+            source,
+            name: name.into(),
+        };
+        let (all, more) = tm.places(search, &within, most, &go).unwrap();
+        (all.iter().map(|p| p.id).collect::<Vec<_>>(), more)
+    };
+    let all = [ids[0], ids[1], ids[3]];
+    assert_eq!(find(&tm, &game, "", false, 9), (all.to_vec(), false));
+    assert_eq!(find(&tm, &game, "", false, 2), (all[..2].to_vec(), true));
+    assert_eq!(find(&tm, &game, "xbox", false, 9), (vec![ids[1]], false));
+    assert_eq!(find(&tm, &game, "", true, 9), (vec![ids[3]], false));
+
+    assert_eq!(
+        tm.replace_words(&ids[1..], &game, false, "Eva", 200)
+            .unwrap(),
+        2
+    );
+    let get = |tm: &Memory, i: usize| tm.get(ids[i]).unwrap().unwrap().entry;
+    let e = get(&tm, 1);
+    assert_eq!((e.target.chars(), &*e.changed_by), ("Guardar juego", "Eva"));
+    assert_eq!(get(&tm, 0).target.chars(), "Guardar la partida");
+    assert_eq!(get(&tm, 2).changed_by, "Ana");
+    // the other entry with the same source keeps it
+    let save = search("save", "Store");
+    assert_eq!(
+        tm.replace_words(&ids[..1], &save, true, "Eva", 300)
+            .unwrap(),
+        1
+    );
+    assert_eq!(get(&tm, 0).source.chars(), "Store the game");
+    assert_eq!(get(&tm, 1).source.chars(), "Save the game");
+    // nobody wants an entry without a text
+    let gone = search("salir", "");
+    assert_eq!(tm.replace_words(&ids, &gone, false, "Eva", 400).unwrap(), 0);
 }

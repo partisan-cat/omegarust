@@ -42,7 +42,6 @@ impl<'a> Package<'a> {
         })
     }
 
-    #[cfg(test)]
     pub fn names(&self) -> Vec<String> {
         self.archive
             .file_names()

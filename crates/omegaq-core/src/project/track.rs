@@ -53,7 +53,7 @@ impl Project {
     pub fn tracks(&self, role: Role) -> bool {
         match role {
             Role::Works(step) => self.tracks[step as usize],
-            Role::Lqa => false,
+            Role::Lqa => self.lqa.tracked,
         }
     }
 
@@ -83,13 +83,24 @@ impl Project {
         role: Role,
         origin: Origin,
     ) -> Option<Tracked> {
+        self.tracked_by(&self.person, old, text, role, origin)
+    }
+
+    pub(super) fn tracked_by(
+        &self,
+        person: &str,
+        old: &Segment,
+        text: Option<&Text>,
+        role: Role,
+        origin: Origin,
+    ) -> Option<Tracked> {
         let was = old.target().cloned().unwrap_or_default();
         let now_ = text.cloned().unwrap_or_default();
         let mut tracked = old.tracked.clone().unwrap_or_else(|| Tracked::of(&was));
         // what the program puts where nothing was is nobody's change
         let filled = tracked.pieces().is_empty() && origin != Origin::Typed;
         let mark = (self.tracks(role) && !old.header && !filled).then(|| Mark {
-            by: self.person.clone(),
+            by: person.to_owned(),
             at: now(),
         });
         tracked.change(&now_, mark.as_ref());
@@ -113,7 +124,7 @@ impl Project {
         self.together(|p| {
             let mut count = 0;
             for &id in ids {
-                let (old, _) = p.to_change(id, language, role)?;
+                let old = p.to_change(id, language, role)?;
                 let Some(mut tracked) = old.tracked.clone() else {
                     continue;
                 };

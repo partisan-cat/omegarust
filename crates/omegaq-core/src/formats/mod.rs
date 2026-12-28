@@ -6,21 +6,25 @@
 
 mod android;
 mod charts;
-mod columns;
+pub(crate) mod columns;
 pub mod detect;
 pub mod encoding;
 pub mod fields;
 pub mod foreign;
-mod headers;
+pub mod forms;
+pub(crate) mod headers;
 mod html;
+pub mod icu;
 mod inline;
 mod inside;
 mod json;
 pub mod marks;
 mod memoq;
+pub mod moved;
 mod office;
 pub(crate) mod package;
 mod phrase;
+pub mod pictures;
 mod plain;
 pub mod po;
 mod properties;
@@ -114,6 +118,9 @@ pub struct Options {
     pub each_line: bool,
     /// A line break in a text is a tag, and does not start a new segment.
     pub breaks_as_tags: bool,
+    /// Each plural or gender form of a message in ICU's way is a text of its own. A document that came in before this
+    /// was possible does not have it.
+    pub forms: bool,
 }
 
 /// The fields of a file, to choose what each one is.
@@ -139,6 +146,7 @@ impl Default for Options {
             whole_file: false,
             each_line: false,
             breaks_as_tags: false,
+            forms: false,
         }
     }
 }
@@ -220,6 +228,17 @@ pub struct Unit {
     pub by: String,
     /// How all of its text looks: a heading may be bold. What looks different has tags.
     pub face: Face,
+    /// Its parts are forms of one message, and only one of them is ever shown: XLIFF 2.2 says so.
+    pub cases: Option<Cases>,
+}
+
+/// What decides which of a unit's parts is shown.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cases {
+    /// `plural`, `ordinal`, `gender` or `select`, and what it asks for: `file_count`.
+    pub switch: Vec<(String, String)>,
+    /// For each part, the value of each switch.
+    pub parts: Vec<Vec<String>>,
 }
 
 impl Unit {
@@ -262,6 +281,8 @@ pub struct Change {
     pub level: u8,
     /// Who confirmed it last.
     pub by: String,
+    /// Forms that the unit does not have, by the values of its switches ([`Unit::cases`]).
+    pub more: Vec<(Vec<String>, Text)>,
 }
 
 impl Change {
@@ -273,6 +294,7 @@ impl Change {
             complete: true,
             level: 0,
             by: String::new(),
+            more: Vec::new(),
         }
     }
 }
@@ -411,13 +433,35 @@ impl Format {
     /// When the file is not what its name says.
     pub fn read(self, bytes: &[u8], options: &Options) -> Result<Contents> {
         let rules = options.rules()?;
+        let mut contents = self.read_whole(bytes, options)?;
+        if options.forms {
+            let plain = self.has_plain_apostrophes(bytes, &contents.units);
+            contents.units = forms::cut(contents.units, plain);
+        }
+        if !rules.is_empty() {
+            let units = contents.units.iter_mut();
+            units
+                .filter(|u| !is_header(&u.key))
+                .for_each(|u| u.mark(&rules));
+        }
+        Ok(contents)
+    }
+
+    /// Whether these are the texts of Flutter's ARB, where an apostrophe is a character like others.
+    fn has_plain_apostrophes(self, bytes: &[u8], units: &[Unit]) -> bool {
+        let metadata = || bytes.windows(2).any(|w| w == b"\"@");
+        forms::are_plain(units, self == Self::Json && metadata())
+    }
+
+    /// The file with its messages whole and nothing marked.
+    fn read_whole(self, bytes: &[u8], options: &Options) -> Result<Contents> {
         let one_language = |units| {
             Ok(Contents {
                 units,
                 ..Contents::default()
             })
         };
-        let mut contents = match self {
+        match self {
             Self::Po => po::read(bytes, options),
             Self::Xliff => xliff::read(bytes),
             Self::Memoq => memoq::read(bytes),
@@ -447,14 +491,7 @@ impl Format {
                 office::read(bytes, self).and_then(one_language)
             }
             Self::Csv => Err(Error::new("table.none", &[])),
-        }?;
-        if !rules.is_empty() {
-            let units = contents.units.iter_mut();
-            units
-                .filter(|u| !is_header(&u.key))
-                .for_each(|u| u.mark(&rules));
         }
-        Ok(contents)
     }
 
     fn walk(self, bytes: &[u8]) -> Result<(Decoded, Walk)> {
@@ -556,6 +593,39 @@ impl Format {
         table::grid(self, bytes, options)
     }
 
+    /// How a new version of a table is read, when the old one was read by these options: its columns and sheets may be
+    /// somewhere else now. And what is different.
+    ///
+    /// # Errors
+    /// As [`Self::read`].
+    pub fn follow(
+        self,
+        old: &[u8],
+        new: &[u8],
+        options: &Options,
+    ) -> Result<(Options, Vec<moved::Finding>)> {
+        let mut options = options.clone();
+        let Some(table) = &options.table else {
+            return Ok((options, Vec::new()));
+        };
+        let old = self.grid(old, &options)?;
+        // the separator may be another one
+        let loose = Options {
+            table: Some(Table {
+                separator: None,
+                ..table.clone()
+            }),
+            ..options.clone()
+        };
+        let read = if self == Self::Csv { &loose } else { &options };
+        let (table, said) = moved::follow(table, &old, &self.grid(new, read)?);
+        options.table = Some(Table {
+            separator: None,
+            ..table
+        });
+        Ok((options, said))
+    }
+
     /// What the fields seem to be when a person says what a record is.
     ///
     /// # Errors
@@ -564,21 +634,28 @@ impl Format {
         Ok(fields::guess_for(&self.walk(bytes)?.1, record))
     }
 
-    /// How many plural forms the file has once translated into a language; `None` when it has no such thing.
-    /// `header` is the translation of the file's header, if it has one.
+    /// Which plural forms the file has once translated into a language, as [`forms::is_shown`] reads it; `None` when it
+    /// has no such thing. `header` is the translation of the file's header, if it has one.
     ///
     /// # Errors
     /// As [`Self::read`].
     pub fn plural_forms(
         self,
         bytes: &[u8],
+        options: &Options,
         header: Option<&str>,
         target: &Language,
-    ) -> Result<Option<u8>> {
-        match self {
-            Self::Po => po::plural_forms(bytes, header, target).map(Some),
-            _ => Ok(None),
+    ) -> Result<Option<u32>> {
+        let gettext = match self {
+            Self::Po => Some(po::plural_forms(bytes, header, target)?),
+            _ => None,
+        };
+        if !options.forms {
+            return Ok(gettext.map(u32::from));
         }
+        let units = self.read_whole(bytes, options)?.units;
+        let plain = self.has_plain_apostrophes(bytes, &units);
+        Ok(Some(forms::shown(&units, plain, target, gettext)))
     }
 
     /// The file with the changed units in it. With no changes, the same bytes.
@@ -595,6 +672,15 @@ impl Format {
         if changes.is_empty() {
             return Ok(bytes.to_vec());
         }
+        let whole;
+        let changes = if options.forms {
+            let units = self.read_whole(bytes, options)?.units;
+            let plain = self.has_plain_apostrophes(bytes, &units);
+            whole = forms::joined(&units, plain, target, changes)?;
+            &*whole
+        } else {
+            changes
+        };
         match self {
             Self::Po => po::write(bytes, options, target, changes),
             Self::Xliff => xliff::write(bytes, target, changes),

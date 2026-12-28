@@ -10,13 +10,13 @@ mod excel;
 mod word;
 mod xliff;
 
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
 use crate::{
     Error, Language, Result, Text,
     formats::{package::looks_like, xml},
     project::SegmentId,
-    tm::words::number,
+    tm::{Offer, words::number},
     tracked::{Mark, Tracked},
 };
 
@@ -246,9 +246,37 @@ pub fn write(rows: &[Row], about: &About, options: Options) -> Result<Vec<u8>> {
         Kind::Word => word::write(rows, about, options),
         Kind::Excel => excel::write(rows, about, options),
         Kind::Xliff12 | Kind::Xliff20 | Kind::Xliff22 => {
-            Ok(xliff::write(rows, about, options.kind).into_bytes())
+            Ok(write_xliff(rows, about, options.kind, None)?.into_bytes())
         }
     }
+}
+
+/// How a note is called that says of which translation kit a file is.
+pub(crate) const KIT: &str = "omegaq-kit";
+
+/// What the files of a translation kit have besides.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct More<'a> {
+    /// Its ID.
+    pub kit: &'a str,
+    pub offers: &'a HashMap<SegmentId, Vec<Offer>>,
+}
+
+/// An XLIFF file; any other kind counts as 1.2.
+pub(crate) fn write_xliff(
+    rows: &[Row],
+    about: &About,
+    kind: Kind,
+    more: Option<More<'_>>,
+) -> Result<String> {
+    if rows.is_empty() {
+        return Err(Error::new("review.nothing", &[]));
+    }
+    let kind = match kind {
+        Kind::Xliff20 | Kind::Xliff22 => kind,
+        _ => Kind::Xliff12,
+    };
+    Ok(xliff::write(rows, about, kind, more))
 }
 
 /// The rows of a file that came back, whichever kind it is.
@@ -271,7 +299,7 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Back>> {
 }
 
 /// Text for XML.
-fn escaped(s: &str) -> String {
+pub(crate) fn escaped(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     xml::escape(s, |_| true, &mut out);
     out.replace('"', "&quot;")

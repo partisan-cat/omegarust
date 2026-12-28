@@ -39,6 +39,17 @@ const GATHERED: usize = 400_000;
 pub const CONTEXT: u8 = 101;
 pub const DOUBLE_CONTEXT: u8 = 102;
 
+/// What [`Memory::put`] did with an entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Put {
+    Added,
+    Replaced,
+    /// The TM had the same translation there.
+    Same,
+    /// The TM had a newer one, which stays.
+    Older,
+}
+
 pub type EntryId = i64;
 type SourceId = i64;
 
@@ -539,30 +550,60 @@ impl Memory {
     pub fn replace(&mut self, entry: &Entry) -> Result<EntryId> {
         self.together(|m| {
             let source = m.source_id(&entry.source)?;
-            let context = &entry.context;
-            let same: Option<EntryId> = m
-                .db
-                .prepare_cached(
-                    "SELECT id FROM entries WHERE source = ?1 AND name = ?2 AND before IS ?3 AND after IS ?4 \
-                     AND (?5 OR document = ?6) ORDER BY changed_at DESC LIMIT 1",
-                )?
-                .query_row(
-                    params![
-                        source,
-                        context.name,
-                        context.before,
-                        context.after,
-                        context.says_something(),
-                        entry.document
-                    ],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            match same {
+            match m.in_place(source, entry)? {
                 Some(id) => m.renew(id, entry).map(|()| id),
                 None => m.insert(source, entry),
             }
         })
+    }
+
+    /// Like [`Memory::replace`], but a translation that is newer than the entry stays.
+    ///
+    /// # Errors
+    /// When the file cannot be written.
+    pub fn put(&mut self, entry: &Entry) -> Result<Put> {
+        self.together(|m| {
+            let source = m.source_id(&entry.source)?;
+            let Some(id) = m.in_place(source, entry)? else {
+                m.insert(source, entry)?;
+                return Ok(Put::Added);
+            };
+            let (text, tags, changed): (String, Option<String>, i64) =
+                m.db.prepare_cached("SELECT text, tags, changed_at FROM entries WHERE id = ?")?
+                    .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            if text == entry.target.chars() && tags == tags_of(&entry.target) {
+                return Ok(Put::Same);
+            }
+            if changed > entry.changed_at && entry.changed_at > 0 {
+                return Ok(Put::Older);
+            }
+            m.renew(id, entry)?;
+            Ok(Put::Replaced)
+        })
+    }
+
+    /// The newest entry for the same source in the same place; without a context, in the same document.
+    fn in_place(&self, source: SourceId, entry: &Entry) -> Result<Option<EntryId>> {
+        let context = &entry.context;
+        let found = self
+            .db
+            .prepare_cached(
+                "SELECT id FROM entries WHERE source = ?1 AND name = ?2 AND before IS ?3 AND after IS ?4 \
+                 AND (?5 OR document = ?6) ORDER BY changed_at DESC LIMIT 1",
+            )?
+            .query_row(
+                params![
+                    source,
+                    context.name,
+                    context.before,
+                    context.after,
+                    context.says_something(),
+                    entry.document
+                ],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found)
     }
 
     /// Adds an entry beside whatever is there.

@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use super::{DocumentId, Project, now, person_id, place, tags_of};
 use crate::{
     Error, Language, Result, Text,
-    formats::{Contents, Format, Options, Unit},
+    formats::{Contents, Format, Options, Unit, forms::is_shown},
     segmentation::{self, OwnRules, Rules},
 };
 
@@ -78,7 +78,7 @@ impl Project {
                 Some(r) if takes => Some(self.rules(r, &language)?),
                 _ => None,
             };
-            let forms = format.plural_forms(bytes, None, &language)?;
+            let forms = format.plural_forms(bytes, options, None, &language)?;
             targets.push((id, takes, rules, forms));
         }
 
@@ -108,34 +108,12 @@ impl Project {
         for (position, unit) in contents.units.iter().enumerate() {
             let shown = targets
                 .iter()
-                .any(|(.., forms)| unit.form.is_none_or(|f| forms.is_none_or(|n| f < n)));
+                .any(|(.., forms)| is_shown(unit.form, *forms));
             let ranges = cut_source(unit, source_rules.as_deref());
             if ranges.is_empty() {
                 continue;
             }
-            tx.prepare_cached(
-                "INSERT INTO units (document, position, key, name, context, form, source, tags, previous, notes, \
-                 max_length, cut, look, room) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            )?
-            .execute(params![
-                id,
-                place(position),
-                unit.key,
-                unit.id,
-                unit.context,
-                unit.form,
-                unit.source.chars(),
-                tags_of(&unit.source),
-                unit.previous,
-                (!unit.notes.is_empty())
-                    .then(|| serde_json::to_string(&unit.notes).unwrap_or_default()),
-                unit.max_length,
-                !unit.parts.is_empty(),
-                (!unit.face.is_plain()).then(|| unit.face.names()),
-                (!unit.room.is_empty())
-                    .then(|| serde_json::to_string(&unit.room).unwrap_or_default())
-            ])?;
-            let unit_id = tx.last_insert_rowid();
+            let unit_id = put_unit(&tx, id, position, unit)?;
             let mut ids = Vec::with_capacity(ranges.len());
             for range in &ranges {
                 tx.prepare_cached(
@@ -288,6 +266,36 @@ impl Project {
     }
 }
 
+/// A new unit of a document. Gives its id.
+pub(super) fn put_unit(
+    tx: &Connection,
+    document: DocumentId,
+    position: usize,
+    unit: &Unit,
+) -> Result<i64> {
+    tx.prepare_cached(
+        "INSERT INTO units (document, position, key, name, context, form, source, tags, previous, notes, \
+         max_length, cut, look, room) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )?
+    .execute(params![
+        document,
+        place(position),
+        unit.key,
+        unit.id,
+        unit.context,
+        unit.form,
+        unit.source.chars(),
+        tags_of(&unit.source),
+        unit.previous,
+        (!unit.notes.is_empty()).then(|| serde_json::to_string(&unit.notes).unwrap_or_default()),
+        unit.max_length,
+        !unit.parts.is_empty(),
+        (!unit.face.is_plain()).then(|| unit.face.names()),
+        (!unit.room.is_empty()).then(|| serde_json::to_string(&unit.room).unwrap_or_default())
+    ])?;
+    Ok(tx.last_insert_rowid())
+}
+
 /// Where a unit's translation into a language goes.
 pub(super) struct Place<'a> {
     pub unit: i64,
@@ -340,9 +348,16 @@ pub(super) fn put_translations(
             continue;
         };
         tx.prepare_cached(&format!(
-            "INSERT INTO translations (segment, language, origin, {columns}) VALUES (?, ?, 'file', ?, ?)"
+            "INSERT INTO translations (segment, language, origin, {columns}) VALUES (?, ?, 'file', ?, ?) \
+             ON CONFLICT DO UPDATE SET origin = excluded.origin, text = excluded.text, tags = excluded.tags, \
+             draft = excluded.draft, draft_tags = excluded.draft_tags, version = version + 1 \
+             WHERE text IS NULL AND draft IS NULL"
         ))?
         .execute(params![segment, place.language, part.chars(), tags_of(&part)])?;
+        // a new version of a document brings only what is not there yet
+        if tx.changes() == 0 {
+            continue;
+        }
         done += 1;
         // confirmed in the file: by whom it says, and by those before
         for step in 1..=unit.level.min(3) {
@@ -359,7 +374,7 @@ pub(super) fn put_translations(
     Ok(done)
 }
 
-fn cut_source(unit: &Unit, rules: Option<&Rules>) -> Vec<std::ops::Range<usize>> {
+pub(crate) fn cut_source(unit: &Unit, rules: Option<&Rules>) -> Vec<std::ops::Range<usize>> {
     if unit.parts.is_empty() {
         let rules = rules.filter(|_| !unit.whole);
         segmentation::cut(&unit.source, rules, &[], &[])

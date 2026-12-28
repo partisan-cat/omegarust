@@ -17,15 +17,18 @@ use gpui_kit::{
 use omegaq_core::{
     Language,
     library::{Making, Template},
-    project::{Details, DocumentId, Removed, Stand},
+    project::{Choices, Details, DocumentId, Growth, Removed, Stand},
 };
 
 use crate::{
     commands::Command,
+    dashboard::{growth_told, read_moment},
     editor::{Editor, Page},
+    platforms::PlatformRows,
     side::time,
     start::{languages, names},
     texts::{language, t, tw},
+    tmlist::moment,
     wizard::made_words,
 };
 
@@ -41,11 +44,19 @@ pub struct HomePage {
     language: Language,
     stands: Vec<(Language, HashMap<DocumentId, Stand>)>,
     removed: Vec<Removed>,
+    /// Documents that have earlier versions.
+    versions: Vec<DocumentId>,
     adding: Entity<InputState>,
     /// New languages get a TM and a term base each.
     with_resources: bool,
     /// Client, subject, domain and description.
     details: [Entity<InputState>; 4],
+    deadline: Entity<InputState>,
+    /// How many words there are and were, once the page asked.
+    growth: Option<Growth>,
+    pub platforms: PlatformRows,
+    /// Goes up each time they change.
+    pub platforms_kept: u64,
     _typed: Vec<Subscription>,
     renaming: Option<(DocumentId, Entity<InputState>, Subscription)>,
     sure: Option<Sure>,
@@ -62,6 +73,8 @@ impl Editor {
         let language = o.work.language().clone();
         let adding =
             cx.new(|cx| InputState::new(window, cx).placeholder(t("project.languages.type")));
+        let platforms = o.work.platforms().to_vec();
+        let o_deadline = o.work.deadline();
         let details = o.work.details();
         let d = self.tell(details, cx).unwrap_or_default();
         let details = [d.client, d.subject, d.domain, d.description]
@@ -72,7 +85,26 @@ impl Editor {
             }
             cx.notify();
         });
+        let deadline = o_deadline.map(moment).unwrap_or_default();
+        let deadline = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t("details.deadline.example"))
+                .default_value(deadline)
+        });
         let mut all = vec![typed];
+        all.push(cx.subscribe(&deadline, |this, state, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Change) {
+                let text = state.read(cx).value().trim().to_owned();
+                let at = read_moment(&text);
+                if (text.is_empty() || at.is_some())
+                    && let Some(o) = &mut this.open
+                {
+                    let done = o.work.set_deadline(at);
+                    this.tell(done, cx);
+                }
+                cx.notify();
+            }
+        }));
         for state in &details {
             all.push(cx.subscribe(state, |this, _, e: &InputEvent, cx| {
                 if matches!(e, InputEvent::Change) {
@@ -80,10 +112,16 @@ impl Editor {
                 }
             }));
         }
+        let platforms = PlatformRows::new(&platforms, window, cx);
         self.home = Some(HomePage {
+            platforms,
+            platforms_kept: 0,
+            deadline,
+            growth: None,
             language,
             stands: Vec::new(),
             removed: Vec::new(),
+            versions: Vec::new(),
             adding,
             with_resources: self.settings.new_tms.new || self.settings.new_terms.new,
             details,
@@ -121,17 +159,27 @@ impl Editor {
             .stands()
             .and_then(|stands| Ok((stands, o.work.removed()?)))
             .and_then(|read| o.work.count_words().map(|()| read));
+        let growth = o.work.overview().ok().map(|o| o.growth);
+        let documents = o.work.documents().iter().map(|d| d.id);
+        let some = |d: &DocumentId| o.work.versions(*d).is_ok_and(|v| !v.is_empty());
+        let versions = documents.filter(some).collect();
         home.sure = None;
         home.renaming = None;
         if let Some((stands, removed)) = self.tell(read, cx)
             && let Some(home) = &mut self.home
         {
             (home.stands, home.removed) = (stands, removed);
+            home.versions = versions;
+            home.growth = growth;
         }
         cx.notify();
     }
 
     /// The documents are other ones, or have other names: whatever has a list of segments makes it again.
+    pub fn other_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.documents_changed(window, cx);
+    }
+
     fn documents_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.quality = None;
         self.analysis = None;
@@ -304,6 +352,7 @@ impl Editor {
                 .gap_3()
                 .children(details)
                 .into_any_element(),
+            self.deadline_part(home, cx),
             self.heading(t("project.languages")).into_any_element(),
         ];
         parts.extend(self.languages_part(home, cx));
@@ -314,6 +363,8 @@ impl Editor {
         );
         parts.extend(self.documents_part(home, cx));
         parts.extend(self.removed_part(home, cx));
+        parts.extend(self.growth_part(home, cx));
+        parts.extend(self.platforms_part(&home.platforms, cx));
         parts.push(self.heading(t("roles.title")).into_any_element());
         parts.push(
             Checkbox::new("open-to-earlier")
@@ -329,6 +380,14 @@ impl Editor {
                 .into_any_element(),
         );
         parts.push(self.hint(t("roles.open.help")).into_any_element());
+        parts.push(
+            Checkbox::new("lqa-corrects")
+                .label(t("roles.lqa"))
+                .checked(o.work.lqa().corrects)
+                .on_change(cx.listener(|this, on: &bool, _, cx| this.let_lqa_correct(*on, cx)))
+                .into_any_element(),
+        );
+        parts.push(self.hint(t("roles.lqa.help")).into_any_element());
         parts.push(self.heading(t("template.title")).into_any_element());
         parts.push(
             self.hint(t("project.template.help"))
@@ -338,6 +397,63 @@ impl Editor {
         parts.push(self.template_saver(cx).into_any_element());
         self.framed_page(o.work.name().to_owned(), about, parts, cx)
             .into_any_element()
+    }
+
+    fn deadline_part(&self, home: &HomePage, cx: &mut Context<Self>) -> AnyElement {
+        let text = home.deadline.read(cx).value().trim().to_owned();
+        let bad = !text.is_empty() && read_moment(&text).is_none();
+        div()
+            .pt_3()
+            .w(px(190.))
+            .child(
+                div()
+                    .text_color(self.look.text2)
+                    .child(t("details.deadline")),
+            )
+            .child(
+                Input::new(&home.deadline)
+                    .small()
+                    .aria_label(t("details.deadline")),
+            )
+            .when(bad, |d| {
+                d.child(
+                    self.hint(t("details.deadline.bad"))
+                        .text_color(self.look.error_text),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// How many words the project has, and how that changed.
+    fn growth_part(&self, home: &HomePage, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(growth) = &home.growth else {
+            return Vec::new();
+        };
+        let mut out = vec![
+            self.heading(t("growth.title")).into_any_element(),
+            div().child(growth_told(growth)).into_any_element(),
+            self.hint(t("growth.help")).into_any_element(),
+        ];
+        out.extend(self.changes_of_words(growth));
+        out.push(
+            div()
+                .pt_2()
+                .flex()
+                .child(
+                    Button::new("count-from-now")
+                        .small()
+                        .label(t("growth.from_now"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(o) = &mut this.open {
+                                let done = o.work.count_from_now();
+                                this.tell(done, cx);
+                                this.renew_home(cx);
+                            }
+                        })),
+                )
+                .into_any_element(),
+        );
+        out
     }
 
     /// A line of numbers under each other, after a name.
@@ -381,12 +497,15 @@ impl Editor {
         };
         let look = self.look;
         let documents = o.work.documents();
-        let words: usize = documents.iter().map(|d| o.work.words_of(d.id)).sum();
         let mut out = vec![self.home_heads(String::new())];
         for (i, (l, stands)) in home.stands.iter().enumerate() {
             let mut all = Stand::default();
             let of = documents.iter().filter_map(|d| stands.get(&d.id));
             of.for_each(|s| all.add(s));
+            let words = documents
+                .iter()
+                .map(|d| o.work.words_of(l, d.id))
+                .sum::<usize>();
             let chosen = *l == home.language;
             let code = l.clone();
             let name = div()
@@ -513,6 +632,23 @@ impl Editor {
                                     this.begin_renaming_document(id, window, cx);
                                 },
                             )))
+                            .child(small("home-update", "project.update").on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.ask_newer(Some(id), Choices::default(), window, cx);
+                                },
+                            )))
+                            .child(small("home-slices", "project.slices").on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.cut_document(Some(i), window, cx);
+                                },
+                            )))
+                            .when(home.versions.contains(&id), |d| {
+                                d.child(small("home-versions", "project.versions").on_click(
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.show_versions(id, window, cx);
+                                    }),
+                                ))
+                            })
                             .child(
                                 small(
                                     "home-remove",
@@ -532,7 +668,10 @@ impl Editor {
                     )
                 })
                 .into_any_element();
-            let cells = cells(&stand.unwrap_or_default(), o.work.words_of(id));
+            let cells = cells(
+                &stand.unwrap_or_default(),
+                o.work.words_of(&home.language, id),
+            );
             out.push(self.home_line(first, cells).into_any_element());
         }
         out.push(

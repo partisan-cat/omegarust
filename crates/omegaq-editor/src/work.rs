@@ -7,23 +7,39 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::{queries::Kept, texts::tw};
 use omegaq_core::{
     Error, Language, Result, TagCheck, Text,
+    actions::{Action, Line, Outcome, Prepared, When, is_done},
     files::write_whole,
     filter::{Filter, Known},
     formats::{Format, Mark, Options, read_file},
+    kit::{Files, Kit, Wish},
     library::{Kind, Library, SetUp, Template},
     limits::Limits,
     project::{
-        Attached, Cutting, Details, Document, DocumentId, Highlight, Highlights, Ignored,
-        NewLanguage, Origin, Overwrite, Own, Project, Removed, Segment, SegmentId, Stand, Taken,
-        TakenOut, TooLong, Unconfirmed, View, context, entry, next_is_hidden,
+        Attached, Choices, Cutting, Details, Document, DocumentId, Highlight, Highlights, Ignored,
+        NewLanguage, Origin, Overview, Overwrite, Own, Project, Removed, Segment, SegmentId, Stand,
+        Taken, TakenOut, TooLong, Unconfirmed, Update, Version, View,
+        compare::{Against, Comparison},
+        context,
+        corrections::{Client, Correction, What},
+        entry,
+        lqa::{Answer, Found, Lqa, LqaError, Placed, Score},
+        lqa_report::Report,
+        next_is_hidden,
+        progress::ProgressReport,
+        slices::{Slice, Slicing},
+        waiting::{Two, Waiting},
     },
     pseudo::Pseudo,
     qa::{Finding, Item, Profiles},
+    queries::{Asked, Place, QuerySheet, Seen},
     review,
-    terms::bases_of,
-    tm::{Entry, Fill, Wanted, shelf::memories_of},
+    screenshots::{ByHand, KnownTexts, Screenshots},
+    terms::{Platform, bases_of, extract},
+    tm::shelf::remember,
+    tm::{Entry, Fill, Wanted, delta::size, shelf::memories_of},
     tracked::{Change, Tracked},
     view::Conditions,
     workflow::{Order, Role, Step},
@@ -85,15 +101,22 @@ pub struct Work {
     view: Option<InSight>,
     /// Those of the person, in the open language.
     views: Vec<View>,
+    /// How documents are cut into slices.
+    slices: HashMap<DocumentId, Vec<Slice>>,
+    /// The segments of the open language with two versions.
+    two: HashSet<SegmentId>,
+    /// The segments of the open language with open LQA errors, and how many.
+    lqa_open: HashMap<SegmentId, usize>,
     /// The ones that the filter shows, in its order; `None`: all. A row is a place in this list.
     shown: Option<Vec<usize>>,
     pending: Pending,
     /// Coloured parts of the texts of the open language.
     highlights: Highlights,
     /// How many words the documents have, for those that were counted.
-    words: HashMap<DocumentId, usize>,
+    words: HashMap<(Language, DocumentId), usize>,
     /// Who has worked in the project, the first one first: each has a colour.
     people: Vec<String>,
+    platforms: Vec<Platform>,
 }
 
 /// A document whose segments are loaded.
@@ -106,10 +129,13 @@ struct Loaded {
     faces: bool,
 }
 
-/// The view that is open.
+/// The view or the slice that is open.
 #[derive(Debug, Default)]
 struct InSight {
+    /// The view's.
     id: i64,
+    /// The name of the slice of the open document, instead of a view.
+    slice: Option<String>,
     /// The places of its segments, in its order.
     places: Vec<usize>,
     /// Where each place is among them.
@@ -173,7 +199,9 @@ impl Work {
             .next()
             .cloned()
             .ok_or_else(|| Error::new("project.no_target", &[]))?;
+        let platforms = project.platforms()?;
         let mut out = Self {
+            platforms,
             documents: project.documents()?,
             project,
             path: path.to_owned(),
@@ -184,6 +212,9 @@ impl Work {
             loaded: Vec::new(),
             view: None,
             views: Vec::new(),
+            slices: HashMap::new(),
+            two: HashSet::new(),
+            lqa_open: HashMap::new(),
             shown: None,
             pending: Pending::default(),
             highlights: Highlights::new(),
@@ -211,20 +242,22 @@ impl Work {
             .collect()
     }
 
-    /// Counts the words of the documents that were not counted yet.
+    /// Counts the words of the documents, for each language: they differ where a language has more plural forms.
     pub fn count_words(&mut self) -> Result<()> {
-        for d in &self.documents {
-            if !self.words.contains_key(&d.id) {
-                let size = self.project.size_of(d.id, &self.language)?;
-                self.words.insert(d.id, size.words);
+        let mut out = HashMap::new();
+        for l in self.project.targets() {
+            for (document, n) in self.project.words_in(l)? {
+                out.insert((l.clone(), document), n);
             }
         }
+        self.words = out;
         Ok(())
     }
 
-    /// The words of a document's source, once [`Self::count_words`] counted them.
-    pub fn words_of(&self, document: DocumentId) -> usize {
-        self.words.get(&document).copied().unwrap_or_default()
+    /// The words of a document's source in a language, once [`Self::count_words`] counted them.
+    pub fn words_of(&self, language: &Language, document: DocumentId) -> usize {
+        let key = (language.clone(), document);
+        self.words.get(&key).copied().unwrap_or_default()
     }
 
     /// More languages to translate into: all of them, or none if one cannot be.
@@ -278,6 +311,33 @@ impl Work {
         self.reload()
     }
 
+    /// How far the project is, in all languages.
+    pub fn overview(&self) -> Result<Overview> {
+        self.project.overview()
+    }
+
+    pub fn deadline(&self) -> Option<i64> {
+        self.project.deadline().ok().flatten()
+    }
+
+    pub fn set_deadline(&mut self, at: Option<i64>) -> Result<()> {
+        self.project.set_deadline(at)
+    }
+
+    pub fn count_from_now(&mut self) -> Result<()> {
+        self.project.count_from_now()
+    }
+
+    pub fn platforms(&self) -> &[Platform] {
+        &self.platforms
+    }
+
+    pub fn set_platforms(&mut self, all: &[Platform]) -> Result<()> {
+        self.project.set_platforms(all)?;
+        self.platforms = self.project.platforms()?;
+        Ok(())
+    }
+
     pub fn details(&self) -> Result<Details> {
         self.project.details()
     }
@@ -308,6 +368,178 @@ impl Work {
 
     pub fn delete_document(&mut self, id: DocumentId) -> Result<()> {
         self.project.delete_document(id)
+    }
+
+    /// What the project keeps about its query sheet.
+    pub fn queries(&self) -> Result<Kept> {
+        Ok(Kept {
+            sheet: self.project.query_sheet()?,
+            waiting: self.project.waiting_queries()?,
+            seen: self.project.seen_queries()?,
+            linked: self.project.linked_queries()?,
+        })
+    }
+
+    /// `same`: only what is said about the sheet is new, and what was seen of it still counts.
+    pub fn set_query_sheet(&mut self, sheet: Option<&QuerySheet>, same: bool) -> Result<()> {
+        self.project.set_query_sheet(sheet)?;
+        if !same {
+            self.project.set_seen_queries(None)?;
+        }
+        Ok(())
+    }
+
+    pub fn set_waiting_queries(&mut self, all: &[Asked]) -> Result<()> {
+        self.project.set_waiting_queries(all)
+    }
+
+    pub fn set_seen_queries(&mut self, seen: Option<&Seen>) -> Result<()> {
+        self.project.set_seen_queries(seen)
+    }
+
+    pub fn set_linked_queries(&mut self, all: &HashMap<String, SegmentId>) -> Result<()> {
+        self.project.set_linked_queries(all)
+    }
+
+    /// All segments of the project in the open language, by the names of their documents.
+    pub fn all_segments(&self) -> Result<Vec<(String, Vec<Segment>)>> {
+        let all = self.documents.iter();
+        all.map(|d| {
+            let segments = self.project.segments(d.id, &self.language)?;
+            Ok((d.name.clone(), segments))
+        })
+        .collect()
+    }
+
+    /// Where the project says that its screenshots are, and what a person said about them.
+    pub fn screenshots(&self) -> Result<(Option<Screenshots>, HashMap<SegmentId, ByHand>)> {
+        Ok((
+            self.project.screenshots()?,
+            self.project.screenshots_by_hand()?,
+        ))
+    }
+
+    pub fn set_screenshots(&mut self, all: Option<&Screenshots>) -> Result<()> {
+        self.project.set_screenshots(all)
+    }
+
+    pub fn set_screenshots_by_hand(&mut self, all: &HashMap<SegmentId, ByHand>) -> Result<()> {
+        self.project.set_screenshots_by_hand(all)
+    }
+
+    /// The Excel documents of the project.
+    pub fn books(&self) -> Result<Vec<omegaq_core::project::screenshots::Book>> {
+        self.project.books()
+    }
+
+    /// A document as it came.
+    pub fn original(&self, document: DocumentId) -> Result<Vec<u8>> {
+        self.project.original(document)
+    }
+
+    /// The string IDs and the sources, to find them in tables.
+    pub fn known_texts(&self) -> Result<KnownTexts> {
+        let mut out = KnownTexts::default();
+        for (document, segments) in self.all_segments()? {
+            for s in segments.iter().filter(|s| !s.header) {
+                out.add(&Place {
+                    segment: s.id,
+                    document: &document,
+                    name: &s.name,
+                    context: &s.context,
+                    source: &s.source,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// The place of the document that a segment is in.
+    pub fn document_of(&self, segment: SegmentId) -> Option<usize> {
+        let of = self.project.documents_of(&[segment]).ok()?;
+        self.documents.iter().position(|d| of.contains(&d.id))
+    }
+
+    /// Compares a new version of a document with the one that is there.
+    pub fn read_update(
+        &mut self,
+        document: DocumentId,
+        name: &str,
+        bytes: &[u8],
+        how: Option<&Options>,
+        choices: &Choices,
+    ) -> Result<Update> {
+        self.project
+            .read_update(document, name, bytes, how, choices)
+    }
+
+    pub fn update_report(&self, updates: &[&Update]) -> Result<String> {
+        self.project.update_report(updates)
+    }
+
+    /// Puts new versions in the place of the old ones: all of them, or none. With `view`, each language gets a view
+    /// of that name with what is new and changed; says how many segments that of the open language has.
+    pub fn update_documents(
+        &mut self,
+        updates: &[&Update],
+        choices: &Choices,
+        view: Option<&str>,
+    ) -> Result<usize> {
+        let mut seen = 0;
+        let open = self.language.clone();
+        self.project.together(|p| {
+            let mut to_do: Vec<(Language, Vec<SegmentId>)> = Vec::new();
+            for update in updates {
+                for (language, mut segments) in p.update_document(update, choices)?.to_do {
+                    match to_do.iter_mut().find(|(l, _)| *l == language) {
+                        Some((_, all)) => all.append(&mut segments),
+                        None => to_do.push((language, segments)),
+                    }
+                }
+            }
+            let Some(name) = view else {
+                return Ok(());
+            };
+            for (language, segments) in to_do {
+                if segments.is_empty() {
+                    continue;
+                }
+                if language == open {
+                    seen = segments.len();
+                }
+                let conditions = Conditions {
+                    listed: true,
+                    ..Conditions::default()
+                };
+                let mut words = 0;
+                for id in &segments {
+                    words += size(&p.segment(*id, &language)?.source).words;
+                }
+                let taken = p.views(&language)?;
+                let mut free = name.to_owned();
+                let mut n = 2;
+                while taken.iter().any(|v| v.name == free) {
+                    free = format!("{name} ({n})");
+                    n += 1;
+                }
+                p.add_view(&language, &free, &conditions, &segments, words)?;
+            }
+            Ok(())
+        })?;
+        self.other_documents()?;
+        Ok(seen)
+    }
+
+    pub fn versions(&self, document: DocumentId) -> Result<Vec<Version>> {
+        self.project.versions(document)
+    }
+
+    pub fn version_file(&self, document: DocumentId, version: DocumentId) -> Result<Vec<u8>> {
+        self.project.version_file(document, version)
+    }
+
+    pub fn delete_version(&mut self, document: DocumentId, version: DocumentId) -> Result<()> {
+        self.project.delete_version(document, version)
     }
 
     /// Reads the documents again, and stays in the one that is open if it is still there.
@@ -381,9 +613,60 @@ impl Work {
         Ok(())
     }
 
+    /// Opens a slice of a document, in the language that is open.
+    pub fn show_slice(&mut self, document: usize, name: &str) -> Result<()> {
+        if document < self.documents.len() {
+            self.document = document;
+        }
+        self.shown = None;
+        self.view = Some(InSight {
+            slice: Some(name.to_owned()),
+            ..InSight::default()
+        });
+        self.reload()?;
+        self.pending = Pending::default();
+        Ok(())
+    }
+
+    /// How a document is cut; nothing if it is whole.
+    pub fn slices(&self, document: DocumentId) -> &[Slice] {
+        self.slices.get(&document).map_or(&[], Vec::as_slice)
+    }
+
+    /// The slice that is open, and how many the document has.
+    pub fn slice(&self) -> Option<(&Slice, usize)> {
+        let name = self.view.as_ref()?.slice.as_ref()?;
+        let all = self.slices(self.document()?.id);
+        Some((all.iter().find(|s| s.name == *name)?, all.len()))
+    }
+
+    /// All segments of a document, in the open language.
+    pub fn segments_of(&self, document: DocumentId) -> Result<Vec<Segment>> {
+        self.project.segments(document, &self.language)
+    }
+
+    pub fn slicing(&self, document: DocumentId) -> Result<Slicing> {
+        self.project.slicing(document, &self.language)
+    }
+
+    /// Cuts a document, or makes it whole. An open slice that is no more is the document now.
+    pub fn set_slicing(&mut self, document: DocumentId, slicing: &Slicing) -> Result<()> {
+        self.project.set_slicing(document, slicing)?;
+        self.reload()
+    }
+
+    /// Only a part of what the project has is open: a view or a slice.
+    pub fn is_part(&self) -> bool {
+        self.view.is_some()
+    }
+
     /// The view that is open.
     pub fn view(&self) -> Option<&View> {
-        let id = self.view.as_ref()?.id;
+        let view = self.view.as_ref()?;
+        if view.slice.is_some() {
+            return None;
+        }
+        let id = view.id;
         self.views.iter().find(|v| v.id == id)
     }
 
@@ -456,8 +739,9 @@ impl Work {
     pub fn number(&self, row: usize) -> usize {
         let place = self.place(row);
         match &self.view {
-            Some(v) => v.numbers.get(&place).map_or(0, |n| n + 1),
-            None => place.saturating_add(1),
+            Some(v) if v.slice.is_none() => v.numbers.get(&place).map_or(0, |n| n + 1),
+            // in a slice they are those of the document
+            _ => place.saturating_add(1),
         }
     }
 
@@ -465,7 +749,8 @@ impl Work {
     pub fn numbered(&self, number: usize) -> Option<SegmentId> {
         let at = number.checked_sub(1)?;
         let place = match &self.view {
-            Some(v) => *v.places.get(at)?,
+            Some(v) if v.slice.is_none() => *v.places.get(at)?,
+            Some(v) => v.numbers.contains_key(&at).then_some(at)?,
             None => at,
         };
         self.segments.get(place).map(|s| s.id)
@@ -481,11 +766,15 @@ impl Work {
         self.people = self.project.people()?;
         self.views = self.project.views(&self.language)?;
         let wanted: Vec<SegmentId> = self.view().map(|v| v.segments.clone()).unwrap_or_default();
-        if self.view().is_none() {
+        self.slices = self.project.slices()?;
+        let two = self.project.with_two_versions(&self.language)?;
+        self.two = two.into_iter().collect();
+        self.lqa_open = self.project.lqa_open(&self.language)?;
+        if self.view().is_none() && self.slice().is_none() {
             // it was taken away
             self.view = None;
         }
-        let documents: Vec<usize> = if self.view.is_some() {
+        let documents: Vec<usize> = if self.view().is_some() {
             let of = self.project.documents_of(&wanted)?;
             let all = self.documents.iter().enumerate();
             let these = all.filter(|(_, d)| of.contains(&d.id));
@@ -526,17 +815,31 @@ impl Work {
             }
             self.shown = Some(now);
         }
+        let slice = self.slice_places();
         if let Some(view) = &mut self.view {
-            let segments = self.segments.iter().enumerate();
-            let places: HashMap<SegmentId, usize> = segments.map(|(i, s)| (s.id, i)).collect();
-            view.places = wanted
-                .iter()
-                .filter_map(|id| places.get(id).copied())
-                .collect();
+            view.places = if let Some(slice) = slice {
+                slice.collect()
+            } else {
+                let segments = self.segments.iter().enumerate();
+                let places: HashMap<SegmentId, usize> = segments.map(|(i, s)| (s.id, i)).collect();
+                let all = wanted.iter();
+                all.filter_map(|id| places.get(id).copied()).collect()
+            };
             let places = view.places.iter().enumerate();
             view.numbers = places.map(|(n, p)| (*p, n)).collect();
         }
         Ok(())
+    }
+
+    /// The places of the open slice among the segments of its document.
+    fn slice_places(&self) -> Option<std::ops::Range<usize>> {
+        let (slice, _) = self.slice()?;
+        let all = self.slices(self.document()?.id);
+        let at = all.iter().position(|s| s.name == slice.name)?;
+        let begins = |unit: i64| self.segments.iter().position(|s| s.unit == unit);
+        let start = if at == 0 { 0 } else { begins(slice.first)? };
+        let end = all.get(at + 1).and_then(|next| begins(next.first));
+        Some(start..end.unwrap_or(self.segments.len()).max(start))
     }
 
     /// Whether the translation of a row can have bold and the like where the source has none.
@@ -667,6 +970,18 @@ impl Work {
         self.refresh(&[row])
     }
 
+    /// A segment goes to the TMs. What LQA has corrected does only where a step had confirmed the translation.
+    fn confirmed(&mut self, id: SegmentId) -> Result<()> {
+        let done = self.role != Role::Lqa || {
+            let s = self.project.segment(id, &self.language)?;
+            s.confirmed.iter().any(Option::is_some)
+        };
+        if done {
+            self.pending.confirmed.insert(id);
+        }
+        Ok(())
+    }
+
     /// Confirms the open segment with the text in its box.
     pub fn confirm(&mut self, row: usize, text: &Text) -> Result<()> {
         let Some(id) = self.get(row).map(|s| s.id) else {
@@ -674,11 +989,11 @@ impl Work {
         };
         self.project
             .confirm(id, &self.language, self.role, Order::SameTime, Some(text))?;
-        self.pending.confirmed.insert(id);
+        self.confirmed(id)?;
         self.refresh(&[row])
     }
 
-    fn step(&self) -> Option<Step> {
+    pub fn step(&self) -> Option<Step> {
         match self.role {
             Role::Works(step) => Some(step),
             Role::Lqa => None,
@@ -724,7 +1039,7 @@ impl Work {
     /// Confirms each row that has a text.
     pub fn confirm_rows(&mut self, rows: &[usize]) -> Result<Done> {
         let Some(step) = self.step() else {
-            return Err(omegaq_core::workflow::Refused::LqaOnlyRecords.into());
+            return Err(omegaq_core::workflow::Refused::LqaConfirmsNothing.into());
         };
         let open = Self::open_to(self.role);
         let ids: Vec<SegmentId> = rows
@@ -744,7 +1059,7 @@ impl Work {
 
     pub fn take_back(&mut self, rows: &[usize]) -> Result<Done> {
         let Some(step) = self.step() else {
-            return Err(omegaq_core::workflow::Refused::LqaOnlyRecords.into());
+            return Err(omegaq_core::workflow::Refused::LqaConfirmsNothing.into());
         };
         let open = Self::open_to(self.role);
         self.on_rows(
@@ -897,6 +1212,13 @@ impl Work {
     pub fn history(&self, row: usize) -> Vec<omegaq_core::project::Event> {
         self.get(row)
             .and_then(|s| self.project.history(s.id, &self.language).ok())
+            .unwrap_or_default()
+    }
+
+    /// A segment in the other languages.
+    pub fn elsewhere(&self, row: usize) -> Vec<(Language, Vec<Segment>)> {
+        self.get(row)
+            .and_then(|s| self.project.elsewhere(s.id, &self.language).ok())
             .unwrap_or_default()
     }
 
@@ -1059,7 +1381,11 @@ impl Work {
     pub fn set_tracks(&mut self, on: bool) -> Result<()> {
         match self.step() {
             Some(step) => self.project.set_tracks(step, on),
-            None => Err(omegaq_core::workflow::Refused::LqaOnlyRecords.into()),
+            None => {
+                let mut lqa = self.project.lqa().clone();
+                lqa.tracked = on;
+                self.project.set_lqa(&lqa)
+            }
         }
     }
 
@@ -1226,8 +1552,8 @@ impl Work {
         } else {
             let wanted = match (shown, self.view()) {
                 (true, _) => Some(ids(&mut self.rows())),
-                (false, Some(_)) => Some(ids(&mut self.in_sight())),
-                (false, None) => None,
+                (false, _) if self.is_part() => Some(ids(&mut self.in_sight())),
+                (false, _) => None,
             };
             let documents = self
                 .loaded
@@ -1235,6 +1561,15 @@ impl Work {
                 .filter_map(|l| self.documents.get(l.document));
             let name = match (self.view(), self.document()) {
                 (Some(view), _) => for_file(&view.name),
+                (None, Some(d)) if let Some((slice, all)) = self.slice() => {
+                    let (stem, end) = d.name.rsplit_once('.').unwrap_or((&d.name, ""));
+                    let part = tw("slices.file", &[&stem, &slice.name, &all]);
+                    if end.is_empty() {
+                        part
+                    } else {
+                        format!("{part}.{end}")
+                    }
+                }
                 (None, Some(d)) => d.name.clone(),
                 (None, None) => return Ok(Vec::new()),
             };
@@ -1271,7 +1606,188 @@ impl Work {
             .project
             .take_review(&self.language, self.role, &rows, person);
         self.reload()?;
-        done
+        let done = done?;
+        remember(&self.project, &self.path, &self.language, &done.news)?;
+        Ok(done)
+    }
+
+    pub fn progress_report(&self, day: &dyn Fn(i64) -> String) -> Result<ProgressReport> {
+        self.project.progress_report(day)
+    }
+
+    // ------------------------------------------------------------------ LQA
+
+    pub fn lqa(&self) -> &Lqa {
+        self.project.lqa()
+    }
+
+    pub fn set_lqa(&mut self, lqa: &Lqa) -> Result<()> {
+        self.project.set_lqa(lqa)?;
+        // whether LQA may change them
+        self.reload()
+    }
+
+    pub fn lqa_open(&self) -> &HashMap<SegmentId, usize> {
+        &self.lqa_open
+    }
+
+    pub fn lqa_errors(&self, row: usize) -> Vec<LqaError> {
+        let id = self.get(row).map(|s| s.id);
+        id.and_then(|id| self.project.lqa_errors(id, &self.language).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn lqa_score(&self, documents: &[DocumentId]) -> Result<(Score, Vec<Placed>)> {
+        self.project.lqa_score(documents, &self.language)
+    }
+
+    pub fn lqa_report(&self, documents: &[DocumentId]) -> Result<Report> {
+        self.project.lqa_report(documents, &self.language)
+    }
+
+    pub fn client_table(&self, name: &Path, bytes: Vec<u8>) -> Result<Client> {
+        self.project.client_table(name, bytes)
+    }
+
+    pub fn keep_client_table(&mut self, client: &Client) -> Result<()> {
+        self.project.keep_client_table(client)
+    }
+
+    pub fn corrections(
+        &self,
+        documents: &[DocumentId],
+        what: What,
+        client: &Client,
+    ) -> Result<Vec<Correction>> {
+        self.project
+            .corrections(documents, &self.language, what, client)
+    }
+
+    /// The source of a segment of any document.
+    pub fn source_of(&self, segment: SegmentId) -> Option<Text> {
+        let s = self.project.segment(segment, &self.language).ok()?;
+        Some(s.source)
+    }
+
+    /// Records an LQA error about a segment, or changes an open one.
+    pub fn record_lqa(
+        &mut self,
+        segment: SegmentId,
+        error: Option<i64>,
+        found: &Found,
+    ) -> Result<()> {
+        let (language, role) = (self.language.clone(), self.role);
+        match error {
+            Some(id) => self.project.change_lqa(id, &language, role, found)?,
+            None => {
+                self.project.record_lqa(segment, &language, role, found)?;
+            }
+        }
+        self.lqa_changed(segment)
+    }
+
+    pub fn remove_lqa(&mut self, segment: SegmentId, error: i64) -> Result<()> {
+        self.project.remove_lqa(error, &self.language, self.role)?;
+        self.lqa_changed(segment)
+    }
+
+    pub fn answer_lqa(&mut self, segment: SegmentId, error: i64, answer: Answer<'_>) -> Result<()> {
+        self.project
+            .answer_lqa(error, &self.language, self.role, answer)?;
+        self.lqa_changed(segment)
+    }
+
+    /// The segment may have another text now, which goes to the TMs if it was confirmed.
+    fn lqa_changed(&mut self, id: SegmentId) -> Result<()> {
+        self.lqa_open = self.project.lqa_open(&self.language)?;
+        let new = self.project.segment(id, &self.language)?;
+        let Some(old) = self.segments.iter_mut().find(|s| s.id == id) else {
+            return Ok(());
+        };
+        if old.translation != new.translation {
+            self.pending.segments.insert(id);
+            if new.confirmed.iter().any(Option::is_some) {
+                self.pending.confirmed.insert(id);
+            }
+        }
+        let header = new.header;
+        *old = new;
+        if header { self.reload() } else { Ok(()) }
+    }
+
+    // ------------------------------------------------------------------ terms from the texts, and what changed
+
+    /// The texts of some documents, the terms that the term bases have, and the words that are no terms.
+    pub fn for_extraction(
+        &self,
+        documents: &[DocumentId],
+    ) -> Result<(Vec<extract::Text>, Vec<String>, HashSet<String>)> {
+        Ok((
+            self.project.for_extraction(documents, &self.language)?,
+            extract::known(&self.project, &self.path, &self.language)?,
+            self.project.rejected_terms()?,
+        ))
+    }
+
+    pub fn rejected_terms(&self) -> Result<HashSet<String>> {
+        self.project.rejected_terms()
+    }
+
+    pub fn reject_term(&mut self, key: &str, reject: bool) -> Result<()> {
+        self.project.reject_terms(&[key.to_owned()], reject)
+    }
+
+    pub fn compare(&self, documents: &[DocumentId], against: Against) -> Result<Comparison> {
+        self.project.compare(documents, &self.language, against)
+    }
+
+    // ------------------------------------------------------------------ translation kits and two versions
+
+    pub fn kits(&self) -> Result<Vec<Kit>> {
+        self.project.kits()
+    }
+
+    pub fn prepare_kit(&self, wish: &Wish) -> Result<omegaq_core::kit::Prepared> {
+        self.project.prepare_kit(&self.path, wish)
+    }
+
+    pub fn keep_kit(&mut self, kit: &Kit) -> Result<()> {
+        self.project.keep_kit(kit)
+    }
+
+    pub fn forget_kit(&mut self, id: &str) -> Result<()> {
+        self.project.forget_kit(id)
+    }
+
+    /// Takes a kit that came back. Gives what came of it, and the documents that are finished with it.
+    pub fn take_kit(&mut self, kit: &Kit, files: &Files) -> Result<(Taken, Vec<DocumentId>)> {
+        let (kit, taken) = self.project.take_kit(kit, &files.rows)?;
+        self.reload()?;
+        remember(&self.project, &self.path, &kit.language, &taken.news)?;
+        let finished = (self.project).done_with(&taken.news, &kit.language, kit.step)?;
+        Ok((taken, finished))
+    }
+
+    /// The segments of the open language with two versions.
+    pub fn with_two(&self) -> &HashSet<SegmentId> {
+        &self.two
+    }
+
+    pub fn two_versions(&self) -> Result<Vec<Two>> {
+        self.project.two_versions(&self.language)
+    }
+
+    /// Chooses between two versions; how many could not be changed, and why.
+    pub fn choose(&mut self, these: &[Waiting], theirs: bool) -> Result<(usize, Option<Error>)> {
+        let done = self.project.choose(these, theirs);
+        self.reload()?;
+        let done = done?;
+        if theirs {
+            let confirmed = these.iter().filter(|w| w.confirmed);
+            let ids: Vec<SegmentId> = confirmed.map(|w| w.segment).collect();
+            remember(&self.project, &self.path, &self.language, &ids)?;
+        }
+        Ok(done)
     }
 
     // ------------------------------------------------------------------ matches
@@ -1336,6 +1852,77 @@ impl Work {
 
     pub fn detach(&mut self, id: i64) -> Result<()> {
         self.project.detach(id)
+    }
+
+    /// The master TM of a language, if there is one.
+    pub fn master(&self, language: &Language) -> Result<Option<Attached>> {
+        self.project.master(language)
+    }
+
+    /// Makes a TM the master TM of the open language, or none. It gets only what is sent to it, and not each segment
+    /// that is confirmed.
+    pub fn set_master(&mut self, tm: Option<&Attached>) -> Result<()> {
+        if let Some(tm) = tm.filter(|tm| tm.writes) {
+            self.project.attach(&self.language, &tm.path, false)?;
+        }
+        self.project.set_master(&self.language, tm.map(|tm| tm.id))
+    }
+
+    // ------------------------------------------------------------------ what the project does by itself
+
+    pub fn actions(&self) -> Result<Vec<Action>> {
+        self.project.actions()
+    }
+
+    pub fn set_actions(&mut self, all: &[Action]) -> Result<()> {
+        self.project.set_actions(all)
+    }
+
+    pub fn actions_for(&self, when: When) -> Result<Vec<Action>> {
+        self.project.actions_for(when)
+    }
+
+    pub fn actions_done(&self) -> Result<Vec<Line>> {
+        self.project.actions_done()
+    }
+
+    pub fn prepare(
+        &self,
+        action: Action,
+        documents: &[DocumentId],
+        language: &Language,
+        unconfirmed: Unconfirmed,
+    ) -> Result<Prepared> {
+        self.project
+            .prepare(&self.path, action, documents, language, unconfirmed)
+    }
+
+    /// Keeps what came of an action. Whether segments may have changed that are loaded.
+    pub fn finish(&mut self, outcome: Outcome) -> Result<(Line, bool)> {
+        let changed = outcome.changes(&self.language);
+        let line = self.project.finish(outcome)?;
+        if changed {
+            self.reload()?;
+        }
+        Ok((line, changed))
+    }
+
+    pub fn not_done(&mut self, what: &str, why: &Error) -> Result<Line> {
+        self.project.not_done(what, why)
+    }
+
+    /// The documents with one of these segments in which a step is all done now.
+    pub fn done_with(&self, these: &[SegmentId], step: Step) -> Result<Vec<DocumentId>> {
+        let one = |s: &Segment| these.contains(&s.id);
+        // the usual case, a segment of the open document, needs no reading
+        if let ([_], [l]) = (these, self.loaded.as_slice()) {
+            let all = self.of(l.document);
+            if all.iter().any(one) {
+                let id = self.documents.get(l.document).map(|d| d.id);
+                return Ok(id.filter(|_| is_done(all, step)).into_iter().collect());
+            }
+        }
+        self.project.done_with(these, &self.language, step)
     }
 
     // ------------------------------------------------------------------ terms and QA
@@ -1608,7 +2195,10 @@ pub enum Undone {
 
 #[cfg(test)]
 mod tests {
-    use omegaq_core::filter::{Order, State};
+    use omegaq_core::{
+        filter::{Order, State},
+        project::slices::Measure,
+    };
 
     use super::*;
 
@@ -1662,9 +2252,13 @@ mod tests {
             rates: &HashMap::new(),
             commented: &HashSet::new(),
             lqa: &HashSet::new(),
+            lqa_open: &HashMap::new(),
             highlighted: &HashSet::new(),
             found: &HashSet::new(),
             measurer: None,
+            queries: &HashMap::new(),
+            pictured: &HashSet::new(),
+            two: &HashSet::new(),
         };
         w.filter(filter, &known).unwrap();
     }
@@ -1777,6 +2371,74 @@ mod tests {
         w.remove_view(view).unwrap();
         assert!(w.view().is_none() && w.views().is_empty());
         assert_eq!(w.total(), w.of_document().len());
+    }
+
+    #[test]
+    fn a_slice_is_worked_on_as_a_document() {
+        let folder = Folder::new("slice");
+        let mut w = work(&folder);
+        w.add_languages(&["fr".parse().unwrap()]).unwrap();
+        let file = folder.0.join("b.txt");
+        std::fs::write(&file, "One. Two.\n\nThree. Four.\n\nFive. Six.\n\nSeven.\n").unwrap();
+        w.add_documents(&[plain(file)]).unwrap();
+        let es = w.language().clone();
+        w.show(1, es.clone()).unwrap();
+        let id = w.document().unwrap().id;
+        let mut slicing = w.slicing(id).unwrap();
+        slicing.cut(3, Measure::Segments);
+        w.set_slicing(id, &slicing).unwrap();
+        assert!(!w.is_part() && w.slices(id).len() == 3);
+        let sources =
+            |w: &Work| -> Vec<String> { w.rows().map(|s| s.source.chars().to_owned()).collect() };
+        w.show_slice(1, "2").unwrap();
+        assert_eq!(sources(&w), ["Three.", "Four."]);
+        assert_eq!((w.number(0), w.number(1)), (3, 4));
+        assert!(w.is_part() && w.view().is_none());
+
+        // QA, pre-translation and review files take only what is in it
+        w.confirm(0, &"Tres.".into()).unwrap();
+        let ids: Vec<_> = w.rows().map(|s| s.id).collect();
+        let checked = w.to_check(false).unwrap().0;
+        assert_eq!(checked.iter().map(|i| i.segment).collect::<Vec<_>>(), ids);
+        let empty = w.to_fill(false, Overwrite::Nothing).unwrap();
+        assert_eq!(
+            empty.iter().map(|w| w.segment).collect::<Vec<_>>(),
+            ids[1..]
+        );
+        let options = review::Options {
+            kind: review::Kind::Word,
+            names: true,
+            protect: false,
+        };
+        let files = w.review(false, false, options).unwrap();
+        let rows = review::read(&std::fs::read(&files[0]).unwrap()).unwrap();
+        assert_eq!(rows.len(), 2);
+
+        // joined and split it stays the slice
+        w.join(0).unwrap();
+        assert_eq!(sources(&w), ["Three. Four."]);
+        w.undo().unwrap();
+        assert_eq!(sources(&w), ["Three.", "Four."]);
+
+        // the document is done when all slices are, and not when one is
+        let step = Step::Translator;
+        w.confirm(1, &"Cuatro.".into()).unwrap();
+        assert!(w.done_with(&ids[1..], step).unwrap().is_empty());
+        w.show(1, es.clone()).unwrap();
+        let rows: Vec<usize> = (0..w.len()).collect();
+        for row in rows {
+            w.confirm(row, &"Algo.".into()).unwrap();
+        }
+        assert_eq!(w.done_with(&ids[1..], step).unwrap(), [id]);
+
+        // it is the same in another language
+        w.show(1, "fr".parse().unwrap()).unwrap();
+        w.show_slice(1, "2").unwrap();
+        assert_eq!(sources(&w), ["Three.", "Four."]);
+        assert!(w.done_with(&ids[1..], step).unwrap().is_empty());
+        slicing.cut(1, Measure::Segments);
+        w.set_slicing(id, &slicing).unwrap();
+        assert!(!w.is_part() && w.len() == 7);
     }
 
     #[test]

@@ -13,13 +13,35 @@ pub enum Pane {
     Segment,
     Comments,
     History,
+    /// The segment in the other languages. It is there only for whoever turns it on.
+    Languages,
+    /// The queries of the project's query sheet about it.
+    Queries,
+    Screenshots,
+    /// The LQA errors about it.
+    Lqa,
     /// One that a newer version has.
     #[serde(other)]
     Unknown,
 }
 
 impl Pane {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 11] = [
+        Self::Changes,
+        Self::Matches,
+        Self::Terms,
+        Self::Quality,
+        // where the errors are, and where there is room for its form
+        Self::Lqa,
+        Self::Segment,
+        Self::Comments,
+        Self::History,
+        Self::Languages,
+        Self::Queries,
+        Self::Screenshots,
+    ];
+    /// Those that are there at first.
+    const USUAL: [Self; 7] = [
         Self::Changes,
         Self::Matches,
         Self::Terms,
@@ -39,6 +61,10 @@ impl Pane {
             Self::Segment | Self::Unknown => "side.segment",
             Self::Comments => "side.comments",
             Self::History => "side.history",
+            Self::Languages => "side.languages",
+            Self::Queries => "side.queries",
+            Self::Screenshots => "side.screenshots",
+            Self::Lqa => "side.lqa",
         }
     }
 }
@@ -110,7 +136,7 @@ const LEAST: f32 = 0.15;
 impl Default for Layout {
     fn default() -> Self {
         Self {
-            side: vec![Group::of(&Pane::ALL)],
+            side: vec![Group::of(&Pane::USUAL)],
             bottom: Vec::new(),
             width: 330.,
             height: 200.,
@@ -243,6 +269,15 @@ impl Layout {
             Dock::Side
         };
         let groups = self.groups_mut(dock);
+        // pictures need room of their own
+        if pane == Pane::Screenshots && !groups.is_empty() {
+            let all: f32 = groups.iter().map(|g| g.share).sum();
+            groups.push(Group {
+                share: all * 0.6,
+                ..Group::of(&[pane])
+            });
+            return;
+        }
         // the last group that has one that comes before it, or else the first
         let before = |g: &Group| g.panes.iter().any(|p| order(p) < order(&pane));
         let g = groups.iter().rposition(before).unwrap_or(0);
@@ -344,7 +379,7 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::{
-        Pane::{Changes, Comments, History, Matches, Quality, Segment, Terms},
+        Pane::{Changes, Comments, History, Languages, Matches, Quality, Segment, Terms},
         *,
     };
 
@@ -423,7 +458,19 @@ mod tests {
         );
         for (_, l) in Layout::ready() {
             assert_eq!(l.clone().checked(), l);
-            assert!(Pane::ALL.iter().all(|p| l.place(*p).is_some()));
+            assert!(Pane::USUAL.iter().all(|p| l.place(*p).is_some()));
+            assert!(l.place(Languages).is_none());
         }
+    }
+
+    #[test]
+    fn screenshots_have_a_place_of_their_own() {
+        let mut l = Layout::default();
+        l.open(Pane::Screenshots);
+        assert_eq!(l.place(Pane::Screenshots), Some((Dock::Side, 1, 0)));
+        assert!((l.side[1].share - 0.6).abs() < 1e-6);
+        // a pane that comes before it does not go into its place
+        l.open(Pane::Queries);
+        assert_eq!(l.place(Pane::Queries).map(|(_, g, _)| g), Some(0));
     }
 }

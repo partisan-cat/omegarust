@@ -3,19 +3,36 @@
 
 use gpui_kit::{
     component::{Sizable as _, input::Input},
+    prelude::FluentBuilder as _,
     *,
 };
-use omegaq_core::{formats::NoteKind, tm::delta::Part};
+use omegaq_core::{
+    Language,
+    formats::{NoteKind, forms},
+    project::Segment,
+    tm::delta::{Part, difference},
+};
 
 use crate::{
     editor::Editor,
     layout::Pane,
     matches::shown,
-    texts::{t, tw},
+    tags,
+    texts::{language, t, tw},
 };
 
 /// How many lines of the history are shown.
 const HISTORY: usize = 30;
+
+/// Which form of a message a segment is, and some numbers that take it: `count: few (2~4, 22~24, …)`.
+pub fn form_label(s: &Segment, language: &Language) -> Option<String> {
+    let form = s.form.filter(|f| forms::is_cut(Some(*f)))?;
+    let name = forms::name(&s.context);
+    Some(match forms::numbers(form, language) {
+        Some(numbers) => format!("{name} ({numbers})"),
+        None => name.to_owned(),
+    })
+}
 
 impl Editor {
     /// What a pane has about the open segment; `None` when that is nothing.
@@ -29,6 +46,10 @@ impl Editor {
             Pane::Segment => some(self.about_segment(cx)),
             Pane::Comments => some(self.comments_here()),
             Pane::History => some(self.history_here()),
+            Pane::Languages => some(self.languages_here()),
+            Pane::Queries => some(self.queries_here(cx)),
+            Pane::Screenshots => some(self.screenshots_pane(cx)),
+            Pane::Lqa => some(self.lqa_here(cx)),
             Pane::Unknown => None,
         }
     }
@@ -75,7 +96,9 @@ impl Editor {
         if !s.context.is_empty() {
             add("side.context", s.context.clone());
         }
-        if let Some(form) = s.form {
+        if let Some(label) = form_label(s, o.work.language()) {
+            add("side.form", label);
+        } else if let Some(form) = s.form {
             add("side.form", tw("side.form.number", &[&(form + 1)]));
         }
         if let Some(limit) = s.max_length {
@@ -98,6 +121,24 @@ impl Editor {
         }
         if let Some(previous) = &s.previous {
             add("side.previous", previous.clone());
+        }
+        if let Some(e) = &s.earlier {
+            let name = if e.source == s.source {
+                "side.earlier.same"
+            } else {
+                "side.earlier"
+            };
+            let name = tw(name, &[&time(e.replaced_at)]);
+            let changed = difference(&s.source, &e.source);
+            let pieces = changed.pieces.iter().map(|(p, t)| (*p, t));
+            let source = shown(pieces, self.settings.show(), self.look);
+            about.push(self.pair(name, source).into_any_element());
+            let by = if e.by.is_empty() {
+                t("side.earlier.target")
+            } else {
+                tw("side.earlier.target.by", &[&e.by])
+            };
+            about.push(self.pair(by, self.as_seen(&e.target)).into_any_element());
         }
         if let Some(text) = &o.from_file {
             about.push(
@@ -122,6 +163,68 @@ impl Editor {
             about.push(nothing.into_any_element());
         }
         about
+    }
+
+    /// Reads the open segment in the other languages, if they are to be seen.
+    pub fn read_languages(&mut self) {
+        let shown = self.settings.layout.place(Pane::Languages).is_some();
+        if let Some(o) = &mut self.open {
+            o.elsewhere = if shown {
+                o.work.elsewhere(o.active)
+            } else {
+                Vec::new()
+            };
+        }
+    }
+
+    fn languages_here(&self) -> Vec<AnyElement> {
+        let look = self.look;
+        let Some(o) = &self.open else {
+            return Vec::new();
+        };
+        if o.elsewhere.is_empty() {
+            let none = div().text_color(look.text3).child(t("side.languages.none"));
+            return vec![none.into_any_element()];
+        }
+        let lines = o.elsewhere.iter().map(|(of, segments)| {
+            let mut out = div().py_1().border_b_1().border_color(look.border).child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(look.text2)
+                    .child(language(of.code())),
+            );
+            for s in segments {
+                let state = if s.draft.is_some() {
+                    Some("side.languages.draft")
+                } else if s.confirmed.iter().all(Option::is_none) {
+                    Some("side.languages.unconfirmed")
+                } else {
+                    None
+                };
+                out = match s.target().filter(|t| !t.is_empty()) {
+                    Some(text) => out
+                        .child(
+                            div()
+                                .when(tags::right_to_left(text, of), Styled::text_right)
+                                .text_color(look.text)
+                                .child(self.as_seen(text)),
+                        )
+                        .children(state.map(|key| {
+                            div()
+                                .text_size(px(11.))
+                                .text_color(look.text3)
+                                .child(t(key))
+                        })),
+                    None => out.child(
+                        div()
+                            .text_color(look.text3)
+                            .child(t("side.languages.empty")),
+                    ),
+                };
+            }
+            out.into_any_element()
+        });
+        lines.collect()
     }
 
     fn comments_here(&self) -> Vec<AnyElement> {
@@ -154,12 +257,15 @@ impl Editor {
                     "unlocked" => "history.unlocked",
                     "joined" => "history.joined",
                     "split" => "history.split",
+                    "source" => "history.source",
+                    "moved" => "history.moved",
                     _ => "history.undone",
                 };
                 let step = e
                     .step
                     .filter(|_| e.what != "text")
                     .map(|s| format!(" ({})", omegaq_core::message::text(s.key(), &[])))
+                    .or_else(|| e.lqa.then(|| format!(" ({})", t("role.lqa"))))
                     .unwrap_or_default();
                 let text = e.text.as_ref().map(|t| self.as_seen(t));
                 let text = text.unwrap_or_else(|| StyledText::new(""));

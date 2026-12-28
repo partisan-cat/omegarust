@@ -9,7 +9,7 @@ use gpui_kit::{
 
 use omegaq_core::Face;
 
-use crate::{commands::Command, editor::Editor, texts::t};
+use crate::{commands::Command, editor::Editor, layout::Pane, texts::t};
 
 /// A group: its name among the texts, and its commands. The first `big` ones get a large button each, the others are
 /// in columns of three.
@@ -133,9 +133,34 @@ const TABS: [(&str, &[Group]); 4] = [
                 ],
             },
             Group {
+                name: "group.lqa",
+                big: 1,
+                commands: &[Command::AddLqaError, Command::Lqa, Command::Corrections],
+            },
+            Group {
+                name: "group.queries",
+                big: 1,
+                commands: &[Command::AskQuery, Command::Queries, Command::QuerySheet],
+            },
+            Group {
+                name: "group.screenshots",
+                big: 1,
+                commands: &[
+                    Command::Screenshots,
+                    Command::PasteScreenshot,
+                    Command::ScreenshotSetup,
+                ],
+            },
+            Group {
                 name: "group.review_files",
                 big: 0,
-                commands: &[Command::ExportReview, Command::ImportReview],
+                commands: &[
+                    Command::ExportReview,
+                    Command::ImportReview,
+                    Command::Kits,
+                    Command::TwoVersions,
+                    Command::Compare,
+                ],
             },
         ],
     ),
@@ -149,6 +174,7 @@ const TABS: [(&str, &[Group]); 4] = [
                     Command::ShortTags,
                     Command::Faces,
                     Command::SidePane,
+                    Command::OtherLanguages,
                     Command::MatchColumn,
                     Command::FilterBar,
                     Command::Spelling,
@@ -166,6 +192,7 @@ const TABS: [(&str, &[Group]); 4] = [
                 commands: &[
                     Command::Panes,
                     Command::Keys,
+                    Command::Palette,
                     Command::Settings,
                     Command::Look,
                     Command::Ribbon,
@@ -191,6 +218,9 @@ const TABS: [(&str, &[Group]); 4] = [
                 commands: &[
                     Command::Home,
                     Command::AddDocuments,
+                    Command::Update,
+                    Command::Slices,
+                    Command::Actions,
                     Command::Export,
                     Command::ExportTo,
                     Command::ExportAll,
@@ -201,12 +231,22 @@ const TABS: [(&str, &[Group]); 4] = [
             Group {
                 name: "group.matches",
                 big: 0,
-                commands: &[Command::Memories, Command::Analyse, Command::Pretranslate],
+                commands: &[
+                    Command::Memories,
+                    Command::Analyse,
+                    Command::Pretranslate,
+                    Command::Align,
+                ],
             },
             Group {
                 name: "group.library",
                 big: 1,
-                commands: &[Command::Library],
+                commands: &[
+                    Command::Library,
+                    Command::ReplaceInTms,
+                    Command::Dashboard,
+                    Command::Progress,
+                ],
             },
             Group {
                 name: "group.terms_and_quality",
@@ -216,6 +256,7 @@ const TABS: [(&str, &[Group]); 4] = [
                     Command::Quality,
                     Command::Checks,
                     Command::Limits,
+                    Command::ExtractTerms,
                 ],
             },
         ],
@@ -339,6 +380,7 @@ impl Editor {
             Command::Italic => face().has(Face::ITALIC),
             Command::Underline => face().has(Face::UNDERLINED),
             Command::SidePane => self.settings.side,
+            Command::OtherLanguages => self.settings.layout.place(Pane::Languages).is_some(),
             Command::MatchColumn => self.settings.match_column,
             Command::FilterBar => self.settings.filter,
             Command::Spelling => self.settings.spelling,

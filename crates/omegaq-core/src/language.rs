@@ -11,8 +11,25 @@ const SCRIPTS: &str = "Adlm Arab Armn Beng Cans Cher Cyrl Deva Ethi Geor Grek Gu
                        Vaii Yiii";
 
 /// A language, with or without its region.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(try_from = "String", into = "String")]
 pub struct Language(String);
+
+impl TryFrom<String> for Language {
+    type Error = Error;
+
+    fn try_from(code: String) -> Result<Self> {
+        code.parse()
+    }
+}
+
+impl From<Language> for String {
+    fn from(language: Language) -> Self {
+        language.0
+    }
+}
 
 impl FromStr for Language {
     type Err = Error;

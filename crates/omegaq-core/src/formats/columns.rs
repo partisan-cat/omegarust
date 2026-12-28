@@ -41,7 +41,7 @@ const TARGETS: &str = "target translation translated trans tgt localized localis
 
 /// What a column seems to be.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Guess {
+pub(crate) struct Guess {
     pub role: Role,
     /// Of a translation; empty if it is not clear.
     pub language: String,
@@ -50,7 +50,7 @@ pub(super) struct Guess {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Guesses {
+pub(crate) struct Guesses {
     /// The first row has headings.
     pub first_row: bool,
     pub columns: Vec<Guess>,
@@ -158,7 +158,7 @@ fn mostly_different(cells: &[&str]) -> bool {
 }
 
 /// The words of a heading, and all of it joined by `_`.
-fn words(heading: &str) -> HashSet<String> {
+pub(crate) fn words(heading: &str) -> HashSet<String> {
     let mut spaced = String::new();
     let mut before = ' ';
     for c in heading.chars() {
@@ -187,7 +187,7 @@ fn cell<'a>(rows: &[Vec<&'a str>], row: usize, column: usize) -> &'a str {
 }
 
 /// What the columns of these rows seem to be, for a project from `source` into `targets`.
-pub(super) fn guess(rows: &[Vec<&str>], source: &str, targets: &[String]) -> Guesses {
+pub(crate) fn guess(rows: &[Vec<&str>], source: &str, targets: &[String]) -> Guesses {
     let width = rows.iter().map(Vec::len).max().unwrap_or(0);
     let source = source.trim();
     let mut all: Vec<String> = Vec::new();
@@ -543,6 +543,30 @@ fn triples(texts: &[&str]) -> Vec<String> {
     out
 }
 
+/// How well some letters fit a language: the average of the logarithms of how probable each three are.
+fn score(triples: &[String], counts: &HashMap<String, u32>, all: f64) -> f64 {
+    let of = |t: &String| (f64::from(counts.get(t).copied().unwrap_or(0) + 1) / all).ln();
+    let sum: f64 = triples.iter().map(of).sum();
+    #[expect(clippy::cast_precision_loss, reason = "numbers of letters")]
+    let n = triples.len().max(1) as f64;
+    sum / n
+}
+
+/// How much better these texts fit the first language than the second one; `None` if one of them is not known.
+pub(crate) fn fits_better(texts: &[&str], first: &str, second: &str) -> Option<f64> {
+    let triples = triples(texts);
+    let of = |language: &str| {
+        let code = language.trim().to_lowercase();
+        let base = code.split(['-', '_']).next().unwrap_or_default().to_owned();
+        let mut all = SAMPLES.languages.iter();
+        let (_, counts, total) = all.find(|(l, ..)| *l == base)?;
+        #[expect(clippy::cast_precision_loss, reason = "numbers of letters")]
+        let all = (total + SAMPLES.vocabulary) as f64;
+        Some(score(&triples, counts, all))
+    };
+    Some(of(first)? - of(second)?)
+}
+
 impl Samples {
     fn knows(&self, language: &str) -> bool {
         let code = language.trim().to_lowercase();
@@ -561,11 +585,7 @@ impl Samples {
         let (mut best, mut second) = ((f64::NEG_INFINITY, None), f64::NEG_INFINITY);
         for (code, counts, total) in &self.languages {
             let all = float(total + self.vocabulary);
-            let sum: f64 = triples
-                .iter()
-                .map(|t| (f64::from(counts.get(t).copied().unwrap_or(0) + 1) / all).ln())
-                .sum();
-            let score = sum / float(triples.len());
+            let score = score(&triples, counts, all);
             if score > best.0 {
                 second = best.0;
                 best = (score, Some(*code));

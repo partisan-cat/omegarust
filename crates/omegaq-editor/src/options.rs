@@ -81,6 +81,20 @@ impl Editor {
                     .ok();
                 }
             });
+        let terms_in_matches = Switch::new("terms-in-matches")
+            .checked(self.settings.terms_in_matches)
+            .accessibility_label(t("settings.terms_in_matches"))
+            .on_change({
+                let this = this.clone();
+                move |on, _, cx| {
+                    this.update(cx, |this, cx| {
+                        this.settings.terms_in_matches = *on;
+                        this.save_settings(cx);
+                        this.swap_terms();
+                    })
+                    .ok();
+                }
+            });
         let faces = Switch::new("faces")
             .checked(self.settings.faces)
             .accessibility_label(t("command.faces"))
@@ -104,6 +118,18 @@ impl Editor {
                         .ok();
                 }
             });
+        let web_pictures = Switch::new("web-pictures")
+            .checked(self.settings.web_pictures == Some(true))
+            .accessibility_label(t("shots.settings.web"))
+            .on_change(cx.listener(|this, on: &bool, _, cx| {
+                this.allow_web_pictures(*on, cx);
+            }));
+        let keep_pictures = Switch::new("keep-pictures")
+            .checked(self.settings.keep_pictures)
+            .accessibility_label(t("shots.settings.keep"))
+            .on_change(cx.listener(|this, on: &bool, _, cx| {
+                this.keep_web_pictures(*on, cx);
+            }));
         let unconfirmed = RadioGroup::vertical("unconfirmed")
             .child(Radio::new("as-translated").label(t("settings.unconfirmed.translation")))
             .child(Radio::new("as-source").label(t("settings.unconfirmed.source")))
@@ -254,6 +280,11 @@ impl Editor {
                         to_unconfirmed.into_any_element(),
                     ))
                     .child(line(
+                        t("settings.terms_in_matches"),
+                        t("settings.terms_in_matches.help"),
+                        terms_in_matches.into_any_element(),
+                    ))
+                    .child(line(
                         t("settings.tab"),
                         String::new(),
                         tab.into_any_element(),
@@ -285,6 +316,17 @@ impl Editor {
                         self.grammar_settings(cx)
                             .map(|(name, help, control)| line(name, help, control)),
                     )
+                    .child(title("side.screenshots"))
+                    .child(line(
+                        t("shots.settings.web"),
+                        t("shots.settings.web.help"),
+                        web_pictures.into_any_element(),
+                    ))
+                    .child(line(
+                        t("shots.settings.keep"),
+                        t("shots.settings.keep.help"),
+                        keep_pictures.into_any_element(),
+                    ))
                     .child(title("settings.export"))
                     .child(line(
                         t("settings.unconfirmed"),

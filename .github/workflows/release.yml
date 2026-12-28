@@ -57,7 +57,7 @@ jobs:
           persist-credentials: false
       - if: runner.os == 'Linux'
         run: >-
-          sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
+          sudo apt-get update && sudo apt-get install -y libssl-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
           libxcb1-dev libxcb-xkb-dev libxcb-render0-dev libxcb-shm0-dev libfontconfig-dev libfreetype-dev
       - if: runner.os == 'Windows'
         run: test -e "/c/Program Files (x86)/NSIS/makensis.exe" || choco install nsis -y --no-progress

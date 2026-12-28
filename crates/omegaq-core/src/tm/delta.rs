@@ -137,6 +137,19 @@ pub fn size(text: &Text) -> Size {
     out
 }
 
+/// The words of a text of which only its characters are at hand: as many as [`size`] counts.
+pub(crate) fn words_in(chars: &str) -> usize {
+    let mut all = Vec::new();
+    chars
+        .split(crate::text::PLACE)
+        .map(|part| {
+            all.clear();
+            tokens_of(part, 0, &mut all);
+            all.iter().filter(|t| t.kind == Kind::Word).count()
+        })
+        .sum()
+}
+
 /// What must be done to a match's source to get the text: a word for another counts once, as replaced.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -424,6 +437,53 @@ fn only(
     } else {
         None
     }
+}
+
+/// Where a text and its match agree, and where one has something for something else: a place in the match and the
+/// place in the text, in order. One of them is empty where something was added or taken out. "a" and "an" are the same
+/// word here: they follow the word after them.
+#[must_use]
+pub fn aligned(text: &Text, matched: &Text) -> Vec<(Range<usize>, Range<usize>)> {
+    fn plain(mut all: Vec<Token<'_>>) -> Vec<Token<'_>> {
+        for t in &mut all {
+            t.text = match t.text {
+                "an" => "a",
+                "An" => "A",
+                other => other,
+            };
+        }
+        all
+    }
+    let (a, b) = (plain(tokens(text)), plain(tokens(matched)));
+    let steps = align(&a, &b);
+    let mut out: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+    let (mut old, mut new) = (0, 0);
+    let mut changed: Option<(Range<usize>, Range<usize>)> = None;
+    for step in steps {
+        match step {
+            Step::Same(i, j) => {
+                out.extend(changed.take());
+                (new, old) = (a[i].range.end, b[j].range.end);
+                out.push((b[j].range.clone(), a[i].range.clone()));
+            }
+            Step::New(i) => {
+                let (_, to) = changed.get_or_insert((old..old, new..new));
+                if to.start == to.end {
+                    to.start = a[i].range.start;
+                }
+                to.end = a[i].range.end;
+            }
+            Step::Gone(j) => {
+                let (from, _) = changed.get_or_insert((old..old, new..new));
+                if from.start == from.end {
+                    from.start = b[j].range.start;
+                }
+                from.end = b[j].range.end;
+            }
+        }
+    }
+    out.extend(changed);
+    out
 }
 
 /// A match's translation with the text's numbers, when nothing but numbers differs. `None`: that is not so, or the

@@ -284,7 +284,8 @@ languages added later, documents renamed, removed and put back), and weighted wo
 **27 December 2026**, from Guido's first tests: Find in tags, comments and string IDs; a window for the tag rules, with one rule for both
 halves of a pair; Undo for drafts; whether an earlier role may change what a later one confirmed.
 **Third part, 27 December 2026**: the page of the library, with the entries of TMs and term bases, earlier versions, who uses what.
-**Next:** the chosen ideas of this module (below), term files with other columns, then the dashboard.
+**Fourth and fifth part, the same day**: the chosen ideas of this module (below), term lists with other columns, the page with all projects
+(list, timeline, "Needs attention", deadline, words since the start), and plural and gender forms as segments.
 
 ### 8. Advanced PM work
 
@@ -292,6 +293,15 @@ halves of a pair; Undo for drafts; whether an earlier role may change what a lat
 - Slices, views, automated actions, master TM, conflicts.
 - Translation kits, term extraction, alignment, comparison, progress reports.
 - Linked Google Sheets, Drive and the Project Hub, tried against the real Google this time.
+
+**First part written on 27 December 2026**: Translate+ with its preview, the 102% rule, earlier versions, tables whose columns moved, the filter
+and the QA check for changed sources (7).
+**Slices, automated actions and the master TM written, the same day**: a document cut for several people; actions when documents are added, updated or
+finished; one TM that gets only finished work.
+**Translation kits, two versions of a segment (conflicts) and progress reports written, the same day.**
+**Term extraction with guessed translations, alignment, and the comparison of what reviewers changed written, the same day.** 
+**LQA written, the same day**: errors with corrections that somebody accepts, or that go in at once where the project says so; the score; the LQA report for
+Excel; and corrections back into the client's table (3). Left in this module: the linked Google Sheets.
 
 **memoQ:** [Views](https://docs.memoq.com/current/en/Concepts/concepts-views.html).
 
@@ -355,7 +365,8 @@ Asked for by Guido on 25 December 2026. They have no date; each can go with the 
   sample template. It needs the recording of LQA errors in the editor first.
 - **Query sheet** (near module 8, Google Sheets): a segment is connected, by its string ID or its source, to a sheet of
   queries, in Google Sheets or in an XLSX file, and information goes both ways. Translators see at once whether there is
-  a query for that string, or add one with a click.
+  a query for that string, or add one with a click. **Written on 27 December for Excel, CSV and TSV**, with a wizard for the columns; Google
+  Sheets comes with the linked Google Sheets.
 
 ### Ideas from other tools
 
@@ -364,10 +375,12 @@ Looked up on 27 December 2026 (Cattitude, Phrase, Crowdin, Weblate). The roadmap
 
 - Sorting by string ID, A to Z and Z to A (8): the filter bar has it already ("ID or context"). Right after the library page: any command by its name (9; Ctrl+Shift+P, as Ctrl+K is the
   concordance).
+- **Written on 27 December:** 9, 19, 5, 6, 11, 18, 15 and 20: all of these for module 7.
 - Module 7: terms per platform, with a list of platforms in the project and a QA check (5); known terms put into a fuzzy match (6); search
   and replace in several TMs, also by string ID (19); a pane with the segment in the other languages, off by default (11); how the number
   of words has changed since the project was made (18).
-- Module 8: "the source changed after this was confirmed", as filter and QA check (7); the query sheet (4); screenshots beside the string (2).
+- Module 8: "the source changed after this was confirmed", as filter and QA check (7); the query sheet (4); screenshots beside the string (2;
+  **written on 27 December**: from a folder, also one of a cloud, from links, and from pictures in Excel files and query sheets).
 - With the LQA report: corrections back into the client's sheet by string ID (3).
 - **Not:** matches that respect the length limit (1), copying only the tags (10), kinds of comments (12), special characters (13), QA
   corrections with one click (14), time per segment (16), all languages side by side (17), anything that needs an AI service.
@@ -378,8 +391,8 @@ Looked up on 27 December 2026 (Cattitude, Phrase, Crowdin, Weblate). The roadmap
 
 Looked up on 27 December 2026; items 20 to 29 with sources and advice are in the Claude Doc.
 **Guido chose the same day:** plurals and genders in XLIFF 2.2 (20): yes, with the ICU messages (15). MessageFormat 2 (21) and TM search by
-meaning (23): later. All the others: no; at item 26 he wrote "only with a local model that is not too taxing on the GPU, and off by
-default", which needs a word from him, as it works on the suggestions of 24. What they were: without AI: plurals and
+meaning (23): later. All the others: no, so OmegaQ gets no AI model, neither a
+service nor a local one. What they were: without AI: plurals and
 genders in XLIFF 2.2 (20), MessageFormat 2 (21), a door for assistants, MCP (22), TM search by meaning (23). With a model on the person's
 computer or a service: suggestions from a model of one's choice (24), a local model (25), our QA as a check of its suggestions (26),
 shortening to the limit (27), a second reader for LQA (28), errors in screenshots (29).

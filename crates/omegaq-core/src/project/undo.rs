@@ -24,6 +24,8 @@ pub(super) struct Before {
     pub cut: Option<(i64, Vec<SegmentId>)>,
     /// Comments and LQA errors that went to another segment: the table, the row, and where it was.
     pub moved: Vec<(&'static str, i64, SegmentId)>,
+    /// Rows of the LQA errors, whole.
+    pub errors: Vec<Vec<Value>>,
     /// Segments, and those that came in their place in the views.
     pub replaced: Option<(Vec<SegmentId>, Vec<SegmentId>)>,
     /// It was only a draft: the history does not tell of these.
@@ -74,6 +76,11 @@ impl Before {
                 &format!("UPDATE {table} SET segment = ? WHERE id = ?"),
                 params![segment, row],
             )?;
+        }
+        for row in &self.errors {
+            let places = vec!["?"; row.len()].join(", ");
+            tx.prepare_cached(&format!("REPLACE INTO lqa_errors VALUES ({places})"))?
+                .execute(rusqlite::params_from_iter(row))?;
         }
         if let Some((old, new)) = &self.replaced {
             in_views(tx, self.language, new, old)?;
@@ -129,7 +136,7 @@ impl Before {
                 language: self.language,
                 person,
                 what: "undone",
-                step: None,
+                role: None,
                 text: text.as_ref(),
             }
             .write(tx)?;
@@ -241,12 +248,19 @@ impl Project {
             before.restore(&tx, person, wanted)?;
         }
         tx.commit()?;
-        let first = changes.first().and_then(|b| b.rows.first());
+        let first = changes.first().and_then(|b| {
+            // only an LQA error, without its segment's text
+            let of_error = b.errors.first().and_then(|row| match row.get(1) {
+                Some(Value::Integer(segment)) => Some(*segment),
+                _ => None,
+            });
+            b.rows.first().map(|(id, _)| *id).or(of_error)
+        });
         for before in &changes {
             for (id, _) in &before.rows {
                 self.header_changed(*id, before.language)?;
             }
         }
-        Ok(first.map(|(id, _)| *id))
+        Ok(first)
     }
 }

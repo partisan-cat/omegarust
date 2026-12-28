@@ -5,8 +5,11 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 /// A step that confirms segments, in working order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Step {
     Translator,
     Reviewer1,
@@ -42,15 +45,28 @@ impl Step {
 pub enum Role {
     /// Translates or reviews: may change the text and confirm it at this step.
     Works(Step),
-    /// Records LQA errors: changes nothing, confirms nothing.
+    /// Records LQA errors and confirms nothing. It changes a text only where the project says so.
     Lqa,
+}
+
+impl Role {
+    /// The step that it confirms, if it confirms one.
+    #[must_use]
+    pub fn step(self) -> Option<Step> {
+        match self {
+            Self::Works(step) => Some(step),
+            Self::Lqa => None,
+        }
+    }
 }
 
 /// Why something was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
-    /// LQA neither edits nor confirms.
+    /// In this project, LQA does not change the texts.
     LqaOnlyRecords,
+    /// LQA confirms nothing, whatever the project says.
+    LqaConfirmsNothing,
     /// The steps go in turn, and the step before has not confirmed.
     WaitingFor(Step),
     /// A later step has confirmed; it must reopen the segment first.
@@ -61,6 +77,7 @@ impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::LqaOnlyRecords => write!(f, "LQA records errors only"),
+            Self::LqaConfirmsNothing => write!(f, "LQA confirms nothing"),
             Self::WaitingFor(s) => write!(f, "waiting for {s:?}"),
             Self::ConfirmedLater(s) => write!(f, "already confirmed by {s:?}"),
         }
@@ -83,6 +100,8 @@ pub struct Confirmations {
     steps: [bool; 3],
     /// An earlier step may change what a later one has confirmed.
     open: bool,
+    /// LQA may change the text.
+    lqa: bool,
 }
 
 impl Confirmations {
@@ -99,12 +118,16 @@ impl Confirmations {
             .find(|&s| s > step && self.has(s))
     }
 
-    /// Confirms the segment at the role's step.
+    /// Confirms the segment at the role's step. LQA comes after all steps and has none: where it may change texts,
+    /// nothing is confirmed by it and nothing is taken back.
     ///
     /// # Errors
-    /// When the role confirms nothing, a later step has confirmed, or the step before is awaited.
+    /// When the role may not change the text now, or the step before is awaited.
     pub fn confirm(&mut self, role: Role, order: Order) -> Result<(), Refused> {
-        let step = self.may_change(role)?;
+        self.may_change(role)?;
+        let Some(step) = role.step() else {
+            return Ok(());
+        };
         if order == Order::InTurn
             && let Some(before) = step.before()
             && !self.has(before)
@@ -120,9 +143,11 @@ impl Confirmations {
     /// # Errors
     /// When the role may not change the text now.
     pub fn text_changed(&mut self, role: Role) -> Result<(), Refused> {
-        let step = self.may_change(role)?;
-        for s in Step::ALL.into_iter().filter(|&s| s >= step) {
-            self.steps[s as usize] = false;
+        self.may_change(role)?;
+        if let Some(step) = role.step() {
+            for s in Step::ALL.into_iter().filter(|&s| s >= step) {
+                self.steps[s as usize] = false;
+            }
         }
         Ok(())
     }
@@ -132,14 +157,18 @@ impl Confirmations {
     /// # Errors
     /// When the role confirms nothing, or a later step has confirmed.
     pub fn take_back(&mut self, role: Role) -> Result<bool, Refused> {
-        let step = self.may_change(role)?;
+        let step = role.step().ok_or(Refused::LqaConfirmsNothing)?;
+        self.may_change(role)?;
         Ok(std::mem::take(&mut self.steps[step as usize]))
     }
 
     /// Which steps have confirmed.
     #[must_use]
     pub fn from_steps(steps: [bool; 3]) -> Self {
-        Self { steps, open: false }
+        Self {
+            steps,
+            ..Self::default()
+        }
     }
 
     /// Whether an earlier step may change what a later one has confirmed. Usually it may not.
@@ -148,17 +177,27 @@ impl Confirmations {
         Self { open, ..self }
     }
 
-    /// The step the role works at, if it may change the text now.
+    /// Whether LQA may change the text in this project. Usually it may not.
+    #[must_use]
+    pub fn open_to_lqa(self, lqa: bool) -> Self {
+        Self { lqa, ..self }
+    }
+
+    /// Whether the role may change the text now.
     ///
     /// # Errors
     /// When the role changes nothing, or a later step has confirmed.
-    pub fn may_change(&self, role: Role) -> Result<Step, Refused> {
-        let Role::Works(step) = role else {
-            return Err(Refused::LqaOnlyRecords);
+    pub fn may_change(&self, role: Role) -> Result<(), Refused> {
+        let Some(step) = role.step() else {
+            return if self.lqa {
+                Ok(())
+            } else {
+                Err(Refused::LqaOnlyRecords)
+            };
         };
         self.later_than(step)
             .filter(|_| !self.open)
-            .map_or(Ok(step), |s| Err(Refused::ConfirmedLater(s)))
+            .map_or(Ok(()), |s| Err(Refused::ConfirmedLater(s)))
     }
 }
 
@@ -227,5 +266,15 @@ mod tests {
         c.confirm(Role::Works(Reviewer1), Order::SameTime).unwrap();
         c.text_changed(Role::Works(Reviewer1)).unwrap();
         assert!(c.has(Translator) && !c.has(Reviewer1));
+    }
+
+    #[test]
+    fn lqa_corrects_where_the_project_says_so() {
+        let mut c = Confirmations::from_steps([true, true, false]).open_to_lqa(true);
+        assert_eq!(c.may_change(Role::Lqa), Ok(()));
+        c.text_changed(Role::Lqa).unwrap();
+        c.confirm(Role::Lqa, Order::InTurn).unwrap();
+        assert!(c.has(Translator) && c.has(Reviewer1) && !c.has(Reviewer2));
+        assert_eq!(c.take_back(Role::Lqa), Err(Refused::LqaConfirmsNothing));
     }
 }

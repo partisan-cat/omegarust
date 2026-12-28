@@ -10,9 +10,12 @@ use omegaq_core::{
     formats::read_file,
     project::Project,
     review::{self, Kind, Options},
+    tm::shelf::remember,
+    workflow::Role,
 };
 
 use crate::{
+    actions,
     args::Args,
     commands::{Done, chosen, documents, fail, one_language, role, say, write},
     text,
@@ -48,7 +51,7 @@ pub fn out(project: &Project, path: &Path, args: &mut Args) -> Done {
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn back(project: &mut Project, args: &mut Args) -> Done {
+pub fn back(project: &mut Project, path: &Path, args: &mut Args) -> Done {
     let language = one_language(project, args)?;
     let role = role(args)?;
     let by = args.value("by");
@@ -74,6 +77,10 @@ pub fn back(project: &mut Project, args: &mut Args) -> Done {
     }
     for (document, number) in &taken.newer {
         say(&text("review.newer", &[document, number]));
+    }
+    if let Role::Works(step) = role {
+        remember(project, path, &language, &taken.news)?;
+        actions::after_confirming(project, path, &taken.news, step, &language)?;
     }
     Ok(ExitCode::SUCCESS)
 }

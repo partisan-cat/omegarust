@@ -11,6 +11,7 @@ use std::{
 
 use omegaq_core::{
     Language, Text,
+    actions::When,
     formats::{
         Format, Mark, Options,
         detect::detect,
@@ -18,18 +19,19 @@ use omegaq_core::{
         read_file,
     },
     library::{Library, Making, Template},
-    project::{Cutting, Document, Origin, Overwrite, Project, Segment, Unconfirmed},
+    project::{Cutting, Document, DocumentId, Origin, Overwrite, Project, Segment, Unconfirmed},
     pseudo::Pseudo,
     segmentation::{After, OwnRules, SplitRule, own},
-    tm::tmx::date,
+    tm::{shelf::remember, tmx::date},
     workflow::{Order, Role, Step},
 };
 
 use crate::{
+    actions,
     args::Args,
-    memories, quality,
+    gathering, kits, lqa, memories, quality,
     reading::{self, Reading},
-    reviewing, text,
+    reviewing, text, updating,
 };
 
 /// Why a command stopped, as it is told.
@@ -75,19 +77,35 @@ pub fn run(words: impl Iterator<Item = OsString>) -> Done {
         "new" => return new(&mut args),
         "try" => return try_file(&mut args),
         "look" => return reading::look(&mut args),
+        "align" => return gathering::align(&mut args),
         "tm-import" => return memories::import(&mut args),
         "tm-export" => return memories::export(&mut args),
         "tags" | "tm-use" | "matches" | "concordance" | "analyse" | "pretranslate" | "import"
         | "info" | "list" | "confirm" | "join" | "split" | "lock" | "unlock" | "history"
         | "pseudo" | "export" | "check" | "terms-use" | "terms" | "qa" | "limits"
-        | "review-out" | "review-in" | "add-language" | "save-template" => {}
+        | "review-out" | "review-in" | "add-language" | "save-template" | "update" | "actions"
+        | "kit" | "kits" | "kit-back" | "versions" | "progress" | "extract" | "compare" | "lqa"
+        | "lqa-add" | "lqa-answer" | "corrections" => {}
         _ => return fail("unknown", &[&command]),
     }
     let person = person(&mut args);
     let path = args.path("PROJECT")?;
     let mut project = Project::open(&path, &person)?;
     match command.as_str() {
-        "import" => import(&mut project, &mut args),
+        "import" => import(&mut project, &path, &mut args),
+        "update" => updating::update(&mut project, &path, &mut args),
+        "kit" => kits::make(&mut project, &path, &mut args),
+        "kits" => kits::list(&project, &args),
+        "kit-back" => kits::back(&mut project, &path, &mut args),
+        "lqa" => lqa::show(&mut project, &mut args),
+        "lqa-add" => lqa::record(&mut project, &mut args),
+        "lqa-answer" => lqa::answer(&mut project, &mut args),
+        "corrections" => lqa::corrections(&mut project, &mut args),
+        "extract" => gathering::terms(&mut project, &path, &mut args),
+        "compare" => gathering::compare(&project, &mut args),
+        "progress" => kits::progress(&project, &mut args),
+        "versions" => kits::versions(&mut project, &mut args),
+        "actions" => actions::actions(&mut project, &path, &mut args),
         "save-template" => save_template(&project, &path, &mut args),
         "add-language" => add_language(&mut project, &mut args),
         "tags" => tags(&mut project, &mut args),
@@ -101,7 +119,7 @@ pub fn run(words: impl Iterator<Item = OsString>) -> Done {
         "qa" => quality::qa(&project, &path, &mut args),
         "limits" => quality::limits(&mut project, &path, &mut args),
         "review-out" => reviewing::out(&project, &path, &mut args),
-        "review-in" => reviewing::back(&mut project, &mut args),
+        "review-in" => reviewing::back(&mut project, &path, &mut args),
         "info" => info(&project, &args),
         "list" => list(&project, &mut args),
         "pseudo" => pseudo(&project, &path, &mut args),
@@ -117,7 +135,7 @@ pub fn run(words: impl Iterator<Item = OsString>) -> Done {
 }
 
 /// Who works: `--person`, or the computer's user.
-fn person(args: &mut Args) -> String {
+pub fn person(args: &mut Args) -> String {
     args.value("person")
         .or_else(|| std::env::var("USERNAME").ok())
         .or_else(|| std::env::var("USER").ok())
@@ -265,6 +283,9 @@ fn new(args: &mut Args) -> Done {
                 Overwrite::Nothing,
             )?;
         }
+        let languages: Vec<Language> = project.targets().cloned().collect();
+        let ids: Vec<DocumentId> = project.documents()?.iter().map(|d| d.id).collect();
+        actions::run_all(&mut project, &path, When::Import, &ids, &languages)?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -298,7 +319,7 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn import(project: &mut Project, args: &mut Args) -> Done {
+fn import(project: &mut Project, project_file: &Path, args: &mut Args) -> Done {
     let cutting = if args.flag("paragraphs") {
         Cutting::Paragraphs
     } else if let Some(rules) = args.value("rules") {
@@ -313,9 +334,12 @@ fn import(project: &mut Project, args: &mut Args) -> Done {
     let marks = marks(args)?.unwrap_or_default();
     let header = !args.flag("no-header");
     let breaks_as_tags = args.flag("breaks-as-tags");
+    let forms = !args.flag("whole-messages");
     let reading = Reading::new(args)?;
+    let quiet = args.flag("no-actions");
     args.end()?;
     let mut code = ExitCode::SUCCESS;
+    let mut new = Vec::new();
     let mut file = Some(args.path("FILE")?);
     while let Some(path) = file {
         // one that cannot be read does not stop the others
@@ -323,6 +347,7 @@ fn import(project: &mut Project, args: &mut Args) -> Done {
             let options = Options {
                 po_header: header,
                 breaks_as_tags,
+                forms,
                 marks: marks.clone(),
                 ..Options::default()
             };
@@ -330,11 +355,18 @@ fn import(project: &mut Project, args: &mut Args) -> Done {
             let options = reading.options(&path, &bytes, options, project.source(), &to)?;
             import_one(project, &path, &options, &cutting)
         });
-        if let Err(e) = done {
-            eprintln!("{}", text("error", &[&e]));
-            code = ExitCode::FAILURE;
+        match done {
+            Ok(id) => new.push(id),
+            Err(e) => {
+                eprintln!("{}", text("error", &[&e]));
+                code = ExitCode::FAILURE;
+            }
         }
         file = args.next().map(PathBuf::from);
+    }
+    if !quiet {
+        let languages: Vec<Language> = project.targets().cloned().collect();
+        actions::run_all(project, project_file, When::Import, &new, &languages)?;
     }
     Ok(code)
 }
@@ -438,7 +470,7 @@ fn import_one(
     path: &Path,
     options: &Options,
     cutting: &Cutting,
-) -> Result<(), Failure> {
+) -> Result<DocumentId, Failure> {
     let name = file_name(path);
     let added = project.add_document(&name, &read_file(path)?, options, cutting)?;
     say(&text(
@@ -459,7 +491,7 @@ fn import_one(
     if let Some(other) = &added.other_source {
         say(&text("import.language", &[&name, other, project.source()]));
     }
-    Ok(())
+    Ok(added.id)
 }
 
 fn info(project: &Project, args: &Args) -> Done {
@@ -554,8 +586,11 @@ fn on_segment(project: &mut Project, path: &Path, command: &str, args: &mut Args
             let source = project.segment(id, &language)?.source;
             let given = given.map(|t| Text::from_spelled(&t, &source));
             project.confirm(id, &language, role, Order::SameTime, given.as_ref())?;
-            memories::confirmed(project, path, &language, id)?;
+            remember(project, path, &language, &[id])?;
             say(&text("done", &[]));
+            if let Role::Works(step) = role {
+                actions::after_confirming(project, path, &[id], step, &language)?;
+            }
         }
         "join" => {
             let new = project.join(id, &language, role)?;

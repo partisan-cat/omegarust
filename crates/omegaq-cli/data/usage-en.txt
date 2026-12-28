@@ -14,6 +14,7 @@ A project is one file (.omegaq). Documents go in, get translated, and come out.
         CSV, TSV, PO, XLIFF, memoQ's MQXLIFF and MQXLZ, Phrase's MXLIFF
         --paragraphs   do not cut them into sentences
         --breaks-as-tags   a line break in a text is a tag, <n1/>, and starts no new segment
+        --whole-messages   "{count, plural, one {...} other {...}}" is one segment, and not one for each form
         --split        also cut them here: line, empty_line, written_crlf, written_n, tab, semicolon, colon, bullet;
                        or never here: abbreviations, numbers
         --split-after  also cut them after this text; \n is a line break, \t a tab
@@ -64,6 +65,63 @@ A project is one file (.omegaq). Documents go in, get translated, and come out.
         --only-confirmed   what nobody has confirmed stays out: the source is there
         --together     a table with a column for each language is written once, with all of them in it
 
+  omegaq update PROJECT FILE [--document NAME] [--try] [--csv FILE.csv] [--by-names] [--keep-old]
+                [--revision confirmed|reviewer2|all [--status t|r1|r2] [--lock]]
+        a new version of a document: says what is the same, changed, new and gone, and puts it in; the work goes on
+        --document     which one it is, if the file has another name
+        --try          only says it
+        --csv          writes each segment that does not stay as it is in a table
+        --by-names     only the string ID says which segment is which
+        --keep-old     segments whose source changed begin with the old translation, not confirmed
+        --revision     the translation was finished: which translations are taken, by whom they are confirmed then,
+                       and whether they are locked
+
+  omegaq extract PROJECT [DOCUMENT] [--to es-AR] [--times 3] [--words 4] [--letters 3] [--known] [--csv FILE.csv]
+                [--add-to TERMS.txt] [--no-term "WORD"]
+        words that come back often in the sources, as candidates for the term base, with what they are probably called
+        --known        also those that the term bases have
+        --add-to       puts those whose translation could be guessed in a term base
+        --no-term      says of one that it is no term; it is left out from then on
+  omegaq align SOURCE TRANSLATION --from en --to es-AR [--paragraphs] [--all] [--tm FILE.omegatm] [--csv FILE.csv]
+        an old document and its translation, cut into sentences and paired; --tm puts the pairs that are sure in a TM
+        --paragraphs   whole paragraphs instead of sentences
+        --all          also the pairs that somebody should look at
+  omegaq compare PROJECT [DOCUMENT] [--to es-AR] [--as t|r1|r2 | --since "2026-12-27 18:05"] [--html FILE.html]
+                [--csv FILE.csv]
+        the translations that changed after the translator's last text, or since a moment, and how much
+
+  omegaq lqa PROJECT [DOCUMENT] [--to es-AR] [--report FILE.xlsx] [--corrects yes|no]
+        the LQA errors and the score, or the report for Excel
+        --corrects     whether LQA may correct translations in this project, or only proposes the corrected text
+  omegaq lqa-add PROJECT NUMBER ["CORRECTED TEXT"] [--to es-AR] [--as lqa] [--category Accuracy]
+                [--severity neutral|minor|major|critical] [--note "WHAT IS WRONG"]
+  omegaq lqa-answer PROJECT ERROR [--to es-AR] [--as t] [--accept | --reject "WHY" | --open]
+        accepts the corrected text of an error, rejects it, or opens it again; without any of these, somebody has
+        corrected it in another way
+  omegaq corrections PROJECT TABLE.xlsx [DOCUMENT] [--to es-AR] [--since "2026-12-27 18:05"] [--out COPY.xlsx] [--all]
+        what LQA corrected, or everything that changed since a moment, into a copy of the client's own table
+        --all          also where the client has changed the cell or the source since
+
+  omegaq progress PROJECT [--html FILE.html] [--csv FILE.csv]
+        how far each document is in each language, and who has it; as a page to read or send, or as a table
+  omegaq kit PROJECT [DOCUMENT] --for "NAME" [--as t] [--to es-AR] [--slice 2] [--out FILE.zip] [--replace]
+                [--kind xliff-1.2|xliff-2.0|xliff-2.2] [--lowest 75]
+        a translation kit: what somebody needs to work on documents in another program, in a zip: XLIFF files with their
+        matches, a TMX and the terms
+  omegaq kits PROJECT
+        the kits that were made, and which are back
+  omegaq kit-back PROJECT FILE [--kit ID]
+        takes a kit that came back, as the work of the person it was for: the zip or one of its XLIFF files
+  omegaq versions PROJECT [NUMBER] [--to es-AR] [--theirs | --ours]
+        segments with two versions, as somebody changed them here while they were away; --theirs takes what came back,
+        --ours keeps what is here
+
+  omegaq actions PROJECT [DOCUMENT] [--run import|update|t|r1|r2] [--to es-AR]
+        what the project does by itself when documents come in or are updated, and when somebody has confirmed a whole
+        one; the editor or a template says what
+        --run          does it now
+  import and update do their actions too, unless there is --no-actions
+
   omegaq review-out PROJECT [DOCUMENT] [--to es-AR] [--kind docx|xlsx|xliff-1.2|xliff-2.0|xliff-2.2]
                 [--out FOLDER] [--replace] [--no-names] [--open]
         writes the segments as a table for Word or Excel, or as XLIFF, for somebody who reviews without OmegaQ
@@ -74,8 +132,9 @@ A project is one file (.omegaq). Documents go in, get translated, and come out.
   omegaq tm-import TM FILE.tmx... [--from en --to es-AR]
         puts TMX files in a TM (.omegatm); makes the TM if there is none, and then needs --from and --to
   omegaq tm-export TM FILE.tmx [--replace]
-  omegaq tm-use PROJECT TM [--to es-AR] [--read-only | --off]
+  omegaq tm-use PROJECT TM [--to es-AR] [--read-only | --master | --off]
         uses a TM in a project; confirmed translations go into it, unless it is --read-only
+        --master       it is the master TM: it gets only finished translations, when an action says so
   omegaq matches PROJECT NUMBER [--to es-AR] [--lowest 60]
         the matches of a segment, from the TMs and the project itself
   omegaq concordance PROJECT "WORDS" [--to es-AR] [--endings] [--parts] [--case]

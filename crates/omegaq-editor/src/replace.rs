@@ -23,8 +23,9 @@ use omegaq_core::{
 
 use crate::{
     editor::{Editor, Side},
-    faces::view,
+    faces::{Show, view},
     layout::Pane,
+    look::Look,
     matches::shown,
     texts::{t, tw},
 };
@@ -71,6 +72,31 @@ impl Of {
 fn start_of(text: &Text, first: usize) -> usize {
     let before = text.chars()[..first].char_indices().rev();
     before.take(BEFORE).last().map_or(first, |(at, _)| at)
+}
+
+/// A text from a little before the first place found, with what was found marked: or struck through, with what comes
+/// instead.
+pub fn pieces(text: &Text, hits: &[Hit], replace: bool, show: Show, look: Look) -> StyledText {
+    let from = hits.first().map_or(0, |h| start_of(text, h.range.start));
+    let mut pieces: Vec<(Part, Text)> = Vec::new();
+    if from > 0 {
+        pieces.push((Part::Same, "…".into()));
+    }
+    let mut at = from;
+    for hit in hits {
+        pieces.push((Part::Same, text.slice(at..hit.range.start)));
+        let old = text.slice(hit.range.clone());
+        if replace {
+            pieces.push((Part::Gone, old));
+            pieces.push((Part::New, hit.new.as_str().into()));
+        } else {
+            pieces.push((Part::New, old));
+        }
+        at = hit.range.end;
+    }
+    let end = text.chars().len();
+    pieces.push((Part::Same, text.slice(at..end)));
+    shown(pieces.iter().map(|(p, t)| (*p, t)), show, look)
 }
 
 /// A place besides the text: what it is of, and what is written there.
@@ -390,7 +416,7 @@ impl Editor {
         self.say(format!("{} {said}", found.of.name()), cx);
     }
 
-    fn show_found_pane(&mut self, pane: Option<Pane>, cx: &mut Context<Self>) {
+    pub fn show_found_pane(&mut self, pane: Option<Pane>, cx: &mut Context<Self>) {
         if let Some(pane) = pane {
             let layout = &mut self.settings.layout;
             layout.open(pane);
@@ -591,7 +617,7 @@ impl Editor {
         let Some(o) = &self.open else {
             return false;
         };
-        let view = o.work.view().is_some();
+        let view = o.work.is_part();
         let here = document == o.work.document_index();
         let language = o.work.language().clone();
         let reveal = |this: &mut Self| this.open.as_mut().and_then(|o| o.work.reveal(segment));
@@ -828,27 +854,8 @@ impl Editor {
             let name = documents.get(line.document).map_or("", |d| d.name.as_str());
             place = format!("{name} {place}");
         }
-        let from = start_of(&line.text, line.hits.first()?.range.start);
-        let mut pieces: Vec<(Part, Text)> = Vec::new();
-        if from > 0 {
-            pieces.push((Part::Same, "…".into()));
-        }
-        let mut at = from;
-        for hit in &line.hits {
-            pieces.push((Part::Same, line.text.slice(at..hit.range.start)));
-            let old = line.text.slice(hit.range.clone());
-            if list.replace {
-                pieces.push((Part::Gone, old));
-                pieces.push((Part::New, hit.new.as_str().into()));
-            } else {
-                pieces.push((Part::New, old));
-            }
-            at = hit.range.end;
-        }
-        let end = line.text.chars().len();
-        pieces.push((Part::Same, line.text.slice(at..end)));
         let show = self.settings.show();
-        let text = shown(pieces.iter().map(|(p, t)| (*p, t)), show, look);
+        let text = pieces(&line.text, &line.hits, list.replace, show, look);
         let tip = if line.free || !list.replace {
             None
         } else {

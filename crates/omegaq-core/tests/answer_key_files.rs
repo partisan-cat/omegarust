@@ -163,7 +163,7 @@ fn compare(key: &Path, project: &str, document: &Path, target: &str) -> (usize, 
     let target: Language = target.parse().unwrap();
     let options = Options::default();
     let forms = format
-        .plural_forms(&bytes, None, &target)
+        .plural_forms(&bytes, &Options::default(), None, &target)
         .unwrap()
         .unwrap_or(1);
     let rules = RulesFile::read(srx::DEFAULT)
@@ -182,7 +182,7 @@ fn compare(key: &Path, project: &str, document: &Path, target: &str) -> (usize, 
     let mine: Vec<Seen> = contents
         .units
         .iter()
-        .filter(|u| u.form.unwrap_or_default() < forms)
+        .filter(|u| u32::from(u.form.unwrap_or_default()) < forms)
         .flat_map(|u| from_rust(u, format, &rules))
         .collect();
     let mut java: Vec<Seen> = common::lines(&key.join(format!("segments/{project}/{name}.jsonl")))
