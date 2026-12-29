@@ -75,14 +75,33 @@ impl Editor {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(24.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(t("app.title")),
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .children(self.logo.clone().map(|logo| {
+                                        // as high as the title, however wide
+                                        img(logo).h(px(36.)).max_w(px(220.))
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_size(px(24.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(t("app.title")),
+                                    ),
                             )
                             .child(
                                 div()
                                     .flex()
                                     .gap_1()
+                                    .child(
+                                        Button::new("start-mine")
+                                            .ghost()
+                                            .small()
+                                            .label(Command::MyAssignments.short())
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.run(Command::MyAssignments, window, cx);
+                                            })),
+                                    )
                                     .child(
                                         Button::new("start-dashboard")
                                             .ghost()
@@ -112,6 +131,7 @@ impl Editor {
                                     ),
                             ),
                     )
+                    .children(self.newer_there(cx))
                     .child(inside),
             )
     }

@@ -4,15 +4,26 @@
 //! [`routes`] lists every request and who may make it, [`gate`] checks it, [`access`] has the rules for projects.
 
 pub mod access;
+mod backup;
+mod building;
 mod certificate;
+mod disk;
+mod forgetting;
 pub mod gate;
 mod http;
+mod library;
 mod limits;
+mod log;
 mod passwords;
 mod projects;
 pub mod routes;
+mod searching;
 mod serve;
+mod settings;
+mod shelving;
 mod store;
+mod tending;
+mod updates;
 
 use std::{
     net::{IpAddr, SocketAddr},
@@ -26,6 +37,7 @@ use omegaq_core::{
 };
 use tokio::sync::Semaphore;
 
+pub use backup::{Looked, check as check_backup, restore};
 pub use certificate::fingerprint;
 pub use http::{Method, Takes};
 pub use serve::Running;
@@ -34,6 +46,30 @@ pub use serve::Running;
 const PLACES: usize = 48;
 /// The same for those who are not in yet: each takes 19 MiB for a password.
 const DOORS: usize = 8;
+
+/// The file with the server's options, in its folder. The program reads it, and not what is here.
+pub const SETTINGS: &str = "server.conf";
+
+/// Where the backups go.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Where {
+    /// In the server's own folder.
+    #[default]
+    Beside,
+    Folder(PathBuf),
+    /// It makes none.
+    Nowhere,
+}
+
+impl Where {
+    fn folder(&self, beside: &Path) -> Option<PathBuf> {
+        match self {
+            Self::Beside => Some(beside.to_owned()),
+            Self::Folder(folder) => Some(folder.clone()),
+            Self::Nowhere => None,
+        }
+    }
+}
 
 /// How the server is started.
 #[derive(Clone, Debug)]
@@ -51,7 +87,16 @@ pub struct Options {
     pub certificate: Option<(PathBuf, PathBuf)>,
     /// The most bytes of a project that somebody brings.
     pub largest: u64,
+    pub backups: Where,
+    /// So many of them stay.
+    pub keep: usize,
+    /// When they are made, in minutes after midnight, UTC.
+    pub backup_at: u32,
+    /// With less than so many bytes of room on the disk it takes nothing large any more.
+    pub room: u64,
 }
+
+const GB: u64 = 1024 * 1024 * 1024;
 
 impl Options {
     #[must_use]
@@ -63,7 +108,11 @@ impl Options {
             behind_proxy: false,
             names: Vec::new(),
             certificate: None,
-            largest: 2 * 1024 * 1024 * 1024,
+            largest: 2 * GB,
+            backups: Where::Beside,
+            keep: 14,
+            backup_at: 2 * 60,
+            room: 2 * GB,
         }
     }
 }
@@ -75,7 +124,13 @@ pub const PORT: u16 = omegaq_core::wire::PORT;
 pub struct Server {
     pub(crate) options: Options,
     pub(crate) store: store::Store,
+    pub(crate) log: Arc<log::Log>,
+    pub(crate) forgetting: forgetting::Forgetting,
     pub(crate) projects: projects::Projects,
+    pub(crate) library: library::Library,
+    pub(crate) arrivals: building::Arrivals,
+    pub(crate) backups: backup::Backups,
+    since: i64,
     pub(crate) sign_ins: limits::SignIns,
     pub(crate) accounts: limits::Counted<i64>,
     pub(crate) connections: limits::Counted<IpAddr>,
@@ -87,8 +142,14 @@ pub struct Server {
 }
 
 impl Server {
-    /// A place for a file on its way.
+    /// Whether the disk takes something large.
+    fn has_room(&self) -> Result<()> {
+        disk::room(&self.options.data, self.options.room)
+    }
+
+    /// A place for a file on its way, if there is room for one.
     fn arriving(&self) -> Result<PathBuf> {
+        self.has_room()?;
         let name = u128::from_le_bytes(passwords::random()?);
         Ok(self
             .options
@@ -118,7 +179,11 @@ fn open(options: &Options) -> Result<Server> {
     let data = &options.data;
     folder(data)?;
     folder(&data.join("projects"))?;
-    let store = store::Store::open(&data.join("server.db"))?;
+    folder(&data.join("library"))?;
+    let log = Arc::new(log::Log::new(log::folder(data)));
+    let store = store::Store::open(&data.join("server.db")).inspect_err(|e| {
+        log.wrong(&e.to_string());
+    })?;
     // what was on its way when the server ended
     let _ = std::fs::remove_dir_all(data.join("arriving"));
     folder(&data.join("arriving"))?;
@@ -129,7 +194,13 @@ fn open(options: &Options) -> Result<Server> {
         Some(Arc::new(own))
     };
     Ok(Server {
-        projects: projects::Projects::new(data.join("projects")),
+        projects: projects::Projects::new(data.join("projects"), Arc::clone(&log)),
+        log,
+        forgetting: forgetting::Forgetting::default(),
+        library: library::Library::new(data.join("library")),
+        arrivals: building::Arrivals::default(),
+        backups: backup::Backups::new(options),
+        since: store::now(),
         options: options.clone(),
         store,
         sign_ins: limits::SignIns::default(),

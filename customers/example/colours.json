@@ -1,0 +1,12 @@
+{
+  "dark": {
+    "accent": "#F2B155",
+    "on-accent": "#241604",
+    "bg-selected": "#453A2B"
+  },
+  "light": {
+    "accent": "#8A5200",
+    "on-accent": "#FFFFFF",
+    "bg-selected": "#F3E6D2"
+  }
+}

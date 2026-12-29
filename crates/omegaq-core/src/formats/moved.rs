@@ -4,10 +4,13 @@
 //! The rules come from OmegaQ's Java version (its `StructureCheck`).
 
 use super::table::{Grid, Role, Sheet, SheetColumns, Table, letters};
+use serde::{Deserialize, Serialize};
+
 use crate::message::text;
 
 /// Something about the new version that a person should know before it is taken.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Finding {
     pub said: String,
     /// It cannot be read right like this: somebody must say first what the columns are.

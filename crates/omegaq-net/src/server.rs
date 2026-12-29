@@ -175,10 +175,20 @@ fn said(address: &str, mut answer: Response<Body>) -> Result<Hello> {
     if hello.program != "OmegaQ" {
         return Err(none());
     }
-    if hello.version > wire::VERSION {
+    understood(address, hello.version)?;
+    // a server knows best what programs that are older than it have to be able to do
+    if hello.oldest > wire::VERSION {
         return Err(Error::new("server.newer", &[&address]));
     }
     Ok(hello)
+}
+
+/// Whether this program still understands a server of that version. The server says whether it understands this one.
+fn understood(address: &str, version: u32) -> Result<()> {
+    if version < wire::OLDEST {
+        return Err(Error::new("server.older", &[&address]));
+    }
+    Ok(())
 }
 
 /// Asks a server who it is, for the first time. If it has signed its certificate itself, the person has to compare its
@@ -261,7 +271,8 @@ impl Server {
     fn request(&self, method: &Method, path: &str) -> ureq::http::request::Builder {
         let out = Request::builder()
             .method(method)
-            .uri(format!("{}{PLACE}{path}", self.place.address));
+            .uri(format!("{}{PLACE}{path}", self.place.address))
+            .header(wire::SPEAKS, wire::VERSION);
         if self.token.is_empty() {
             return out;
         }
@@ -273,6 +284,10 @@ impl Server {
         answer: std::result::Result<Response<Body>, ureq::Error>,
     ) -> Result<Response<Body>> {
         let mut answer = answer.map_err(|e| away(&self.place.address, &e))?;
+        // it can have been put in the place of another one since the last request
+        let speaks = answer.headers().get(wire::SPEAKS);
+        let speaks = wire::spoken(speaks.and_then(|v| v.to_str().ok()));
+        understood(&self.place.address, speaks)?;
         if answer.status().is_success() {
             return Ok(answer);
         }
@@ -373,9 +388,29 @@ impl Server {
             .request(&Method::POST, path)
             .header("Content-Type", "application/octet-stream")
             .header("Content-Length", size)
+            // the server says no before the file is on its way, and not in the middle of it, when nobody listens
+            .header("Expect", "100-continue")
             .body(from);
         let request = request.map_err(|e| Error::new("server.said", &[&e]))?;
+        // a TM of a million entries takes the server minutes
+        let request = self
+            .agent
+            .configure_request(request)
+            .timeout_recv_response(Some(Duration::from_hours(1)))
+            .build();
         self.read(self.took(self.agent.run(request))?)
+    }
+
+    /// Fetches something small, that is no file here.
+    ///
+    /// # Errors
+    /// When the server is away or says no, or it is larger than `most`.
+    pub fn fetch_bytes(&self, path: &str, most: u64) -> Result<Vec<u8>> {
+        let request = self.request(&Method::GET, path).body(());
+        let request = request.map_err(|e| Error::new("server.said", &[&e]))?;
+        let mut answer = self.took(self.agent.run(request))?;
+        let read = answer.body_mut().with_config().limit(most).read_to_vec();
+        read.map_err(|e| Error::new("server.said", &[&e]))
     }
 
     /// Fetches a file. What is at `to` already stays until all of the new one is there.

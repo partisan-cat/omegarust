@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the core tells people. The words are in `data/texts-en.txt`, never in the code.
 
-use std::{collections::HashMap, fmt, sync::LazyLock};
+use std::{borrow::Cow, collections::HashMap, fmt, sync::LazyLock};
+
+use crate::customer::customer;
 
 /// The texts of a part of the program, from a file with a line for each: `key = text`.
 #[derive(Debug)]
-pub struct Texts(HashMap<&'static str, &'static str>);
+pub struct Texts(HashMap<&'static str, Cow<'static, str>>);
 
-static TEXTS: LazyLock<Texts> = LazyLock::new(|| Texts::read(include_str!("../data/texts-en.txt")));
+static TEXTS: LazyLock<Texts> = LazyLock::new(|| Texts::own(include_str!("../data/texts-en.txt")));
 
 /// A text of the core.
 #[must_use]
@@ -31,9 +33,21 @@ impl Texts {
             file.lines()
                 .filter(|l| !l.starts_with('#'))
                 .filter_map(|l| l.split_once('='))
-                .map(|(k, v)| (k.trim(), v.trim()))
+                .map(|(k, v)| (k.trim(), Cow::Borrowed(v.trim())))
                 .collect(),
         )
+    }
+
+    /// The same as the customer has them whose program this is.
+    #[must_use]
+    pub fn own(file: &'static str) -> Self {
+        let mut all = Self::read(file);
+        if let Some(customer) = customer() {
+            for (key, text) in &mut all.0 {
+                *text = customer.text(key, text).into();
+            }
+        }
+        all
     }
 
     pub fn keys(&self) -> impl Iterator<Item = &str> {
@@ -44,7 +58,7 @@ impl Texts {
     #[must_use]
     pub fn get(&self, key: &str, with: &[&str]) -> String {
         let mut out = String::new();
-        let mut rest = self.0.get(key).copied().unwrap_or(key);
+        let mut rest = self.0.get(key).map_or(key, AsRef::as_ref);
         // one pass, so that a file name with "{1}" in it is not taken for a place
         while let Some(at) = rest.find('{') {
             out.push_str(&rest[..at]);

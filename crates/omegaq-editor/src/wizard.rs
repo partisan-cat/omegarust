@@ -18,6 +18,7 @@ use gpui_kit::{
 use omegaq_core::{
     Language,
     actions::{Action, When},
+    customer::customer,
     files::file_name,
     library::{
         Kind, Library, Made, Making, Pretranslation, Resource, Template, name_of, step_name,
@@ -118,7 +119,10 @@ impl Editor {
         let chosen = self.settings.library.clone();
         Library::new(chosen.unwrap_or_else(|| {
             let documents = dirs::document_dir().or_else(dirs::home_dir);
-            documents.unwrap_or_default().join("OmegaQ Library")
+            let name = customer().map_or("OmegaQ", |c| &c.name);
+            documents
+                .unwrap_or_default()
+                .join(format!("{name} Library"))
         }))
     }
 
@@ -179,6 +183,19 @@ impl Editor {
         self.saving_template = None;
         self.coming = Some(Coming::new(window, cx));
         self.new_files(files, window, cx);
+        // what a customer begins with; the documents know better which languages they have
+        if let Some(mut usual) = customer().and_then(|c| c.project.clone())
+            && let Some(new) = &self.new_project
+        {
+            if !new.source.read(cx).value().is_empty() {
+                usual.source.clear();
+            }
+            if !new.targets.read(cx).value().is_empty() {
+                usual.targets.clear();
+            }
+            usual.name.clear();
+            self.fill_in(usual, window, cx);
+        }
         // what the documents did not say is as in the last project
         if let Some(new) = &self.new_project {
             for (state, last) in [
@@ -300,11 +317,19 @@ impl Editor {
     }
 
     fn take_template(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(new), Some(coming)) = (&mut self.new_project, &mut self.coming) else {
+        let Some(new) = &mut self.new_project else {
             return;
         };
         new.deleting = false;
         let Some(template) = new.templates.iter().find(|t| t.name == name).cloned() else {
+            return;
+        };
+        self.fill_in(template, window, cx);
+    }
+
+    /// Fills in what a template says.
+    fn fill_in(&mut self, template: Template, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(new), Some(coming)) = (&mut self.new_project, &mut self.coming) else {
             return;
         };
         let mut set = |state: &Entity<InputState>, text: &str| {

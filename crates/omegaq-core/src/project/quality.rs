@@ -2,11 +2,11 @@
 //! What a project has to do with terms and QA: its term bases, what is checked in it, and which findings somebody said
 //! are right as they are.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rusqlite::{OptionalExtension as _, params};
 
-use super::{Attached, DocumentId, Project, SegmentId, now, person_id};
+use super::{Aside, Attached, DocumentId, Project, SegmentId, now, person_id};
 use crate::{
     Error, Language, Result, Text,
     limits::Limits,
@@ -130,6 +130,21 @@ impl Project {
     }
 
     pub(crate) fn set_value(&mut self, key: &str, value: &str) -> Result<()> {
+        self.may_set(key)?;
+        let shared = self.may_manage(key);
+        if shared && self.value(key)?.as_deref() == Some(value) {
+            // nothing for the server
+            return Ok(());
+        }
+        self.write_value(key, value)?;
+        if shared {
+            self.note_changed(key)?;
+        }
+        Ok(())
+    }
+
+    /// Whoever calls it knows that it may be.
+    pub(super) fn write_value(&mut self, key: &str, value: &str) -> Result<()> {
         self.db.execute(
             "INSERT INTO project VALUES (?, ?) ON CONFLICT DO UPDATE SET value = excluded.value",
             [key, value],
@@ -240,10 +255,19 @@ impl Project {
         ignored: bool,
     ) -> Result<()> {
         let language = self.target(language)?;
+        let mut said = Vec::new();
         let tx = self.db.savepoint()?;
         let person = person_id(&tx, &self.person)?;
         for (f, target) in findings {
             let (what, mark) = (f.check.name(), mark(*target));
+            let finding = (what.to_owned(), f.detail.clone(), mark);
+            said.push((
+                f.segment,
+                Aside::Ignored {
+                    finding,
+                    on: ignored,
+                },
+            ));
             if ignored {
                 tx.prepare_cached("INSERT OR IGNORE INTO qa_ignored VALUES (?, ?, ?, ?, ?, ?, ?)")?
                     .execute(params![
@@ -264,7 +288,7 @@ impl Project {
             }
         }
         tx.commit()?;
-        Ok(())
+        self.note_asides(said)
     }
 
     /// Ignores a kind of warning, [`Finding::kind`], in the whole project; or does not any more.
@@ -278,8 +302,14 @@ impl Project {
         } else {
             kinds.remove(kind);
         }
-        let mut kinds: Vec<String> = kinds.into_iter().collect();
-        kinds.sort_unstable();
+        self.set_ignored_kinds(language, kinds.into_iter().collect())
+    }
+
+    pub(super) fn set_ignored_kinds(
+        &mut self,
+        language: &Language,
+        kinds: BTreeSet<String>,
+    ) -> Result<()> {
         let json = serde_json::to_string(&kinds).unwrap_or_default();
         self.set_value(&format!("qa.kinds.{language}"), &json)
     }

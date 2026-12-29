@@ -2,7 +2,7 @@
 //! The views of a project: segments of several documents as one list. The segments stay in their documents; a view has
 //! only their ids. Each person sees their own.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, params};
 
@@ -167,6 +167,24 @@ impl Project {
             "SELECT segment FROM translations WHERE language = ? AND by{by} IS NOT NULL"
         ))?;
         let rows = q.query_map([self.target(language)?], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The segments that somebody has translated or confirmed in a language: whether there is a text, and which steps have
+    /// confirmed it. Without reading the segments themselves, which takes long in a large project.
+    ///
+    /// # Errors
+    /// When the language is not of the project, or the file cannot be read.
+    pub fn standing(&self, language: &Language) -> Result<HashMap<SegmentId, (bool, [bool; 3])>> {
+        let mut q = self.db.prepare_cached(
+            "SELECT segment, coalesce(draft, text), by1 IS NOT NULL, by2 IS NOT NULL, by3 IS NOT NULL \
+             FROM translations WHERE language = ?",
+        )?;
+        let rows = q.query_map([self.target(language)?], |r| {
+            let text = r.get_ref(1)?.as_str_or_null()?;
+            let has_text = text.is_some_and(|t| !t.trim().is_empty());
+            Ok((r.get(0)?, (has_text, [r.get(2)?, r.get(3)?, r.get(4)?])))
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }

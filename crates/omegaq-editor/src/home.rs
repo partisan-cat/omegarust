@@ -2,8 +2,6 @@
 //! The page of the project: how far each language and each document is, languages to add, and documents to rename,
 //! take out and put back.
 
-use std::collections::HashMap;
-
 use gpui_kit::{
     component::{
         Disableable as _, Sizable as _,
@@ -17,7 +15,8 @@ use gpui_kit::{
 use omegaq_core::{
     Language,
     library::{Making, Template},
-    project::{Choices, Details, DocumentId, Growth, Removed, Stand},
+    project::{Choices, Details, DocumentId, Growth, Stand},
+    wire::{Build, Inventory},
 };
 
 use crate::{
@@ -42,10 +41,7 @@ enum Sure {
 pub struct HomePage {
     /// Whose documents are listed.
     language: Language,
-    stands: Vec<(Language, HashMap<DocumentId, Stand>)>,
-    removed: Vec<Removed>,
-    /// Documents that have earlier versions.
-    versions: Vec<DocumentId>,
+    all: Inventory,
     adding: Entity<InputState>,
     /// New languages get a TM and a term base each.
     with_resources: bool,
@@ -119,9 +115,7 @@ impl Editor {
             deadline,
             growth: None,
             language,
-            stands: Vec::new(),
-            removed: Vec::new(),
-            versions: Vec::new(),
+            all: Inventory::default(),
             adding,
             with_resources: self.settings.new_tms.new || self.settings.new_terms.new,
             details,
@@ -129,7 +123,7 @@ impl Editor {
             renaming: None,
             sure: None,
         });
-        self.renew_home(cx);
+        self.renew_home(window, cx);
     }
 
     fn keep_details(&mut self, cx: &mut Context<Self>) {
@@ -150,26 +144,27 @@ impl Editor {
     }
 
     /// Reads again how far everything is.
-    fn renew_home(&mut self, cx: &mut Context<Self>) {
+    pub fn renew_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(o), Some(home)) = (&mut self.open, &mut self.home) else {
             return;
         };
-        let read = o
-            .work
-            .stands()
-            .and_then(|stands| Ok((stands, o.work.removed()?)))
-            .and_then(|read| o.work.count_words().map(|()| read));
-        let growth = o.work.overview().ok().map(|o| o.growth);
-        let documents = o.work.documents().iter().map(|d| d.id);
-        let some = |d: &DocumentId| o.work.versions(*d).is_ok_and(|v| !v.is_empty());
-        let versions = documents.filter(some).collect();
         home.sure = None;
         home.renaming = None;
-        if let Some((stands, removed)) = self.tell(read, cx)
+        if self.link.is_some() {
+            let then = |this: &mut Self, all, _: &mut Window, cx: &mut Context<Self>| {
+                if let Some(home) = &mut this.home {
+                    home.all = all;
+                }
+                cx.notify();
+            };
+            return self.with_inventory(then, window, cx);
+        }
+        let read = o.work.inventory();
+        let growth = o.work.overview().ok().map(|o| o.growth);
+        if let Some(all) = self.tell(read, cx)
             && let Some(home) = &mut self.home
         {
-            (home.stands, home.removed) = (stands, removed);
-            home.versions = versions;
+            home.all = all;
             home.growth = growth;
         }
         cx.notify();
@@ -192,7 +187,7 @@ impl Editor {
         }
         self.rows_changed(Some(0), window, cx);
         self.load_matches(cx);
-        self.renew_home(cx);
+        self.renew_home(window, cx);
     }
 
     fn add_languages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -200,7 +195,18 @@ impl Editor {
             return;
         };
         let state = home.adding.clone();
-        let done = languages(&state.read(cx).value()).and_then(|all| o.work.add_languages(&all));
+        let asked = languages(&state.read(cx).value());
+        if self.link.is_some() {
+            let with = home.with_resources;
+            return match self.tell(asked, cx) {
+                Some(all) if all.is_empty() => {
+                    self.say_bad(t("project.languages.none"), cx);
+                }
+                Some(all) => self.add_languages_there(all, with, window, cx),
+                None => {}
+            };
+        }
+        let done = asked.and_then(|all| o.work.add_languages(&all));
         let Some(added) = self.tell(done, cx) else {
             return;
         };
@@ -244,12 +250,23 @@ impl Editor {
                 wrong = done.wrong;
             }
         }
-        if let Some(home) = &mut self.home {
-            home.language = first.language.clone();
-        }
-        state.update(cx, |s, cx| s.set_value("", window, cx));
-        self.renew_home(cx);
+        self.languages_added(Some(first.language.clone()), window, cx);
         self.say_all(said, &wrong, cx);
+    }
+
+    /// Shows the documents in a language that is new.
+    pub fn languages_added(
+        &mut self,
+        first: Option<Language>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(home) = &mut self.home {
+            home.language = first.unwrap_or_else(|| home.language.clone());
+            let state = home.adding.clone();
+            state.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        self.renew_home(window, cx);
     }
 
     fn begin_renaming_document(
@@ -258,9 +275,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let documents = self.open.as_ref().map(|o| o.work.documents());
-        let old = documents.and_then(|all| all.iter().find(|d| d.id == id));
-        let (Some(old), Some(home)) = (old.map(|d| d.name.clone()), &mut self.home) else {
+        let all = self.home.as_ref().map(|h| &h.all.documents);
+        let old = all.and_then(|all| all.iter().find(|(d, _)| *d == id));
+        let (Some(old), Some(home)) = (old.map(|(_, name)| name.clone()), &mut self.home) else {
             return;
         };
         let state = cx.new(|cx| InputState::new(window, cx).default_value(old));
@@ -271,6 +288,10 @@ impl Editor {
             move |this, state, e: &InputEvent, window, cx| match e {
                 InputEvent::PressEnter { .. } => {
                     let name = state.read(cx).value().to_string();
+                    if this.link.is_some() {
+                        let build = Build::Rename { document: id, name };
+                        return this.change_there(build, window, cx);
+                    }
                     let Some(o) = &mut this.open else {
                         return;
                     };
@@ -303,6 +324,13 @@ impl Editor {
             return cx.notify();
         }
         home.sure = None;
+        if self.link.is_some() {
+            let build = match sure {
+                Sure::Remove(document) => Build::Remove { document },
+                Sure::Delete(document) => Build::Delete { document },
+            };
+            return self.change_there(build, window, cx);
+        }
         match sure {
             Sure::Remove(id) => {
                 let done = o.work.remove_document(id);
@@ -313,12 +341,15 @@ impl Editor {
             Sure::Delete(id) => {
                 let done = o.work.delete_document(id);
                 self.tell(done, cx);
-                self.renew_home(cx);
+                self.renew_home(window, cx);
             }
         }
     }
 
     fn put_back(&mut self, id: DocumentId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.link.is_some() {
+            return self.change_there(Build::PutBack { document: id }, window, cx);
+        }
         let Some(o) = &mut self.open else {
             return;
         };
@@ -335,7 +366,10 @@ impl Editor {
             return div().into_any_element();
         };
         let source = language(o.work.source_language().code());
-        let about = tw("project.about", &[&source, &o.work.path().display()]);
+        let about = match &self.link {
+            Some(link) => tw("project.about.there", &[&source, &link.server]),
+            None => tw("project.about", &[&source, &o.work.path().display()]),
+        };
         let keys = ["client", "subject", "domain", "description"];
         let details = home.details.iter().zip(keys).map(|(state, key)| {
             let name = t(&format!("details.{key}"));
@@ -345,16 +379,12 @@ impl Editor {
                 .child(Input::new(state).small().aria_label(name))
         });
         let details: Vec<_> = details.collect();
-        let mut parts = vec![
-            div()
-                .pt_2()
-                .flex()
-                .gap_3()
-                .children(details)
-                .into_any_element(),
-            self.deadline_part(home, cx),
-            self.heading(t("project.languages")).into_any_element(),
-        ];
+        let here = self.link.is_none();
+        let mut parts = Vec::new();
+        let details = div().pt_2().flex().gap_3().children(details);
+        parts.push(details.into_any_element());
+        parts.push(self.deadline_part(home, cx));
+        parts.push(self.heading(t("project.languages")).into_any_element());
         parts.extend(self.languages_part(home, cx));
         let name = language(home.language.code());
         parts.push(
@@ -388,6 +418,12 @@ impl Editor {
                 .into_any_element(),
         );
         parts.push(self.hint(t("roles.lqa.help")).into_any_element());
+        if !here {
+            // a template of it would name files that are the server's
+            return self
+                .framed_page(o.work.name().to_owned(), about, parts, cx)
+                .into_any_element();
+        }
         parts.push(self.heading(t("template.title")).into_any_element());
         parts.push(
             self.hint(t("project.template.help"))
@@ -443,11 +479,11 @@ impl Editor {
                     Button::new("count-from-now")
                         .small()
                         .label(t("growth.from_now"))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(o) = &mut this.open {
                                 let done = o.work.count_from_now();
                                 this.tell(done, cx);
-                                this.renew_home(cx);
+                                this.renew_home(window, cx);
                             }
                         })),
                 )
@@ -492,20 +528,16 @@ impl Editor {
     }
 
     fn languages_part(&self, home: &HomePage, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(o) = &self.open else {
-            return Vec::new();
-        };
         let look = self.look;
-        let documents = o.work.documents();
+        let there = |id: &DocumentId| home.all.documents.iter().any(|(d, _)| d == id);
         let mut out = vec![self.home_heads(String::new())];
-        for (i, (l, stands)) in home.stands.iter().enumerate() {
+        for (i, in_language) in home.all.languages.iter().enumerate() {
+            let l = &in_language.language;
             let mut all = Stand::default();
-            let of = documents.iter().filter_map(|d| stands.get(&d.id));
-            of.for_each(|s| all.add(s));
-            let words = documents
-                .iter()
-                .map(|d| o.work.words_of(l, d.id))
-                .sum::<usize>();
+            let of = in_language.stands.iter().filter(|(d, _)| there(d));
+            of.for_each(|(_, s)| all.add(s));
+            let of = in_language.words.iter().filter(|(d, _)| there(d));
+            let words = of.map(|(_, n)| n).sum::<usize>();
             let chosen = *l == home.language;
             let code = l.clone();
             let name = div()
@@ -588,11 +620,14 @@ impl Editor {
             return Vec::new();
         };
         let look = self.look;
-        let stands = home.stands.iter().find(|(l, _)| *l == home.language);
+        let all = &home.all.languages;
+        let now = all.iter().find(|l| l.language == home.language);
         let mut out = vec![self.home_heads(String::new())];
-        for (i, d) in o.work.documents().iter().enumerate() {
-            let id = d.id;
-            let stand = stands.and_then(|(_, s)| s.get(&id)).copied();
+        for (i, (id, called)) in home.all.documents.iter().enumerate() {
+            let id = *id;
+            let stand = now.and_then(|l| l.stands.iter().find(|(d, _)| *d == id));
+            let words = now.and_then(|l| l.words.iter().find(|(d, _)| *d == id));
+            let place = o.work.documents().iter().position(|d| d.id == id);
             let naming = home.renaming.as_ref().filter(|(n, ..)| *n == id);
             let sure = home.sure == Some(Sure::Remove(id));
             let small = |name: &'static str, key: &str| {
@@ -608,11 +643,14 @@ impl Editor {
                     div()
                         .id(("home-document", i))
                         .role(gpui_kit::Role::Button)
-                        .aria_label(tw("project.open", &[&d.name]))
+                        .aria_label(tw("project.open", &[called]))
                         .cursor_pointer()
                         .hover(|d| d.text_color(look.accent))
-                        .child(d.name.clone())
+                        .child(called.clone())
                         .on_click(cx.listener(move |this, _, window, cx| {
+                            if this.link.is_some() {
+                                return this.go_there(id, to.clone(), window, cx);
+                            }
                             this.page = Page::Grid;
                             this.home = None;
                             this.show_document(i, to.clone(), window, cx);
@@ -639,10 +677,13 @@ impl Editor {
                             )))
                             .child(small("home-slices", "project.slices").on_click(cx.listener(
                                 move |this, _, window, cx| {
-                                    this.cut_document(Some(i), window, cx);
+                                    if place.is_none() {
+                                        return this.say_bad(t("building.open_first"), cx);
+                                    }
+                                    this.cut_document(place, window, cx);
                                 },
                             )))
-                            .when(home.versions.contains(&id), |d| {
+                            .when(home.all.versions.iter().any(|(d, _)| *d == id), |d| {
                                 d.child(small("home-versions", "project.versions").on_click(
                                     cx.listener(move |this, _, window, cx| {
                                         this.show_versions(id, window, cx);
@@ -669,8 +710,8 @@ impl Editor {
                 })
                 .into_any_element();
             let cells = cells(
-                &stand.unwrap_or_default(),
-                o.work.words_of(&home.language, id),
+                &stand.map(|(_, s)| *s).unwrap_or_default(),
+                words.map_or(0, |(_, n)| *n),
             );
             out.push(self.home_line(first, cells).into_any_element());
         }
@@ -692,7 +733,7 @@ impl Editor {
     }
 
     fn removed_part(&self, home: &HomePage, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        if home.removed.is_empty() {
+        if home.all.removed.is_empty() {
             return Vec::new();
         }
         let look = self.look;
@@ -700,7 +741,7 @@ impl Editor {
             self.heading(t("project.removed")).into_any_element(),
             self.hint(t("project.removed.help")).into_any_element(),
         ];
-        for (i, d) in home.removed.iter().enumerate() {
+        for (i, d) in home.all.removed.iter().enumerate() {
             let id = d.id;
             let sure = home.sure == Some(Sure::Delete(id));
             let key = if sure {

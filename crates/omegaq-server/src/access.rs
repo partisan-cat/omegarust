@@ -13,7 +13,7 @@ use omegaq_core::{
 };
 
 /// How much of a document somebody sees.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Reach {
     All,
     Slices(BTreeSet<String>),
@@ -52,6 +52,13 @@ fn is_at(a: &Assignment, place: Place<'_>) -> bool {
 /// It is about this slice, or about all of the document.
 fn covers(a: &Assignment, slice: Option<&str>) -> bool {
     a.slice.is_none() || a.slice.as_deref() == slice
+}
+
+/// Both are about some of the same segments.
+fn touch(a: &Assignment, b: &Assignment) -> bool {
+    let documents = a.document.is_none() || b.document.is_none() || a.document == b.document;
+    let slices = a.slice.is_none() || b.slice.is_none() || a.slice == b.slice;
+    a.language == b.language && documents && slices
 }
 
 impl<'a> Ground<'a> {
@@ -161,6 +168,44 @@ impl<'a> Ground<'a> {
         }
     }
 
+    /// As what the person may join and split a segment.
+    ///
+    /// # Errors
+    /// When they may not, or not now.
+    pub fn cuts(
+        &self,
+        place: Place<'_>,
+        slice: Option<&str>,
+        wanted: Option<Part>,
+    ) -> Result<Part> {
+        if !self.manages() && !self.team.rules.all_cut {
+            return Err(Error::new("server.cuts_by_manager", &[]));
+        }
+        self.edits(place, slice, wanted)
+    }
+
+    /// As what the person says what becomes of an LQA error. LQA comes after all others, so it does not matter whether
+    /// they have delivered.
+    ///
+    /// # Errors
+    /// When they are nothing there.
+    pub fn answers(
+        &self,
+        place: Place<'_>,
+        slice: Option<&str>,
+        wanted: Option<Part>,
+    ) -> Result<Part> {
+        if self.manages() {
+            return Ok(wanted.unwrap_or(Part::Translator));
+        }
+        let own = self
+            .own()
+            .filter(|a| is_at(a, place) && covers(a, slice))
+            .map(|a| a.part)
+            .filter(|p| wanted.is_none_or(|w| *p == w));
+        own.min().ok_or_else(|| Error::new("server.not_yours", &[]))
+    }
+
     /// Whether the work of an assignment may be handed in now. A manager may do it for anybody.
     ///
     /// # Errors
@@ -172,20 +217,33 @@ impl<'a> Ground<'a> {
         if a.delivered.is_some() {
             return Err(Error::new("server.delivered", &[]));
         }
-        let touches = |b: &Assignment| {
-            let documents =
-                a.document.is_none() || b.document.is_none() || a.document == b.document;
-            let slices = a.slice.is_none() || b.slice.is_none() || a.slice == b.slice;
-            a.language == b.language && documents && slices
-        };
         let earlier = self
             .team
             .assignments
             .iter()
-            .filter(|b| b.delivered.is_none() && b.part < a.part && touches(b))
+            .filter(|b| b.delivered.is_none() && b.part < a.part && touch(a, b))
             .map(|b| b.part)
             .min();
         earlier.map_or(Ok(()), |turn| Err(waits(Some(turn))))
+    }
+
+    /// Whether an assignment that was handed in may be opened again: by whoever handed it in, or by a manager. Not after
+    /// somebody has handed in a later step of it, which was made from this one.
+    ///
+    /// # Errors
+    /// When it may not.
+    pub fn takes_back(&self, a: &Assignment) -> Result<()> {
+        if !self.manages() && !self.own().any(|own| own.id == a.id) {
+            return Err(Error::new("server.not_yours", &[]));
+        }
+        if a.delivered.is_none() {
+            return Err(Error::new("server.not_delivered", &[]));
+        }
+        let mut all = self.team.assignments.iter();
+        if all.any(|b| b.delivered.is_some() && b.part > a.part && touch(a, b)) {
+            return Err(Error::new("server.delivered_later", &[]));
+        }
+        Ok(())
     }
 }
 

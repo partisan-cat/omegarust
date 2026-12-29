@@ -73,14 +73,15 @@ pub(super) fn read(bytes: &[u8], options: &Options) -> Result<Vec<Unit>> {
 
 pub(super) fn write(bytes: &[u8], options: &Options, changes: &Changes) -> Result<Vec<u8>> {
     let (file, units) = scan(bytes, options)?;
+    let crlf = |s: &str| s.contains("\r\n");
+    let all_crlf = crlf(&file.text);
     let edits = units
         .into_iter()
         .filter_map(|(unit, place)| {
             let new = replaced(&unit, changes)?.written();
             let old = &file.text[place.clone()];
             // its line ends, else those of the file
-            let crlf = |s: &str| s.contains("\r\n");
-            let new = if crlf(old) || !old.contains('\n') && crlf(&file.text) {
+            let new = if crlf(old) || !old.contains('\n') && all_crlf {
                 new.replace('\n', "\r\n")
             } else {
                 new

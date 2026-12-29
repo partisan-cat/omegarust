@@ -13,7 +13,7 @@ use crate::{
 const KEY: &str = "track";
 
 /// How the project file names a step.
-fn name(step: Step) -> &'static str {
+pub(super) fn name(step: Step) -> &'static str {
     match step {
         Step::Translator => "translator",
         Step::Reviewer1 => "reviewer1",

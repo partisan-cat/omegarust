@@ -210,6 +210,31 @@ impl Library {
         Ok(out)
     }
 
+    /// Every file of a kind: those in use, their earlier versions, and those that were deleted.
+    pub(crate) fn every_file(&self, kind: Kind) -> Result<Vec<PathBuf>> {
+        let mut out = Vec::new();
+        for folder in [
+            self.folder(kind),
+            self.versions_folder(kind),
+            self.deleted_folder(kind),
+        ] {
+            out.extend(files_of(&folder)?.into_iter().filter(|f| kind.is(f)));
+        }
+        Ok(out)
+    }
+
+    /// Every file that says something about them.
+    pub(crate) fn descriptions(&self) -> Result<Vec<PathBuf>> {
+        let mut out = vec![self.log_file()];
+        for kind in [Kind::Tm, Kind::Terms] {
+            for file in self.every_file(kind)? {
+                out.push(described(&file));
+            }
+        }
+        out.retain(|f| f.is_file());
+        Ok(out)
+    }
+
     fn versions_folder(&self, kind: Kind) -> PathBuf {
         self.root.join("history").join(kind.folder())
     }

@@ -17,7 +17,7 @@ use gpui_kit::{
     component::{Sizable as _, button::Button},
     *,
 };
-use omegaq_core::{Result, files::write_whole, queries::Service};
+use omegaq_core::{Result, customer::customer, files::write_whole, queries::Service};
 use omegaq_net::{Account, Client, SignIn, Who};
 
 use crate::{
@@ -43,7 +43,10 @@ fn short(service: Service) -> &'static str {
 }
 
 fn store(service: Service, piece: usize) -> String {
-    let name = short(service);
+    let mut name = short(service).to_owned();
+    if let Some(customer) = customer() {
+        name = format!("{}:{name}", customer.id);
+    }
     if piece == 0 {
         format!("omegaq:{name}")
     } else {

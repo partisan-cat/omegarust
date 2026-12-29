@@ -2,7 +2,7 @@
 //! The screenshots of segments. They are in a folder (of a cloud, as its program shows it on this computer), on the web,
 //! or in an Excel file; the project only knows which ones belong to which segment.
 
-mod connect;
+pub(crate) mod connect;
 mod folder;
 mod here;
 
@@ -11,7 +11,7 @@ use std::{collections::HashSet, path::Path};
 use serde::{Deserialize, Serialize};
 
 pub use connect::{ByHand, From, Shot, Shots, Source, connect};
-pub use folder::{Folder, is_picture, name_for};
+pub use folder::{Folder, is_inside, is_picture, name_for};
 pub use here::{Moved, here, moved};
 
 use crate::{

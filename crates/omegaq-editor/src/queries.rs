@@ -108,6 +108,8 @@ pub struct Queries {
     cloud: Option<Cloud>,
     /// Somebody has to sign in before it can be read.
     pub sign_in: bool,
+    /// The file is not on this computer, or not there.
+    lost: bool,
     stamp: Option<Stamp>,
     /// What was read last: the pictures are in it.
     read: Option<Sheet>,
@@ -145,6 +147,7 @@ impl Default for Queries {
             path: None,
             cloud: None,
             sign_in: false,
+            lost: false,
             stamp: None,
             read: None,
             all: Vec::new(),
@@ -222,6 +225,7 @@ impl Queries {
 
     fn failed(&mut self, e: &Error) {
         self.sign_in = needs_sign_in(e);
+        self.lost = self.path.as_ref().is_some_and(|p| !p.is_file());
         self.wrong = Some(e.to_string());
     }
 
@@ -418,7 +422,7 @@ impl Editor {
                         Ok((all, sheet, stamp)) => {
                             o.queries.stamp = stamp;
                             o.queries.read = Some(sheet);
-                            o.queries.wrong = None;
+                            (o.queries.wrong, o.queries.lost) = (None, false);
                             this.take_queries(all, cx);
                         }
                         // while somebody writes it, it is not there for a moment: what was read stays
@@ -626,7 +630,7 @@ impl Editor {
 
     pub fn ask_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let question = self.question.read(cx).value().trim().to_owned();
-        let person = self.settings.person();
+        let person = self.person_here();
         self.save_typed(cx);
         let Some(o) = &mut self.open else {
             return;
@@ -885,6 +889,13 @@ impl Editor {
             )
     }
 
+    fn find_sheet_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("queries-lost")
+            .xsmall()
+            .label(t("queries.lost"))
+            .on_click(cx.listener(|this, _, window, cx| this.find_query_sheet(window, cx)))
+    }
+
     pub fn queries_here(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let look = self.look;
         let Some(o) = &self.open else {
@@ -894,6 +905,9 @@ impl Editor {
         let mut out: Vec<AnyElement> = Vec::new();
         if q.sheet.is_none() {
             out.push(self.hint(t("queries.none")).into_any_element());
+            if !self.manages() {
+                return out;
+            }
             out.push(
                 div()
                     .pt_1()
@@ -929,6 +943,10 @@ impl Editor {
                     .child(self.sign_in_button(cx))
                     .into_any_element(),
             );
+        }
+        if q.lost {
+            let button = self.find_sheet_button(cx);
+            out.push(div().pb_1().flex().child(button).into_any_element());
         }
         for i in segment.map(|s| q.here(s)).unwrap_or_default() {
             if *i < q.all.len() {
@@ -986,14 +1004,14 @@ impl Editor {
                         .label(t("queries.again"))
                         .on_click(cx.listener(|this, _, _, cx| this.look_at_queries(true, cx))),
                 )
-                .child(
+                .children(self.manages().then(|| {
                     Button::new("queries-sheet")
                         .small()
                         .label(Command::QuerySheet.short())
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_query_window(For::Project, window, cx);
-                        })),
-                )
+                        }))
+                }))
                 .child(
                     div()
                         .flex_1()
@@ -1007,6 +1025,10 @@ impl Editor {
         if let Some(wrong) = &q.wrong {
             let said = div().pt_1().text_color(look.error).child(wrong.clone());
             parts.push(said.into_any_element());
+        }
+        if q.lost {
+            let button = self.find_sheet_button(cx);
+            parts.push(div().pt_1().flex().child(button).into_any_element());
         }
         let here = o.work.get(o.active);
         let number = here.map(|_| o.work.number(o.active));
@@ -1104,6 +1126,16 @@ impl Editor {
             self.go_to_segment(document, segment, window, cx);
         }
         self.show_queries(cx);
+    }
+
+    /// Which queries people have connected, when somebody else has done it.
+    pub fn take_linked(&mut self, linked: HashMap<String, SegmentId>, cx: &mut Context<Self>) {
+        if let Some(o) = &mut self.open
+            && o.queries.linked != linked
+        {
+            o.queries.linked = linked;
+            self.connect_queries(cx);
+        }
     }
 
     /// Says that a query is about the open segment.

@@ -246,7 +246,7 @@ impl Project {
     pub fn comments(&self, id: SegmentId, language: &Language) -> Result<Vec<Comment>> {
         let mut q = self.db.prepare_cached(
             "SELECT c.at, coalesce(p.name, ''), c.text FROM comments c LEFT JOIN people p ON p.id = c.person \
-             WHERE c.segment = ? AND c.language = ? ORDER BY c.id",
+             WHERE c.segment = ? AND c.language = ? ORDER BY c.id < 0, abs(c.id)",
         )?;
         let rows = q.query_map(params![id, self.target(language)?], |r| {
             Ok(Comment {
@@ -263,9 +263,9 @@ impl Project {
     /// # Errors
     /// When the language is not of the project, or the file cannot be read.
     pub fn all_comments(&self, language: &Language) -> Result<HashMap<SegmentId, Vec<String>>> {
-        let mut q = self
-            .db
-            .prepare_cached("SELECT segment, text FROM comments WHERE language = ? ORDER BY id")?;
+        let mut q = self.db.prepare_cached(
+            "SELECT segment, text FROM comments WHERE language = ? ORDER BY id < 0, abs(id)",
+        )?;
         let mut rows = q.query([self.target(language)?])?;
         let mut out: HashMap<SegmentId, Vec<String>> = HashMap::new();
         while let Some(r) = rows.next()? {

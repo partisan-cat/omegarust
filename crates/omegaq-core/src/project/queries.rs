@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The query sheet of a project: which one it is, what has been seen of it, and what waits to be written in it.
 
-use std::collections::HashMap;
-
-use super::{Project, SegmentId};
+use super::Project;
 use crate::{
     Result,
     queries::{Asked, QuerySheet, Seen},
@@ -12,7 +10,6 @@ use crate::{
 const SHEET: &str = "queries";
 const WAITING: &str = "queries_waiting";
 const SEEN: &str = "queries_seen";
-const LINKED: &str = "queries_linked";
 
 impl Project {
     /// The query sheet, if somebody said which one it is.
@@ -46,23 +43,6 @@ impl Project {
     pub fn set_waiting_queries(&mut self, all: &[Asked]) -> Result<()> {
         let written = serde_json::to_string(all).unwrap_or_default();
         self.set_value(WAITING, &written)
-    }
-
-    /// The segments of queries that a person connected, by [`crate::queries::Query::key`].
-    ///
-    /// # Errors
-    /// When the file cannot be read.
-    pub fn linked_queries(&self) -> Result<HashMap<String, SegmentId>> {
-        let kept = self.value(LINKED)?;
-        let read = kept.and_then(|v| serde_json::from_str(&v).ok());
-        Ok(read.unwrap_or_default())
-    }
-
-    /// # Errors
-    /// When the file cannot be written.
-    pub fn set_linked_queries(&mut self, all: &HashMap<String, SegmentId>) -> Result<()> {
-        let written = serde_json::to_string(all).unwrap_or_default();
-        self.set_value(LINKED, &written)
     }
 
     /// What was seen of each query the last time; `None`: the sheet was never read here.

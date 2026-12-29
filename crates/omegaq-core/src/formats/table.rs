@@ -4,7 +4,10 @@
 //!
 //! The rules come from OmegaQ's Java version (its Multilingual filter).
 
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    ops::Range,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -623,7 +626,10 @@ fn delimited_grid(d: &Delimited) -> Grid {
 
 fn delimited_with(d: &Delimited, new: &[Write]) -> Result<Vec<u8>> {
     let text = d.file.text.as_str();
+    let crlf = text.contains("\r\n");
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    // the first edit that ends at a place
+    let mut ends: HashMap<usize, usize> = HashMap::new();
     for w in new {
         let Some(row) = usize::try_from(w.row).ok().and_then(|r| d.rows.get(r)) else {
             continue;
@@ -632,7 +638,6 @@ fn delimited_with(d: &Delimited, new: &[Write]) -> Result<Vec<u8>> {
         let old = row.get(column).map(|(r, _)| r.clone());
         let quoted = old.clone().is_some_and(|r| text[r].starts_with('"'))
             || w.text.contains([d.separator, '"', '\n', '\r']);
-        let crlf = text.contains("\r\n");
         let value = if crlf && old.clone().is_some_and(|r| text[r].contains("\r\n")) {
             w.text.replace('\n', "\r\n")
         } else {
@@ -644,22 +649,29 @@ fn delimited_with(d: &Delimited, new: &[Write]) -> Result<Vec<u8>> {
             value
         };
         match old {
-            Some(r) => edits.push((r, value)),
+            Some(r) => {
+                ends.entry(r.end).or_insert(edits.len());
+                edits.push((r, value));
+            }
             None => {
                 let end = row.last().map_or(0, |(r, _)| r.end);
                 let more = column + 1 - row.len();
                 let before = d.separator.to_string().repeat(more);
                 // two new ones, or one after a cell that is written too
-                match edits.iter_mut().find(|(r, _)| r.end == end) {
+                match ends.get(&end).and_then(|i| edits.get_mut(*i)) {
                     Some((_, s)) => s.push_str(&(before + &value)),
-                    None => edits.push((end..end, before + &value)),
+                    None => {
+                        ends.insert(end, edits.len());
+                        edits.push((end..end, before + &value));
+                    }
                 }
             }
         }
     }
     // what is written now could be taken for its other half
+    let written: HashSet<Range<usize>> = edits.iter().map(|(r, _)| r.clone()).collect();
     for half in d.halves.iter().filter(|_| !new.is_empty()) {
-        if !edits.iter().any(|(r, _)| r == half) {
+        if !written.contains(half) {
             let value = text[half.clone()].replace('"', "\"\"");
             edits.push((half.clone(), format!("\"{value}\"")));
         }

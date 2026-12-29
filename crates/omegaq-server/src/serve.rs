@@ -21,7 +21,7 @@ use tokio::{
 use tokio_rustls::TlsAcceptor;
 use tower_service::Service;
 
-use crate::{Options, Server, certificate, http, limits::network, open};
+use crate::{Options, Server, certificate, forgetting, http, limits::network, open};
 
 /// The most connections, and the most of them from one address.
 pub const CONNECTIONS: u32 = 900;
@@ -29,6 +29,8 @@ const FROM_ADDRESS: usize = 300;
 /// How long a connection may take to say what it wants, also between two requests.
 const HEADERS_TIME: Duration = Duration::from_secs(15);
 const HEADERS: usize = 64;
+/// How often it looks whether it is time for a backup.
+const LOOK: Duration = Duration::from_mins(1);
 const HEADERS_SIZE: usize = 32 * 1024;
 
 /// A server that runs.
@@ -109,7 +111,7 @@ async fn connect(
                 talk(&server, peer, stream, stop).await;
             }
         }
-        Err(e) => eprintln!("{e}"),
+        Err(e) => server.log.wrong(&e.to_string()),
     }
 }
 
@@ -158,6 +160,27 @@ async fn listen(
     }
 }
 
+/// Makes the backups, beside everything else.
+async fn keep(server: Arc<Server>, mut stop: watch::Receiver<bool>) {
+    // not at once: whoever starts the server first wants to use it
+    let begin = tokio::time::Instant::now() + LOOK;
+    let mut time = tokio::time::interval_at(begin, LOOK);
+    loop {
+        tokio::select! {
+            _ = stop.changed() => return,
+            _ = time.tick() => {}
+            () = server.backups.wake.notified() => {}
+        }
+        let own = Arc::clone(&server);
+        let work = move || {
+            // first, so that the name is in no new backup
+            forgetting::work(&own);
+            own.backups.work(&own);
+        };
+        let _ = tokio::task::spawn_blocking(work).await;
+    }
+}
+
 impl Running {
     /// Starts a server. It runs until [`Self::stop`], or until this goes.
     ///
@@ -182,7 +205,12 @@ impl Running {
             .block_on(TcpListener::bind(options.address))
             .map_err(taken)?;
         let address = listener.local_addr().map_err(taken)?;
+        server.log.did(&format!(
+            "version {} begins at {address}",
+            env!("CARGO_PKG_VERSION")
+        ));
         let (stop, stopped) = watch::channel(false);
+        runtime.spawn(keep(Arc::clone(&server), stopped.clone()));
         runtime.spawn(listen(Arc::clone(&server), secured, listener, stopped));
         Ok(Self {
             server,
@@ -205,11 +233,25 @@ impl Running {
         Some(crate::fingerprint(own.der()))
     }
 
-    /// Waits until somebody presses Ctrl+C.
+    /// Waits until somebody presses Ctrl+C, or the computer asks for the end.
     pub fn wait(&self) {
-        if let Some(runtime) = &self.runtime {
-            let _ = runtime.block_on(tokio::signal::ctrl_c());
-        }
+        let Some(runtime) = &self.runtime else {
+            return;
+        };
+        runtime.block_on(async {
+            #[cfg(unix)]
+            {
+                use tokio::signal::unix::{SignalKind, signal};
+                if let Ok(mut end) = signal(SignalKind::terminate()) {
+                    tokio::select! {
+                        _ = end.recv() => {}
+                        _ = tokio::signal::ctrl_c() => {}
+                    }
+                    return;
+                }
+            }
+            let _ = tokio::signal::ctrl_c().await;
+        });
     }
 
     /// Ends it: what is being answered is finished, and everything is in its files.
@@ -219,6 +261,7 @@ impl Running {
 
     fn end(&mut self) {
         let _ = self.stop.send(true);
+        self.server.backups.end();
         if let Some(runtime) = self.runtime.take() {
             let lines = Arc::clone(&self.server.lines);
             // until the last connection has ended
@@ -228,6 +271,7 @@ impl Running {
             });
             runtime.shutdown_timeout(Duration::from_secs(10));
             self.server.projects.close_all();
+            self.server.log.did("ends");
         }
     }
 }

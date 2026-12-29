@@ -4,6 +4,7 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use omegaq_core::{
+    customer::customer,
     files::person_folder,
     library::{Making, Template},
     project::Unconfirmed,
@@ -41,6 +42,9 @@ pub enum TabKey {
 pub struct Settings {
     /// Who works. Empty: the computer's user.
     pub name: String,
+    /// What the titles of the windows begin with, for whoever has several editors open as several people.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub window_name: String,
     pub dark: bool,
     pub text_size: f32,
     pub short_tags: bool,
@@ -113,6 +117,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             name: String::new(),
+            window_name: String::new(),
             dark: true,
             text_size: 14.,
             short_tags: true,
@@ -161,6 +166,14 @@ const RECENT: usize = 10;
 const KNOWN: usize = 300;
 
 impl Settings {
+    /// The title of a window.
+    pub fn title(&self, text: String) -> String {
+        if self.window_name.is_empty() {
+            return text;
+        }
+        format!("{}: {text}", self.window_name)
+    }
+
     /// The file: not beside the Java version's settings, which stay as they are.
     pub fn path() -> Option<PathBuf> {
         if let Some(path) = std::env::var_os("OMEGAQ_SETTINGS") {
@@ -171,8 +184,15 @@ impl Settings {
 
     /// The saved ones; what is missing or unreadable is as at first.
     pub fn load() -> Self {
-        let read = || serde_json::from_slice(&std::fs::read(Self::path()?).ok()?).ok();
-        read().unwrap_or_else(Self::default).checked()
+        let file = Self::path().and_then(|path| std::fs::read(path).ok());
+        let read = |file: &[u8]| serde_json::from_slice(file).ok();
+        let own = customer().and_then(|c| {
+            let chosen = file.as_deref().and_then(|f| serde_json::from_slice(f).ok());
+            c.settings(&Self::default(), chosen)
+        });
+        own.or_else(|| read(file.as_deref()?))
+            .unwrap_or_default()
+            .checked()
     }
 
     /// A file somebody edited by hand must not make the text disappear.
@@ -269,5 +289,19 @@ mod tests {
         let five = PathBuf::from("5");
         assert_eq!(s.recent[0], five);
         assert_eq!(s.recent.iter().filter(|p| **p == five).count(), 1);
+    }
+
+    /// Those that a customer can choose are settings that there are.
+    #[test]
+    fn a_customer_chooses_settings_that_there_are() {
+        let queries = Settings {
+            queries: Some(true),
+            screenshots: Some(true),
+            ..Settings::default()
+        };
+        let all = serde_json::to_value(queries).unwrap();
+        for name in omegaq_core::customer::SETTINGS {
+            assert!(all.get(name).is_some(), "{name}");
+        }
     }
 }

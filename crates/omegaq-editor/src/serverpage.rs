@@ -12,9 +12,13 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use omegaq_core::wire::{Assignment, Kind, Opened, Part, Person, Team, Work};
+use omegaq_core::{
+    customer::customer,
+    wire::{Assignment, Kind, Opened, Part, Person, Team, Work},
+};
 
 use crate::{
+    away::Start,
     editor::Editor,
     server::{Giving, OnServer, Sure, Tab},
     texts::{language, t, tw},
@@ -22,7 +26,7 @@ use crate::{
 };
 
 /// A choice of a menu, with what it sets.
-type Choice = (String, bool, fn(&mut OnServer, usize), usize);
+pub type Choice = (String, bool, fn(&mut OnServer, usize), usize);
 
 fn kind_name(kind: Kind) -> String {
     t(match kind {
@@ -32,7 +36,7 @@ fn kind_name(kind: Kind) -> String {
     })
 }
 
-fn part_name(part: Part) -> String {
+pub fn part_name(part: Part) -> String {
     t(match part {
         Part::Translator => "role.translator",
         Part::Reviewer1 => "role.reviewer1",
@@ -42,7 +46,7 @@ fn part_name(part: Part) -> String {
 }
 
 impl Editor {
-    fn line(&self) -> Div {
+    pub fn line(&self) -> Div {
         div()
             .py(px(5.))
             .border_b_1()
@@ -52,14 +56,14 @@ impl Editor {
             .gap_2()
     }
 
-    fn box_of(&self, of: &Entity<InputState>, label: &str, wide: f32) -> Div {
+    pub fn box_of(&self, of: &Entity<InputState>, label: &str, wide: f32) -> Div {
         div()
             .w(px(wide))
             .child(Input::new(of).small().aria_label(t(label)))
     }
 
     /// A button with what can be chosen. The last number says which one it is.
-    fn choose_one(
+    pub fn choose_one(
         &self,
         id: &'static str,
         label: String,
@@ -122,6 +126,10 @@ impl Editor {
         } else {
             self.sign_in_form(cx)
         };
+        let mut parts = parts;
+        if let Some(newer) = self.newer_there(cx) {
+            parts.insert(0, newer);
+        }
         let title = if known {
             tw("server.title.at", &[&self.settings.server.address])
         } else {
@@ -204,6 +212,7 @@ impl Editor {
                 .into_any_element(),
             self.hint(t("server.sign_in.help"))
                 .pt_2()
+                .children(customer().map(|c| div().pt_1().child(c.support.clone())))
                 .into_any_element(),
             div()
                 .pt_4()
@@ -267,14 +276,22 @@ impl Editor {
             return out;
         }
         let tabs: &[(Tab, &str)] = match person.kind {
-            Kind::Linguist => &[],
+            Kind::Linguist => &[
+                (Tab::Mine, "server.tab.mine"),
+                (Tab::Projects, "server.tab.projects"),
+            ],
             Kind::Manager => &[
+                (Tab::Mine, "server.tab.mine"),
                 (Tab::Projects, "server.tab.projects"),
                 (Tab::People, "server.tab.people"),
+                (Tab::Library, "server.tab.library"),
             ],
             Kind::Admin => &[
+                (Tab::Mine, "server.tab.mine"),
                 (Tab::Projects, "server.tab.projects"),
                 (Tab::People, "server.tab.people"),
+                (Tab::Library, "server.tab.library"),
+                (Tab::Care, "server.tab.care"),
                 (Tab::Book, "server.tab.book"),
             ],
         };
@@ -295,6 +312,7 @@ impl Editor {
                 .child(t(name))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     (this.on_server.tab, this.on_server.given) = (tab, None);
+                    this.on_server.forgetting = None;
                     this.read_server(window, cx);
                 }))
         });
@@ -308,8 +326,11 @@ impl Editor {
                 .into_any_element(),
         );
         match page.tab {
+            Tab::Mine => self.mine_there(&mut out, cx),
             Tab::Projects => self.projects_there(person, &mut out, cx),
             Tab::People => self.people_there(person, &mut out, cx),
+            Tab::Library => self.library_there(&mut out, cx),
+            Tab::Care => self.care_there(&mut out, cx),
             Tab::Book => self.book_there(&mut out),
         }
         out
@@ -363,8 +384,9 @@ impl Editor {
                 .pt_3()
                 .pb_2()
                 .flex()
+                .items_center()
                 .gap_2()
-                .when(may_bring && self.open.is_some(), |d| {
+                .when(may_bring && self.open.is_some() && !self.is_copy(), |d| {
                     d.child(
                         Button::new("server-put-open")
                             .small()
@@ -384,6 +406,17 @@ impl Editor {
                             .disabled(page.busy)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.put_project_file(window, cx);
+                            })),
+                    )
+                })
+                .when(may_bring, |d| {
+                    d.child(
+                        Checkbox::new("server-with")
+                            .label(t("server.project.with"))
+                            .checked(!page.shelves.without)
+                            .on_change(cx.listener(|this, on: &bool, _, cx| {
+                                this.on_server.shelves.without = !*on;
+                                cx.notify();
                             })),
                     )
                 })
@@ -456,6 +489,21 @@ impl Editor {
                     .pb_2()
                     .flex()
                     .gap_2()
+                    .children(opened.about.targets.first().cloned().map(|to| {
+                        let name = opened.about.name.clone();
+                        Button::new("server-build")
+                            .small()
+                            .primary()
+                            .label(t("server.project.build"))
+                            .disabled(page.busy)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let start = Start {
+                                    home: true,
+                                    ..Start::default()
+                                };
+                                this.open_there(id, &name, to.clone(), start, window, cx);
+                            }))
+                    }))
                     .child(
                         Button::new("server-copy")
                             .small()
@@ -484,7 +532,8 @@ impl Editor {
         for (i, work) in opened.work.iter().enumerate() {
             out.push(self.work_there(i, work, cx));
         }
-        if let Some((name, to, rows)) = &page.shown {
+        if let Some(shown) = &page.shown {
+            let (name, to, rows) = (&shown.name, &shown.language, &shown.rows);
             out.push(
                 self.heading(tw(
                     "server.segments",
@@ -494,8 +543,15 @@ impl Editor {
             );
             out.push(self.hint(t("server.segments.help")).into_any_element());
             for r in &rows.rows {
+                let id = r.id;
                 out.push(
                     self.line()
+                        .id(("server-segment", usize::try_from(id).unwrap_or_default()))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(self.look.raised))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.matches_there(id, window, cx);
+                        }))
                         .items_start()
                         .child(
                             div()
@@ -513,11 +569,13 @@ impl Editor {
                         )
                         .into_any_element(),
                 );
+                out.extend(self.matches_of(id));
             }
             if rows.next.is_some() {
                 out.push(self.hint(t("server.segments.more")).into_any_element());
             }
         }
+        self.uses_there(opened, out, cx);
         if let Some(team) = &page.team {
             self.team_there(opened, team, out, cx);
         }
@@ -547,6 +605,9 @@ impl Editor {
         };
         let (document, shown) = (work.document, work.name.clone());
         let to: Option<omegaq_core::Language> = work.language.parse().ok();
+        let about = self.on_server.opened.as_ref().map(|o| &o.about);
+        let project = about.map(|a| (a.id, a.name.clone())).unwrap_or_default();
+        let into = to.clone();
         self.line()
             .child(div().flex_1().min_w_0().child(name))
             .child(
@@ -572,10 +633,26 @@ impl Editor {
             )
             .child(
                 div()
-                    .w(px(180.))
+                    .w(px(150.))
                     .flex_none()
                     .text_color(look.text2)
                     .child(state),
+            )
+            .child(
+                Button::new(("server-open", i))
+                    .xsmall()
+                    .primary()
+                    .label(t("mine.open"))
+                    .disabled(self.on_server.busy)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let start = Start {
+                            document: Some(document),
+                            ..Start::default()
+                        };
+                        if let Some(to) = into.clone() {
+                            this.open_there(project.0, &project.1, to, start, window, cx);
+                        }
+                    })),
             )
             .child(
                 Button::new(("server-look", i))
@@ -629,6 +706,24 @@ impl Editor {
                         .on_change(cx.listener(|this, on: &bool, window, cx| {
                             let on = *on;
                             this.set_server_rules(|r| r.in_turn = on, window, cx);
+                        })),
+                )
+                .child(
+                    Checkbox::new("server-cuts")
+                        .label(t("server.rule.cuts"))
+                        .checked(team.rules.all_cut)
+                        .on_change(cx.listener(|this, on: &bool, window, cx| {
+                            let on = *on;
+                            this.set_server_rules(|r| r.all_cut = on, window, cx);
+                        })),
+                )
+                .child(
+                    Checkbox::new("server-terms")
+                        .label(t("server.rule.terms"))
+                        .checked(team.rules.terms_are_managers)
+                        .on_change(cx.listener(|this, on: &bool, window, cx| {
+                            let on = *on;
+                            this.set_server_rules(|r| r.terms_are_managers = on, window, cx);
                         })),
                 )
                 .child(
@@ -738,6 +833,17 @@ impl Editor {
                     .text_color(look.text2)
                     .child(state),
             )
+            .when(a.delivered.is_some(), |d| {
+                let id = a.id;
+                d.child(
+                    Button::new(("server-open-again", i))
+                        .xsmall()
+                        .label(t("mine.open_again"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_again(id, window, cx);
+                        })),
+                )
+            })
             .child(
                 Button::new(("server-assignment", i))
                     .xsmall()
@@ -946,6 +1052,7 @@ impl Editor {
         );
         for (i, p) in page.people.iter().enumerate() {
             out.push(self.person_there(i, p, me, cx));
+            out.extend(self.forgetting_there(p.id, cx));
         }
     }
 
@@ -958,9 +1065,11 @@ impl Editor {
     ) -> AnyElement {
         let look = self.look;
         let mine = p.id == me.id;
-        let may = !mine && (me.kind == Kind::Admin || p.kind == Kind::Linguist);
+        let may = !mine && !p.forgotten && (me.kind == Kind::Admin || p.kind == Kind::Linguist);
         let sure = self.on_server.sure == Some(Sure::NewPassword(p.id));
-        let state = if !p.active {
+        let state = if p.forgotten {
+            t("server.person.forgotten")
+        } else if !p.active {
             t("server.person.out")
         } else if p.new_password {
             t("server.person.new")
@@ -1006,6 +1115,14 @@ impl Editor {
                         }))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.change_on_server(turned.clone(), window, cx);
+                        })),
+                )
+                .child(
+                    Button::new(("server-person-forget", i))
+                        .xsmall()
+                        .label(t("server.person.forget"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.begin_forgetting(id, window, cx);
                         })),
                 )
             })
@@ -1079,6 +1196,34 @@ fn happened(what: &str, about: &str) -> String {
         "copied" => "server.book.copied",
         "team" => "server.book.team",
         "delivered" => "server.book.delivered",
+        "resource_added" => "server.book.resource_added",
+        "resource_changed" => "server.book.resource_changed",
+        "resource_removed" => "server.book.resource_removed",
+        "resource_brought" => "server.book.resource_brought",
+        "resource_copied" => "server.book.resource_copied",
+        "resource_restored" => "server.book.resource_restored",
+        "resource_used" => "server.book.resource_used",
+        "settings_changed" => "server.book.settings_changed",
+        "backup" => "server.book.backup",
+        "update" => "server.book.update",
+        "no_update" => "server.book.no_update",
+        "from_backup" => "server.book.from_backup",
+        "restored" => "server.book.restored",
+        "put_back" => "server.book.put_back",
+        "deleted" => "server.book.deleted",
+        "opened_again" => "server.book.opened_again",
+        "forgot_person" => "server.book.forgot_person",
+        "documents_added" => "server.book.documents_added",
+        "documents_updated" => "server.book.documents_updated",
+        "languages_added" => "server.book.languages_added",
+        "document_renamed" => "server.book.document_renamed",
+        "document_removed" => "server.book.document_removed",
+        "document_put_back" => "server.book.document_put_back",
+        "document_deleted" => "server.book.document_deleted",
+        "version_deleted" => "server.book.version_deleted",
+        "document_sliced" => "server.book.document_sliced",
+        "tags_marked" => "server.book.tags_marked",
+        "tags_taken_out" => "server.book.tags_taken_out",
         // of a newer server
         _ => return format!("{what}: {about}"),
     };

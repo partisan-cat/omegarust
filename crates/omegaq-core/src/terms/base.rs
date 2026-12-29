@@ -16,6 +16,7 @@ use super::{
 use crate::{
     Error, Language, Result,
     files::write_whole,
+    forget::Forgotten,
     formats::{encoding::Decoded, xml},
 };
 
@@ -127,6 +128,37 @@ impl Kind {
             .collect();
         Ok(Read { decoded, lines })
     }
+}
+
+/// Puts another name in the place of a person's in a term base, where it says who added and changed the terms. A TBX of
+/// somebody else is left as it is: the program makes none.
+pub fn forget(path: &Path, of: &Forgotten) -> Result<()> {
+    let kind = Kind::of(path)?;
+    if kind == Kind::Tbx {
+        return Ok(());
+    }
+    let read = kind.read(path)?;
+    let (mut text, mut changed) = (String::new(), false);
+    for (line, columns) in read.lines {
+        let mut columns =
+            columns.filter(|l| [c::MADE_BY, c::CHANGED_BY].iter().any(|i| of.is(&l.0[*i])));
+        let Some(columns) = &mut columns else {
+            text += &line;
+            continue;
+        };
+        for i in [c::MADE_BY, c::CHANGED_BY] {
+            if of.is(&columns.0[i]) {
+                columns.0[i].clone_from(&of.instead);
+            }
+        }
+        changed = true;
+        text += &kind.written(columns);
+        text += &line[line.trim_end_matches(['\r', '\n']).len()..];
+    }
+    if changed {
+        write_whole(path, &read.decoded.encode(&text)?)?;
+    }
+    Ok(())
 }
 
 /// A new ID: the short name of the file and the next number.

@@ -396,6 +396,14 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // what the columns of a table are is guessed with all languages of the project
+        let known = self.link.as_ref().is_none_or(|l| l.inventory.is_some());
+        if self.page != Page::Add && !known {
+            let then = |this: &mut Self, _, window: &mut Window, cx: &mut Context<Self>| {
+                this.begin_adding(files, window, cx);
+            };
+            return self.with_inventory(then, window, cx);
+        }
         if self.page != Page::Add {
             self.enter_page(Page::Add, window, cx);
             self.coming = Some(Coming::new(window, cx));
@@ -417,7 +425,12 @@ impl Editor {
     /// The languages of the project that files are coming into, or those that are typed for a new one.
     pub fn coming_languages(&self, cx: &App) -> (Language, Vec<Language>) {
         if let Some(o) = &self.open {
-            return (o.work.source_language().clone(), o.work.languages());
+            let there = self.link.as_ref().and_then(|l| l.inventory.as_ref());
+            let all = match there {
+                Some(all) => all.languages.iter().map(|l| l.language.clone()).collect(),
+                None => o.work.languages(),
+            };
+            return (o.work.source_language().clone(), all);
         }
         self.new_languages(cx)
     }
@@ -430,6 +443,9 @@ impl Editor {
         let Some(files) = self.tell(ready, cx) else {
             return;
         };
+        if self.link.is_some() {
+            return self.add_there(files, window, cx);
+        }
         let Some(o) = &mut self.open else {
             return;
         };
@@ -1229,16 +1245,21 @@ impl Editor {
         ];
         let overwrite_now = overwrite.iter().position(|w| *w == f.overwrite);
         let busy = self.busy.is_some();
+        let manages = self.link.as_ref().is_none_or(|l| l.manager);
         let mut parts = vec![
             row(
                 t("fill.where"),
                 group(
                     "where",
-                    vec![
-                        self.in_this(),
-                        t("fill.where.all"),
-                        t("fill.where.languages"),
-                    ],
+                    if manages {
+                        vec![
+                            self.in_this(),
+                            t("fill.where.all"),
+                            t("fill.where.languages"),
+                        ]
+                    } else {
+                        vec![self.in_this(), t("fill.where.all")]
+                    },
                     if f.languages { 2 } else { usize::from(f.all) },
                     |f, i| (f.all, f.languages) = (i > 0, i == 2),
                 ),
@@ -1286,7 +1307,7 @@ impl Editor {
                 .pt_2()
                 .child(
                     check("lock", f.lock && f.confirm_from > 0, |f, on| f.lock = on)
-                        .disabled(f.confirm_from == 0),
+                        .disabled(f.confirm_from == 0 || !manages),
                 )
                 .into_any_element(),
             div()
@@ -1297,7 +1318,9 @@ impl Editor {
                         .primary()
                         .disabled(busy)
                         .label(t("fill.now"))
-                        .on_click(cx.listener(|this, _, _, cx| this.pretranslate(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.pretranslate(window, cx);
+                        })),
                 )
                 .into_any_element(),
         ];
@@ -1306,8 +1329,17 @@ impl Editor {
             .into_any_element()
     }
 
-    fn pretranslate(&mut self, cx: &mut Context<Self>) {
+    fn pretranslate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let f = &self.filler;
+        if self.link.is_some() {
+            let how = Pretranslation {
+                lowest: f.lowest,
+                confirm_from: f.confirm_from,
+                lock: f.lock && f.confirm_from > 0,
+            };
+            let (what, overwrite) = ((f.all, f.languages), f.overwrite);
+            return self.pretranslate_there(what, how, overwrite, window, cx);
+        }
         if f.languages {
             let how = Pretranslation {
                 lowest: f.lowest,

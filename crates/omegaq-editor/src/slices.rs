@@ -15,8 +15,9 @@ use omegaq_core::{
     Language,
     project::{
         DocumentId, Segment,
-        slices::{Measure, Slicing},
+        slices::{Measure, Slice, Slicing},
     },
+    wire::Inventory,
     workflow::Step,
 };
 
@@ -118,6 +119,26 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.link.is_some() {
+            let then = move |this: &mut Self,
+                             all: Inventory,
+                             window: &mut Window,
+                             cx: &mut Context<Self>| {
+                this.cut_this(document, Some(all.slices), window, cx);
+            };
+            return self.with_inventory(then, window, cx);
+        }
+        self.cut_this(document, None, window, cx);
+    }
+
+    /// `there`: the slices of all documents, if a server has them.
+    fn cut_this(
+        &mut self,
+        document: Option<usize>,
+        there: Option<Vec<(DocumentId, Vec<Slice>)>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.save_typed(cx);
         let Some(o) = &self.open else {
             return;
@@ -127,10 +148,15 @@ impl Editor {
             return;
         };
         let (id, name) = (d.id, d.name.clone());
-        let read = o
-            .work
-            .slicing(id)
-            .and_then(|s| Ok((s, o.work.segments_of(id)?)));
+        let slicing = match there {
+            Some(all) => {
+                let own = all.into_iter().find(|(d, _)| *d == id);
+                let own = own.map(|(_, slices)| slices).unwrap_or_default();
+                o.work.slicing_by(id, own)
+            }
+            None => o.work.slicing(id),
+        };
+        let read = slicing.and_then(|s| Ok((s, o.work.segments_of(id)?)));
         let to = o.work.language().clone();
         let step = match o.work.role {
             omegaq_core::workflow::Role::Works(step) => step,
@@ -275,6 +301,13 @@ impl Editor {
             page.slicing.cut(1, page.by);
         }
         let (id, slicing, name) = (page.id, page.slicing.clone(), page.name.clone());
+        if self.link.is_some() {
+            let kept = slicing.clone();
+            let then = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                this.slicing_kept(kept, &name, window, cx);
+            };
+            return self.slice_there(id, &slicing, then, window, cx);
+        }
         let Some(o) = &mut self.open else {
             return;
         };
@@ -282,16 +315,26 @@ impl Editor {
         if self.tell(done, cx).is_none() {
             return;
         }
-        if let Some(page) = &mut self.slicing {
-            page.kept = slicing.clone();
-        }
         // an open slice may have other segments now
         self.rows_changed(Some(0), window, cx);
+        self.slicing_kept(slicing, &name, window, cx);
+    }
+
+    fn slicing_kept(
+        &mut self,
+        slicing: Slicing,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let n = slicing.parts.len();
+        if let Some(page) = &mut self.slicing {
+            page.kept = slicing;
+        }
         self.slice_boxes(window, cx);
         self.page = Page::Slices;
         // and not in the box of a segment that is not in sight
         self.focus.focus(window, cx);
-        let n = slicing.parts.len();
         self.say(
             if n > 1 {
                 tw("slices.saved", &[&name, &n])
@@ -355,6 +398,9 @@ impl Editor {
         for i in 0..page.slicing.parts.len() {
             out.push(self.slice_line(page, i, cx));
         }
+        if self.link.is_some() {
+            out.push(self.hint(t("slices.there")).pt_2().into_any_element());
+        }
         let changed = page.slicing != page.kept;
         out.push(
             div()
@@ -410,7 +456,10 @@ impl Editor {
                 div()
                     .flex_1()
                     .pl_3()
-                    .child(tw("slices.person", &[&language(page.language.code())])),
+                    // there it is said in the team who gets which slice
+                    .when(self.link.is_none(), |d| {
+                        d.child(tw("slices.person", &[&language(page.language.code())]))
+                    }),
             )
             .into_any_element()
     }
@@ -471,11 +520,13 @@ impl Editor {
             .child(cell(length.segments.to_string()))
             .child(cell(tw("slices.share", &[&length.words, &share])))
             .child(cell(tw("project.percent", &[&done])))
-            .child(div().flex_1().min_w_0().pl_3().children(boxes.map(|b| {
-                Input::new(&b.person)
-                    .small()
-                    .aria_label(tw("slices.person", &[&language(page.language.code())]))
-            })))
+            .child(div().flex_1().min_w_0().pl_3().children(
+                boxes.filter(|_| self.link.is_none()).map(|b| {
+                    Input::new(&b.person)
+                        .small()
+                        .aria_label(tw("slices.person", &[&language(page.language.code())]))
+                }),
+            ))
             .child(
                 Button::new(("slice-split", i))
                     .xsmall()
@@ -495,16 +546,18 @@ impl Editor {
                         this.change_slicing(|s, _| s.join(i), window, cx);
                     })),
             )
-            .child(
-                Button::new(("slice-open", i))
-                    .xsmall()
-                    .label(t("slices.open"))
-                    .disabled(changed || one)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.slicing = None;
-                        this.show_part(document, Some(name.clone()), to.clone(), window, cx);
-                    })),
-            )
+            .when(self.link.is_none(), |d| {
+                d.child(
+                    Button::new(("slice-open", i))
+                        .xsmall()
+                        .label(t("slices.open"))
+                        .disabled(changed || one)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.slicing = None;
+                            this.show_part(document, Some(name.clone()), to.clone(), window, cx);
+                        })),
+                )
+            })
             .into_any_element()
     }
 }

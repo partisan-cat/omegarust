@@ -4,6 +4,9 @@
 //! Every change is one transaction, written to the disk before the call returns. If the program or the computer stops
 //! in the middle, the file has either the whole change or nothing of it.
 
+mod aside;
+mod away;
+mod build;
 pub mod compare;
 pub mod corrections;
 mod cuts;
@@ -12,19 +15,23 @@ mod edit;
 mod export;
 mod highlights;
 mod home;
+mod instep;
 pub mod lqa;
 pub mod lqa_report;
 mod marks;
 mod memories;
-mod outside;
+pub(crate) mod outside;
 mod overview;
 pub mod progress;
 mod quality;
 mod queries;
 mod read;
+mod recut;
 mod review;
 pub mod screenshots;
+mod settings;
 pub mod slices;
+mod touched;
 mod track;
 mod undo;
 mod update;
@@ -32,6 +39,7 @@ mod views;
 pub mod waiting;
 
 use std::{
+    cell::Cell,
     collections::HashMap,
     path::Path,
     rc::Rc,
@@ -42,6 +50,9 @@ use rusqlite::{
     Connection, OpenFlags, OptionalExtension as _, Savepoint, config::DbConfig, params,
 };
 
+pub use aside::{Aside, Asides, Passed};
+pub use away::{Away, Happened, Mark, Recorded, Said, Sent, State, Worked, Written};
+pub use build::Files;
 pub use cuts::next_is_hidden;
 use cuts::own_cut;
 pub(crate) use documents::cut_source;
@@ -57,7 +68,10 @@ pub(crate) use memories::{resource_moved, uses_of};
 pub use overview::{Change, Growth, Overview, Progress};
 pub use quality::Ignored;
 pub use read::{Comment, Confirmed, Event, Segment};
+pub use recut::Cut;
 pub use review::Taken;
+pub use settings::Setting;
+pub use touched::Touched;
 pub use update::{Band, Choices, Earlier, Fate, Line, Sums, Takes, Update, Updated, Version};
 pub use views::View;
 
@@ -105,7 +119,7 @@ pub type SegmentId = i64;
 
 /// An open project.
 pub struct Project {
-    db: Connection,
+    pub(crate) db: Connection,
     name: String,
     source: Language,
     /// The target languages and their ids.
@@ -116,6 +130,8 @@ pub struct Project {
     rules: HashMap<(i64, Language), Rc<Rules>>,
     /// What the last changes changed, to go back.
     undo: Vec<Vec<undo::Before>>,
+    /// What others have cut in the open project of a server, which they may take back.
+    cuts: Vec<(String, undo::Before)>,
     /// Inside [`Self::together`].
     together: bool,
     /// What says how long the translations may be, ready for use.
@@ -128,6 +144,14 @@ pub struct Project {
     /// The segment and the language of the last draft, and the draft it had before, if nothing else was changed since:
     /// more of it is one change.
     drafted: Option<(SegmentId, i64, Option<Text>)>,
+    /// It is a copy of what somebody has to do on a server.
+    away: Option<Away>,
+    /// How many changes there were when nothing of a copy was left to send.
+    all_sent: Cell<Option<u64>>,
+    /// Why the segments of these documents cannot be changed now.
+    closed: HashMap<DocumentId, Error>,
+    /// The person manages the project that this is a copy of.
+    manages: bool,
 }
 
 impl std::fmt::Debug for Project {
@@ -352,18 +376,21 @@ impl Project {
             person: person.to_owned(),
             rules: HashMap::new(),
             undo: Vec::new(),
+            cuts: Vec::new(),
             together: false,
             finder: Finder::default(),
             tracks: [false; 3],
             open_to_earlier: false,
             lqa: lqa::Lqa::default(),
             drafted: None,
+            away: None,
+            closed: HashMap::new(),
+            manages: false,
+            all_sent: Cell::new(None),
             db,
         };
-        project.finder = project.limits()?.finder();
-        project.tracks = project.read_tracks()?;
-        project.lqa = project.read_lqa()?;
-        project.open_to_earlier = project.value(OPEN_TO_EARLIER)?.is_some_and(|v| v == "1");
+        project.away = project.read_away()?;
+        project.read_settings()?;
         Ok(project)
     }
 

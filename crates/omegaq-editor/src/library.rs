@@ -153,10 +153,12 @@ fn languages_of(file: &Path) -> [String; 2] {
         .unwrap_or_default()
 }
 
-fn size(bytes: u64) -> String {
+/// A size, for people.
+pub fn size(bytes: u64) -> String {
     match bytes {
         0..=1_048_575 => tw("library.kb", &[&bytes.div_ceil(1024)]),
-        _ => tw("library.mb", &[&bytes.div_ceil(1_048_576)]),
+        1_048_576..=10_737_418_239 => tw("library.mb", &[&bytes.div_ceil(1_048_576)]),
+        _ => tw("library.gb", &[&(bytes / 1_073_741_824)]),
     }
 }
 

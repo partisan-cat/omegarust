@@ -737,7 +737,17 @@ pub(super) fn write(
             edits.push((range.clone(), out));
         }
     }
-    let attributes = edits.clone();
+    let mut attributes = edits.clone();
+    attributes.sort_by_key(|(r, _)| r.start);
+    // those inside a tag
+    let in_tag = |at: &Range<usize>| {
+        let first = attributes.partition_point(|(r, _)| r.start < at.start);
+        let end = at.end;
+        let all = attributes.iter().skip(first);
+        all.take_while(move |(r, _)| r.start <= end)
+            .filter(move |(r, _)| r.end <= end)
+    };
+    let mut texts: Vec<(Range<usize>, String)> = Vec::new();
     for (unit, place) in &scan.units {
         let Place::Text(range, tags) = place else {
             continue;
@@ -755,9 +765,7 @@ pub(super) fn write(
                 Sound::Tag(i) => {
                     // with the attributes that are translated
                     let at = &tags[i];
-                    let inside = attributes
-                        .iter()
-                        .filter(|(r, _)| at.start <= r.start && r.end <= at.end)
+                    let inside = in_tag(at)
                         .map(|(r, s)| (r.start - at.start..r.end - at.start, s.clone()))
                         .collect();
                     out.push_str(&edited(&text[at.clone()], inside));
@@ -765,21 +773,26 @@ pub(super) fn write(
                 Sound::Changed(i, mut code) => {
                     // the attributes that are translated, where it still has the source's
                     let at = &tags[i];
-                    for (r, new) in &attributes {
-                        if at.start <= r.start && r.end <= at.end {
-                            let old = &text[r.clone()];
-                            if !old.trim().is_empty() && code.matches(old).count() == 1 {
-                                code = code.replacen(old, new, 1);
-                            }
+                    for (r, new) in in_tag(at) {
+                        let old = &text[r.clone()];
+                        if !old.trim().is_empty() && code.matches(old).count() == 1 {
+                            code = code.replacen(old, new, 1);
                         }
                     }
                     out.push_str(&code);
                 }
             }
         }
-        edits.retain(|(r, _)| !(range.start <= r.start && r.end <= range.end));
-        edits.push((range.clone(), out));
+        texts.push((range.clone(), out));
     }
+    // what is in a paragraph went there with it; the paragraphs are in the order of the page
+    texts.sort_by_key(|(r, _)| r.start);
+    edits.retain(|(r, _)| {
+        let after = texts.partition_point(|(t, _)| t.start <= r.start);
+        let before = after.checked_sub(1).and_then(|i| texts.get(i));
+        before.is_none_or(|(t, _)| r.end > t.end)
+    });
+    edits.append(&mut texts);
     scan.file.encode(&edited(text, edits))
 }
 

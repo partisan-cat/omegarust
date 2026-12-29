@@ -1,0 +1,14 @@
+OmegaQ Server {version}
+
+It keeps translation projects for many people, who work in them with OmegaQ Editor. Free software: GPL-3.0-or-later, see
+LICENSE.txt. The libraries it is made with, and their licences, are in THIRD-PARTY.txt.
+
+One server for one group of people:
+
+  omegaq-server setup --data FOLDER      once: makes the server in FOLDER and shows the password of its administrator
+  omegaq-server start --data FOLDER      starts it
+  omegaq-server help                     everything else
+
+Servers for several customers on one Linux computer: HOSTING.md.
+
+This is an early version. Tell us what goes wrong: https://github.com/partisan-cat/omegarust/issues

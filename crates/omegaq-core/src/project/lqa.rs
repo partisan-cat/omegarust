@@ -383,6 +383,7 @@ impl Project {
         role: Role,
         found: &Found,
     ) -> Result<i64> {
+        self.at_home()?;
         self.may_record(role)?;
         let segment = self.segment(id, language)?;
         let number = self.target(language)?;
@@ -437,6 +438,7 @@ impl Project {
         role: Role,
         found: &Found,
     ) -> Result<()> {
+        self.at_home()?;
         self.may_record(role)?;
         let old = self.lqa_error(error, language)?;
         if old.state != State::Open {
@@ -468,6 +470,7 @@ impl Project {
     /// # Errors
     /// When this role may not record errors, or the error is not there any more.
     pub fn remove_lqa(&mut self, error: i64, language: &Language, role: Role) -> Result<()> {
+        self.at_home()?;
         self.may_record(role)?;
         self.lqa_error(error, language)?;
         let before = self.before_error(error, language)?;
@@ -506,6 +509,7 @@ impl Project {
         role: Role,
         answer: Answer<'_>,
     ) -> Result<()> {
+        self.at_home()?;
         let old = self.lqa_error(error, language)?;
         // whoever records errors can open one again
         let may = self.lqa.may_answer(role) || answer == Answer::Open && self.lqa.may_record(role);

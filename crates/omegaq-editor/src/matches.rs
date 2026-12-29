@@ -2,7 +2,7 @@
 //! Matches in the editor: looked for beside the window's own work, so that typing never waits for a TM.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::Range,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -25,6 +25,7 @@ use omegaq_core::{
 };
 
 use crate::{
+    away::together,
     editor::{Editor, Page},
     faces::{self, Show},
     look::Look,
@@ -64,14 +65,18 @@ pub struct Matches {
     pub shelf: Option<Shared>,
     /// Which opening it is: an older one that ends later is not wanted any more.
     number: u64,
-    /// For the open segment, the best first.
+    /// For the open segment, the best first: these and the server's.
     pub offers: Vec<Offer>,
+    /// Those from here.
+    own: Vec<Offer>,
     /// The translations of those that got known terms, by their place in `offers`.
     swapped: Vec<Option<Swapped>>,
     /// Which segment they are for.
     offers_for: Option<SegmentId>,
     /// The best rate of each segment; 0: no match.
     pub rates: HashMap<SegmentId, u8>,
+    /// The segments for which the server was asked too, if the project is one of a server.
+    asked: HashSet<SegmentId>,
     /// The words of the rows that have a rate.
     words: HashMap<SegmentId, Vec<u32>>,
     /// Up to this row all have their rate.
@@ -82,10 +87,16 @@ pub struct Matches {
 }
 
 impl Matches {
+    /// Whether all is known that goes into the rate of a segment.
+    pub fn is_rated(&self, id: SegmentId, there: bool) -> bool {
+        self.rates.contains_key(&id) && (!there || self.asked.contains(&id))
+    }
+
     /// Another document is in sight.
     pub fn other_rows(&mut self) {
         self.rated = 0;
         self.offers.clear();
+        self.own.clear();
         self.swapped.clear();
     }
 }
@@ -176,6 +187,7 @@ impl Editor {
         if o.matches.offers_for != id {
             o.matches.offers.clear();
         }
+        self.ask_offers(cx);
         self.forget_rates(changes.as_ref());
         let rows_wait = changes.is_some();
         let number = self.open.as_ref().map_or(0, |o| o.matches.number);
@@ -198,10 +210,10 @@ impl Editor {
                     return;
                 };
                 if let Some(o) = &mut this.open {
-                    o.matches.offers = offers;
+                    o.matches.own = offers;
                     o.matches.offers_for = id;
                 }
-                this.swap_terms();
+                this.show_offers(cx);
                 if rows_wait {
                     this.rate_rows(cx);
                 }
@@ -210,6 +222,32 @@ impl Editor {
             .ok();
         })
         .detach();
+    }
+
+    /// The matches from here with those that the server gave.
+    pub fn show_offers(&mut self, cx: &mut Context<Self>) {
+        let Some(o) = &self.open else {
+            return;
+        };
+        let Some(s) = o.work.get(o.active) else {
+            return;
+        };
+        if o.matches.offers_for != Some(s.id) {
+            return;
+        }
+        let there = self.offers_there(s.id);
+        let offers = if there.is_empty() {
+            o.matches.own.clone()
+        } else {
+            let mut all = together(&o.matches.own, there, &s.source, MOST);
+            all.retain(|o| o.found.rate >= LOWEST);
+            all
+        };
+        if let Some(o) = &mut self.open {
+            o.matches.offers = offers;
+        }
+        self.swap_terms();
+        cx.notify();
     }
 
     /// Puts the terms of the open segment into the translations of its matches that are not quite the same.
@@ -241,6 +279,7 @@ impl Editor {
         };
         if !c.whole.is_empty() {
             o.matches.rates.clear();
+            o.matches.asked.clear();
             o.matches.rated = 0;
             return;
         }
@@ -261,13 +300,31 @@ impl Editor {
         }
         for (row, id) in near {
             o.matches.rates.remove(&id);
+            o.matches.asked.remove(&id);
             o.matches.rated = o.matches.rated.min(row);
+        }
+    }
+
+    /// Somebody has gone to other rows, for which the server was not asked yet.
+    pub fn rate_in_sight(&mut self, cx: &mut Context<Self>) {
+        if !self.is_connected() || self.page != Page::Grid {
+            return;
+        }
+        let Some(o) = &self.open else {
+            return;
+        };
+        let top = o.list.logical_scroll_top().item_ix;
+        let sight = top..o.work.len().min(top + 40);
+        let mut rows = sight.filter_map(|r| o.work.get(r));
+        if !o.matches.rating && rows.any(|s| !s.header && !o.matches.is_rated(s.id, true)) {
+            self.rate_rows(cx);
         }
     }
 
     /// Works out the best rate of every row that has none yet, some at a time.
     pub fn rate_rows(&mut self, cx: &mut Context<Self>) {
         let show = self.settings.match_column;
+        let there = self.is_connected();
         let Some(o) = &mut self.open else {
             return;
         };
@@ -277,18 +334,24 @@ impl Editor {
         let Some(shelf) = o.matches.shelf.clone() else {
             return;
         };
-        // those in sight first
+        // Those in sight first. The server is asked for these, and for the others only when a filter needs them all: many
+        // people ask it, and hardly anybody looks at every row.
+        let every = there && self.filter.waits;
         let top = o.list.logical_scroll_top().item_ix;
         let n = o.work.len();
-        let rates = &o.matches.rates;
-        let missing = |row: &usize| {
+        let known = &o.matches;
+        let missing = |row: &usize, there: bool| {
             let s = o.work.get(*row);
-            s.is_some_and(|s| !s.header && !rates.contains_key(&s.id))
+            s.is_some_and(|s| !s.header && !known.is_rated(s.id, there))
         };
-        let mut rows: Vec<usize> = (top..n.min(top + 40)).filter(missing).collect();
+        let sight = top..n.min(top + 40);
+        let mut rows: Vec<usize> = sight.filter(|r| missing(r, there)).collect();
+        let ask = !rows.is_empty() || every;
         if rows.is_empty() {
-            rows = (o.matches.rated..n).filter(missing).take(ROWS).collect();
-            if let Some(first) = rows.first() {
+            let from = if every { 0 } else { o.matches.rated };
+            let rest = (from..n).filter(|r| missing(r, every));
+            rows = rest.take(ROWS).collect();
+            if let Some(first) = rows.first().filter(|_| !every) {
                 o.matches.rated = *first;
             }
         }
@@ -301,7 +364,14 @@ impl Editor {
         o.matches.rating = true;
         let number = o.matches.number;
         let stop = Arc::clone(&o.matches.stop.0);
+        let ids: Vec<SegmentId> = wanted.iter().map(|w| w.segment).collect();
+        let there = self.rates_there();
+        let ask = ask && there.is_some();
         let rates = cx.background_executor().spawn(async move {
+            let there = there.filter(|_| ask);
+            let there = there.map(|there| there(&ids)).unwrap_or_default();
+            // a segment that the server does not know any more is not asked for again
+            let answered = !there.is_empty();
             let mut out = Vec::with_capacity(wanted.len());
             for w in wanted {
                 if stop.load(Ordering::Relaxed) {
@@ -311,7 +381,8 @@ impl Editor {
                 let rate = shelf.rate(&w)?;
                 let words = shelf.words(&w.source);
                 drop(shelf);
-                out.push((w.segment, rate.unwrap_or(0), words));
+                let theirs = there.get(&w.segment).copied().unwrap_or(0);
+                out.push((w.segment, rate.unwrap_or(0).max(theirs), words, answered));
             }
             Ok::<_, Error>(out)
         });
@@ -333,10 +404,15 @@ impl Editor {
                 let Some(rates) = rates else {
                     return;
                 };
-                for (id, rate, words) in rates {
+                for (id, rate, words, asked) in rates {
                     // what the pane does not show is no match here either
                     let rate = if rate < LOWEST { 0 } else { rate };
-                    o.matches.rates.insert(id, rate);
+                    let before = o.matches.rates.insert(id, rate);
+                    if asked {
+                        o.matches.asked.insert(id);
+                    } else if let Some(before) = before {
+                        o.matches.rates.insert(id, rate.max(before));
+                    }
                     o.matches.words.insert(id, words);
                 }
                 // a picture for each handful would be too many

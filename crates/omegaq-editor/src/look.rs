@@ -8,6 +8,7 @@ use gpui_kit::{
     component::{Theme, ThemeMode},
     rgb,
 };
+use omegaq_core::customer::customer;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -49,6 +50,9 @@ pub struct Look {
 }
 
 fn colour(theme: &str, name: &str) -> Option<Rgba> {
+    if let Some(own) = customer().and_then(|c| c.colour(theme, name)) {
+        return Some(rgb(own));
+    }
     let code = TOKENS.as_ref()?.themes.get(theme)?.get(name)?;
     let code = u32::from_str_radix(code.strip_prefix('#')?, 16).ok()?;
     Some(rgb(code))

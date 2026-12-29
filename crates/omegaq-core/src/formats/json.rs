@@ -492,9 +492,17 @@ fn visit(
     };
     match node.shape {
         Shape::Object if keys.get(&at.path).copied().unwrap_or_default() => {
+            // the first one of each name; there can be a hundred thousand names, so they are not looked for one by one
+            let mut about: HashMap<&str, &Node> = HashMap::new();
+            for (name, c) in node.names.iter().zip(&node.children) {
+                if let Some(of) = name.strip_prefix('@') {
+                    about.entry(of).or_insert(c);
+                }
+            }
             for (name, c) in node.names.iter().zip(&node.children) {
                 if !name.starts_with('@') {
-                    visit(c, &child(name, true), &said_of(node, name), keys, walk);
+                    let said = about.get(name.as_str()).map(|a| said_by(a));
+                    visit(c, &child(name, true), &said.unwrap_or_default(), keys, walk);
                 }
             }
         }
@@ -567,16 +575,10 @@ fn extras(node: &Node, at: &At, about: &[(String, String)], walk: &mut Walk) {
 }
 
 /// Flutter's ARB: `"@open": {"description": "..."}` is about `"open"`.
-fn said_of(object: &Node, name: &str) -> Vec<(String, String)> {
-    let about = object
-        .names
-        .iter()
-        .position(|n| n.strip_prefix('@') == Some(name))
-        .and_then(|i| object.children.get(i))
-        .filter(|n| n.shape == Shape::Object);
-    let Some(about) = about else {
+fn said_by(about: &Node) -> Vec<(String, String)> {
+    if about.shape != Shape::Object {
         return Vec::new();
-    };
+    }
     let mut out: Vec<(String, String)> = about
         .names
         .iter()

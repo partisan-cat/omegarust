@@ -19,7 +19,11 @@ use unicode_normalization::{UnicodeNormalization, is_nfc};
 use super::words::{self, Words, similarity};
 use crate::{
     Error, Language, Result, Text,
-    project::{now, tags_of, text_from},
+    project::{
+        now,
+        outside::{Odd, Sort, vouch},
+        tags_of, text_from,
+    },
 };
 
 /// "OmT1": says that an `SQLite` file is a TM of ours.
@@ -115,7 +119,7 @@ pub struct Match {
 
 /// An open TM.
 pub struct Memory {
-    pub(super) db: Connection,
+    pub(crate) db: Connection,
     pub(super) name: String,
     source: Language,
     target: Language,
@@ -321,6 +325,23 @@ impl Memory {
         }
         prepare(&db)?;
         Self::with(db)
+    }
+
+    /// Looks at a TM from outside before anything opens it: it has the tables of a TM and nothing else, and it is whole.
+    ///
+    /// # Errors
+    /// When it is not one.
+    pub fn vouch(path: &Path) -> Result<()> {
+        let sort = Sort {
+            application: APPLICATION,
+            version: SCHEMA,
+            schema: include_str!("schema.sql"),
+        };
+        vouch(path, &sort).map_err(|odd| match odd {
+            Odd::Newer => Error::new("tm.newer", &[&"TM"]),
+            Odd::Damaged => Error::new("tm.damaged", &[&"TM", &"quick_check"]),
+            Odd::Other(_) | Odd::Old => Error::new("tm.not_one", &[&"file"]),
+        })
     }
 
     fn with(db: Connection) -> Result<Self> {

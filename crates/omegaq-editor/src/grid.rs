@@ -412,14 +412,21 @@ impl Editor {
             }
         });
         let role = o.work.role;
+        let here = o.work.document().map(|d| d.id);
+        let may = |r: &Works| {
+            let link = self.link.as_ref().zip(here);
+            link.is_none_or(|(link, document)| *r == role || link.allows(document, *r))
+        };
+        let all = [
+            Works::Works(Step::Translator),
+            Works::Works(Step::Reviewer1),
+            Works::Works(Step::Reviewer2),
+            Works::Lqa,
+        ];
+        let all: Vec<Works> = all.into_iter().filter(may).collect();
         let roles = pick("role", "user", Self::role_name(role), &t("bar.role")).dropdown_menu(
             move |mut menu: PopupMenu, _, _| {
-                for r in [
-                    Works::Works(Step::Translator),
-                    Works::Works(Step::Reviewer1),
-                    Works::Works(Step::Reviewer2),
-                    Works::Lqa,
-                ] {
+                for r in all.clone() {
                     let this = this.clone();
                     menu = menu.item(
                         PopupMenuItem::new(Self::role_name(r))
@@ -452,6 +459,8 @@ impl Editor {
             .child(documents)
             .child(languages)
             .child(roles)
+            .children(self.link_state(cx))
+            .children(self.near_names(cx))
             .child(div().flex_1())
             .child(
                 div()
@@ -505,6 +514,9 @@ impl Editor {
             if o.typed.is_some() {
                 parts.push(t("status.typing"));
             }
+            if let Some(s) = o.work.get(o.active) {
+                parts.extend(self.near(s.id).map(Self::near_words));
+            }
             if let Some(why) = o.work.why_not(o.active) {
                 parts.push(why.to_string());
             }
@@ -529,7 +541,7 @@ impl Editor {
                 div()
                     .id("person")
                     .cursor_pointer()
-                    .child(self.settings.person())
+                    .child(self.person_here())
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.run(Command::Settings, window, cx);
                     })),
@@ -562,7 +574,10 @@ impl Editor {
         let rate = o.matches.rates.get(&row.id).copied().unwrap_or(0);
 
         let state = row.state();
-        let label = tw("grid.row", &[&row.number, &total, &state]);
+        let mut label = tw("grid.row", &[&row.number, &total, &state]);
+        for near in self.near(row.id) {
+            label = [label, Self::near_words(near)].join(". ");
+        }
         let form = form_label(s, &language);
         let gutter = self.gutter(&row, last_step, chosen, cx);
         let check = if row.target.is_empty() {
@@ -784,7 +799,9 @@ impl Editor {
         } else {
             16.
         };
-        (55. + query + shot + lqa + number).max(GUTTER)
+        // always there in a project of a server, so that no text moves when somebody comes
+        let near = if self.link.is_some() { 20. } else { 0. };
+        (55. + query + shot + lqa + near + number).max(GUTTER)
     }
 
     /// The number and the state: the only place that shows them.
@@ -851,6 +868,7 @@ impl Editor {
                                 }),
                         )
                     })
+                    .children(self.near_mark(row.id))
                     .children(self.lqa_mark(row.id))
                     .children(self.query_mark(row.id))
                     .children(self.screenshot_mark(row.id))

@@ -3,9 +3,11 @@
 
 pub mod actions;
 pub mod align;
+pub mod customer;
 pub mod face;
 pub mod files;
 pub mod filter;
+pub mod forget;
 pub mod formats;
 pub mod grammar;
 pub mod kit;
@@ -28,6 +30,7 @@ pub mod terms;
 pub mod text;
 pub mod tm;
 pub mod tracked;
+pub mod update;
 pub mod view;
 pub mod wire;
 pub mod workflow;

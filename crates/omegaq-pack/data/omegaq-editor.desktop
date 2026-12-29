@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=OmegaQ Editor
+Name={app}
 Comment=Translate documents
 Exec=omegaq-editor %F
 Icon=omegaq-editor

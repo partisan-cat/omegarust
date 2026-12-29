@@ -9,8 +9,8 @@ use omegaq_core::{
     formats::Options as Reading,
     project::{Cutting, Project},
     wire::{
-        Assignment, Given, Kind, Listed, NewPassword, Opened, Part, Person, Rows, SignIn, SignedIn,
-        Team,
+        Assignment, Given, Kind, Linked, Listed, NewPassword, Opened, Part, Person, Resource, Rows,
+        SignIn, SignedIn, Sort, Team,
     },
 };
 use omegaq_net::{Place, Server};
@@ -214,6 +214,32 @@ impl World {
             self.project,
             language.code()
         )
+    }
+
+    /// Makes a TM or term base, en to es-419.
+    pub fn resource(&self, sort: Sort, name: &str) -> Resource {
+        let new = Resource {
+            sort,
+            name: name.into(),
+            source: "en".into(),
+            target: "es-419".into(),
+            ..Resource::default()
+        };
+        self.pm1.server.post("/library", &new).unwrap()
+    }
+
+    /// Uses it in the project, for es-419.
+    pub fn link(&self, r: &Resource, writes: bool) -> Vec<Linked> {
+        let path = format!("{}/library/{}", self.language("es-419"), r.id);
+        let asked = Linked {
+            writes,
+            ..Linked::default()
+        };
+        self.pm1.server.put(&path, &asked).unwrap()
+    }
+
+    pub fn language(&self, code: &str) -> String {
+        format!("/projects/{}/languages/{code}", self.project)
     }
 
     pub fn rows(&self, who: &Who, document: i64, language: &Language) -> omegaq_core::Result<Rows> {

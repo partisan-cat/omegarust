@@ -265,7 +265,9 @@ impl Slicing {
         (self.length(part).of(by) * 100 + all / 2) / all
     }
 
-    fn slices(&self) -> Vec<Slice> {
+    /// The same as the project keeps it.
+    #[must_use]
+    pub fn slices(&self) -> Vec<Slice> {
         let all = self.parts.iter();
         all.map(|p| Slice {
             name: p.name.clone(),
@@ -356,8 +358,21 @@ impl Project {
     /// # Errors
     /// As [`Self::paragraphs`].
     pub fn slicing(&self, document: DocumentId, language: &Language) -> Result<Slicing> {
-        let mut out = Slicing::new(self.paragraphs(document, language)?);
         let slices = self.slices()?.remove(&document).unwrap_or_default();
+        self.slicing_by(document, language, slices)
+    }
+
+    /// How a document is cut by these slices, which a copy gets from the server.
+    ///
+    /// # Errors
+    /// As [`Self::paragraphs`].
+    pub fn slicing_by(
+        &self,
+        document: DocumentId,
+        language: &Language,
+        slices: Vec<Slice>,
+    ) -> Result<Slicing> {
+        let mut out = Slicing::new(self.paragraphs(document, language)?);
         let places: HashMap<i64, usize> = (out.paragraphs.iter().enumerate())
             .map(|(i, p)| (p.unit, i))
             .collect();
@@ -388,6 +403,7 @@ impl Project {
     /// # Errors
     /// When the file cannot be written.
     pub fn set_slicing(&mut self, document: DocumentId, slicing: &Slicing) -> Result<()> {
+        self.at_home()?;
         let slices = slicing.slices();
         self.keep_slices(document, slices)
     }

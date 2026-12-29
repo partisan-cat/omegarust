@@ -225,7 +225,8 @@ pub struct Updated {
 }
 
 /// An earlier version of a document.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Version {
     pub id: DocumentId,
     /// When the next one took its place, and who brought that.
@@ -297,6 +298,11 @@ impl Update {
     #[must_use]
     pub fn options(&self) -> &Options {
         &self.options
+    }
+
+    /// The languages that the document has.
+    pub fn languages(&self) -> impl Iterator<Item = &Language> {
+        self.forms.iter().map(|(_, l, _)| l)
     }
 
     fn forms(&self, language: &Language) -> [Option<u32>; 2] {
@@ -428,6 +434,7 @@ impl Project {
         how: Option<&Options>,
         choices: &Choices,
     ) -> Result<Update> {
+        self.at_home()?;
         let documents = self.documents()?;
         let there = documents.into_iter().find(|d| d.id == document);
         let there = there.ok_or_else(|| Error::new("document.missing", &[]))?;
@@ -672,6 +679,7 @@ impl Project {
     /// When the document is not as it was when the new version was read, or the file cannot be written. The project is
     /// then as it was.
     pub fn update_document(&mut self, update: &Update, choices: &Choices) -> Result<Updated> {
+        self.at_home()?;
         if !update.is_ready() {
             return Err(Error::new("update.not_ready", &[]));
         }
@@ -686,7 +694,7 @@ impl Project {
             &again
         };
         let done = self.together(|p| p.take_update(update, choices))?;
-        self.undo.clear();
+        self.forget_undo();
         self.drafted = None;
         Ok(done)
     }
@@ -1325,6 +1333,7 @@ impl Project {
     /// # Errors
     /// When the document has no such version, or the file cannot be written.
     pub fn delete_version(&mut self, document: DocumentId, version: DocumentId) -> Result<()> {
+        self.at_home()?;
         self.version(document, version)?;
         self.db
             .execute("DELETE FROM documents WHERE id = ?", [version])?;

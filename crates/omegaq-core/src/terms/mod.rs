@@ -14,6 +14,7 @@ pub mod platform;
 mod swap;
 mod tbx;
 
+pub(crate) use base::forget;
 pub use base::{Base, By, ENDINGS};
 pub use entry::{Entry, Term, same};
 pub use find::{Cut, Finder, Sought};

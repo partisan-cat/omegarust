@@ -189,7 +189,7 @@ impl Editor {
 
     /// Takes a review file, says what came of it and goes to the first segment that changed.
     pub fn take_review(&mut self, file: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let person = self.settings.person();
+        let person = self.person_here();
         let Some(o) = &mut self.open else {
             return;
         };

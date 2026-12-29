@@ -226,7 +226,8 @@ fn slow_requests() {
     let token = bearer(w.pm2.server.token());
     let head =
         format!("POST /api/v1/people HTTP/1.1\r\nHost: x\r\n{token}Content-Length: 1000\r\n\r\n");
-    let own: Vec<TcpStream> = (0..32)
+    // some more than that: the question whether it is full takes a place itself
+    let own: Vec<TcpStream> = (0..40)
         .map(|_| {
             let mut s = TcpStream::connect(to).unwrap();
             s.write_all(head.as_bytes()).unwrap();

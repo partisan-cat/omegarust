@@ -17,6 +17,7 @@ use gpui_kit::{
 };
 use omegaq_core::{
     Error, Face, Language, Text,
+    customer::customer,
     limits::Measurer,
     project::lqa::LqaError,
     project::progress::ProgressReport,
@@ -29,6 +30,7 @@ use omegaq_net::Web;
 use crate::{
     actions::Automation,
     alignment::AlignmentPage,
+    away::Link,
     changes::taken_out,
     commands::{Command, Do, InsertMatch},
     comparison::ComparePage,
@@ -61,6 +63,7 @@ use crate::{
     quality::{Checks, Quality, Rules},
     queries::Queries,
     querywindow::{For, SetUp},
+    renewal::Renewal,
     replace::Replacer,
     reviewing::{Reviewing, is_review},
     screenshots::Screens,
@@ -270,12 +273,16 @@ pub struct Editor {
     pub home: Option<HomePage>,
     pub finder: Option<Finder>,
     pub on_server: crate::server::OnServer,
+    /// The open project is a copy of one there.
+    pub link: Option<Link>,
     pub shelves: LibraryPage,
     pub tm_page: Option<TmPage>,
     pub tm_replacer: Option<TmReplacer>,
     pub term_list: Option<TermList>,
     pub dashboard: Dashboard,
     pub updating: Option<Updating>,
+    /// A newer version of the program itself.
+    pub renewal: Renewal,
     pub versions: Option<Versions>,
     pub palette: Option<Palette>,
     /// The commands that were found by their names, the last first.
@@ -320,6 +327,8 @@ pub struct Editor {
     pub reviewing: Reviewing,
     pub pace: Pace,
     pub focus: FocusHandle,
+    /// The picture of the customer whose program this is.
+    pub logo: Option<Arc<Image>>,
     subscriptions: Vec<Subscription>,
 }
 
@@ -437,24 +446,8 @@ impl Editor {
         window.on_window_should_close(cx, {
             let this = cx.entity().downgrade();
             move |window, cx| {
-                let (at, maximized) = match window.window_bounds() {
-                    WindowBounds::Windowed(b) => (b, false),
-                    WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => (b, true),
-                };
-                // the project is closed here, not left to the end of the program
-                this.update(cx, |this, cx| {
-                    this.save_typed(cx);
-                    this.finish_matches(cx);
-                    this.leave_base(cx);
-                    this.close_tm(cx);
-                    this.open = None;
-                    this.tool.stop();
-                    let place = [at.origin.x, at.origin.y, at.size.width, at.size.height];
-                    this.settings.window = Some(place.map(f32::from));
-                    this.settings.maximized = maximized;
-                    this.save_settings(cx);
-                })
-                .ok();
+                this.update(cx, |this, cx| this.close_everything(window, cx))
+                    .ok();
                 true
             }
         });
@@ -501,12 +494,14 @@ impl Editor {
             weighing: None,
             finder: None,
             on_server: crate::server::OnServer::default(),
+            link: None,
             shelves: LibraryPage::default(),
             tm_page: None,
             tm_replacer: None,
             term_list: None,
             dashboard: Dashboard::default(),
             updating: None,
+            renewal: Renewal::default(),
             versions: None,
             palette: None,
             last_commands: Vec::new(),
@@ -540,6 +535,10 @@ impl Editor {
             reviewing: Reviewing::default(),
             pace: Pace::default(),
             focus: cx.focus_handle(),
+            logo: customer().and_then(|c| {
+                let image = Image::from_bytes(ImageFormat::Png, c.logo.clone()?);
+                Some(Arc::new(image))
+            }),
             subscriptions,
         };
         this.stop_tool();
@@ -547,6 +546,11 @@ impl Editor {
         this.focus.focus(window, cx);
         if !files.is_empty() {
             this.take_files(files, window, cx);
+        } else if customer().is_some_and(|c| !c.server.is_empty())
+            && this.settings.server.address.is_empty()
+        {
+            // the first thing that there is to do in a customer's program
+            this.my_assignments(window, cx);
         }
         this
     }
@@ -621,6 +625,8 @@ impl Editor {
                 self.renew_terms(cx);
             }
         }
+        self.exchange_now_and_then(window, cx);
+        self.rate_in_sight(cx);
         self.queries_now_and_then(cx);
         self.screenshots_now_and_then(cx);
         if self.note.as_ref().is_some_and(|n| n.until < Instant::now()) {
@@ -643,7 +649,11 @@ impl Editor {
         self.leave_base(cx);
         self.close_tm(cx);
         self.save_settings(cx);
-        window.set_window_title(&tw("app.title.project", &[&work.name()]));
+        window.set_window_title(
+            &self
+                .settings
+                .title(tw("app.title.project", &[&work.name()])),
+        );
         let list = ListState::new(work.len(), ListAlignment::Top, px(400.));
         self.open = Some(Open {
             progress: work.progress(),
@@ -656,7 +666,10 @@ impl Editor {
             anchor: 0,
             side: Side::Target,
             typed: None,
-            typed_at: Instant::now(),
+            // nobody has typed anything yet
+            typed_at: Instant::now()
+                .checked_sub(Duration::from_secs(60))
+                .unwrap_or_else(Instant::now),
             settled_at: Instant::now(),
             fixing: false,
             comments: Vec::new(),
@@ -701,13 +714,16 @@ impl Editor {
         let done = Work::open(path, &self.settings.person());
         if let Some(work) = self.tell(done, cx) {
             self.start_work(work, window, cx);
+            self.begin_link(window, cx);
         }
     }
 
     pub fn close_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save_typed(cx);
         self.finish_matches(cx);
+        self.send_last(false, cx);
         self.open = None;
+        self.link = None;
         self.finder = None;
         self.leave_base(cx);
         self.close_tm(cx);
@@ -730,7 +746,7 @@ impl Editor {
         self.go_to = None;
         self.page = Page::Start;
         self.focus.focus(window, cx);
-        window.set_window_title(&t("app.title"));
+        window.set_window_title(&self.settings.title(t("app.title")));
         cx.notify();
     }
 
@@ -797,6 +813,25 @@ impl Editor {
         .detach();
     }
 
+    /// The program ends: the project is closed here, and not left to the end of the program.
+    pub fn close_everything(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let (at, maximized) = match window.window_bounds() {
+            WindowBounds::Windowed(b) => (b, false),
+            WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => (b, true),
+        };
+        self.save_typed(cx);
+        self.finish_matches(cx);
+        self.send_last(true, cx);
+        self.leave_base(cx);
+        self.close_tm(cx);
+        self.open = None;
+        self.tool.stop();
+        let place = [at.origin.x, at.origin.y, at.size.width, at.size.height];
+        self.settings.window = Some(place.map(f32::from));
+        self.settings.maximized = maximized;
+        self.save_settings(cx);
+    }
+
     /// Asks for a folder.
     pub fn ask_folder(
         &mut self,
@@ -850,14 +885,20 @@ impl Editor {
         let Some(o) = &self.open else {
             return;
         };
+        let done = o.work.export(to, self.settings.unconfirmed());
+        if self.tell(done, cx).is_some() {
+            self.exported(to, gate.map(|(n, _)| n), cx);
+        }
+    }
+
+    /// Says that the document is written, and what is not as it should be in it. `found`: the errors and warnings of QA.
+    pub fn exported(&mut self, to: &Path, found: Option<[usize; 2]>, cx: &mut Context<Self>) {
+        let Some(o) = &self.open else {
+            return;
+        };
         let empty = o.work.empty();
         let wrong = o.work.wrong_tags();
-        let unconfirmed = self.settings.unconfirmed();
         let not = o.work.not_confirmed();
-        let done = o.work.export(to, unconfirmed);
-        if self.tell(done, cx).is_none() {
-            return;
-        }
         let mut text = tw("export.done", &[&to.display()]);
         if empty > 0 {
             text.push('\n');
@@ -876,7 +917,7 @@ impl Editor {
             text.push(' ');
             text.push_str(&tw("export.tags", &[&wrong]));
         }
-        if let Some(([errors, warnings], _)) = gate.filter(|(n, _)| *n != [0, 0]) {
+        if let Some([errors, warnings]) = found.filter(|n| *n != [0, 0]) {
             text.push('\n');
             text.push_str(&tw("export.quality", &[&errors, &warnings]));
         }
@@ -905,7 +946,16 @@ impl Editor {
         if o.list.item_count() == n {
             o.list.remeasure();
         } else {
+            // the list forgets where it was: the rows stay where the eye has them, if the one to go to is among them
+            let to = row.unwrap_or(o.active);
+            let same = o.active.abs_diff(to) < 2 && o.list.bounds_for_item(o.active).is_some();
+            let near_top = ListOffset {
+                item_ix: to.saturating_sub(3),
+                offset_in_item: px(0.),
+            };
+            let top = same.then(|| o.list.logical_scroll_top());
             o.list.reset(n);
+            o.list.scroll_to(top.unwrap_or(near_top));
         }
         o.closed.clear();
         o.chosen.clear();
@@ -1356,7 +1406,7 @@ impl Editor {
         }
     }
 
-    fn count(done: Done) -> String {
+    pub fn count(done: Done) -> String {
         let mut text = tw("rows.changed", &[&done.changed]);
         if done.already > 0 {
             text.push_str(&tw("rows.already", &[&done.already]));
@@ -1421,6 +1471,10 @@ impl Editor {
         let done = o.work.confirm(row, &text);
         if done.is_ok() {
             o.typed = None;
+        }
+        if let Some(link) = &mut self.link {
+            // the others see it at once
+            link.next = Instant::now();
         }
         if self.tell(done, cx).is_none() {
             return;
@@ -1520,6 +1574,7 @@ impl Editor {
             Command::TakeBack => self.on_rows(&t("done.taken_back"), Work::take_back, window, cx),
             Command::CopySource => self.on_rows(&t("done.copied"), Work::copy_source, window, cx),
             Command::Clear => self.on_rows(&t("done.cleared"), Work::clear, window, cx),
+            Command::Lock if self.is_copy() => self.lock_there(window, cx),
             Command::Lock => {
                 let mut locked = false;
                 self.on_rows(
@@ -1582,6 +1637,7 @@ impl Editor {
                 target.focus(window, cx);
                 window.dispatch_action(Box::new(Undo), cx);
             }
+            Command::Join if self.is_copy() => self.join_there(window, cx),
             Command::Join => {
                 self.save_typed(cx);
                 let Some(o) = &mut self.open else {
@@ -1655,6 +1711,8 @@ impl Editor {
                 window,
                 cx,
             ),
+            Command::AddDocuments | Command::Update | Command::Home | Command::Slices
+                if !self.may_build(cx) => {}
             Command::AddDocuments => self.ask_files(
                 t("start.files.add"),
                 true,
@@ -1687,6 +1745,7 @@ impl Editor {
             Command::Update => self.ask_newer(None, Choices::default(), window, cx),
             Command::Library => self.enter_page(Page::Library, window, cx),
             Command::Server => self.enter_page(Page::Server, window, cx),
+            Command::MyAssignments => self.my_assignments(window, cx),
             Command::ReplaceInTms => self.enter_page(Page::TmReplace, window, cx),
             Command::Palette => self.open_palette(window, cx),
             Command::Views => self.enter_page(Page::Views, window, cx),
@@ -1694,7 +1753,7 @@ impl Editor {
             Command::Keys => self.begin_keys(window, cx),
             Command::Memories => self.enter_page(Page::Memories, window, cx),
             Command::NewTerm => self.new_term(window, cx),
-            Command::QuickTerm => self.quick_term(cx),
+            Command::QuickTerm => self.quick_term(window, cx),
             Command::TermBases => self.enter_page(Page::Terms, window, cx),
             Command::Quality => self.toggle_quality(window, cx),
             Command::Checks => self.enter_page(Page::Checks, window, cx),
@@ -1728,6 +1787,9 @@ impl Editor {
                 }
                 self.rate_rows(cx);
             }
+            Command::Export if self.is_copy() => self.export_there(false, window, cx),
+            Command::ExportTo if self.is_copy() => self.export_there(true, window, cx),
+            Command::ExportAll if self.is_copy() => self.export_all_there(window, cx),
             Command::Export => {
                 if let Some(to) = self.open.as_ref().and_then(|o| o.work.export_path()) {
                     self.export(&to, cx);
@@ -1806,7 +1868,7 @@ impl Editor {
     /// Splits the open segment where the caret is in its source.
     fn split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save_typed(cx);
-        let caret = self.source.read(cx).cursor();
+        let (caret, copy) = (self.source.read(cx).cursor(), self.is_copy());
         let Some(o) = &mut self.open else {
             return;
         };
@@ -1821,7 +1883,10 @@ impl Editor {
         };
         let seen = view(&s.source, &s.source, self.settings.show());
         let at = seen.place_in(&s.source, caret);
-        let row = o.active;
+        let (row, id) = (o.active, s.id);
+        if copy {
+            return self.split_there(id, at.unwrap_or_default(), window, cx);
+        }
         let done = o.work.split(row, at.unwrap_or_default());
         if self.tell(done, cx).is_some() {
             self.rows_changed(Some(row), window, cx);
@@ -1837,6 +1902,9 @@ impl Editor {
             return;
         }
         self.save_typed(cx);
+        if self.is_copy() && self.undo_cut_there(window, cx) {
+            return;
+        }
         let Some(o) = &mut self.open else {
             return;
         };
@@ -1924,6 +1992,7 @@ impl Editor {
         };
         let done = o.work.show(document, language);
         if self.tell(done, cx).is_some() {
+            self.fit_role();
             if let Some(o) = &mut self.open {
                 o.matches.other_rows();
             }
@@ -1946,6 +2015,16 @@ impl Editor {
     }
 
     pub fn set_role(&mut self, role: Role, window: &mut Window, cx: &mut Context<Self>) {
+        let document = self
+            .open
+            .as_ref()
+            .and_then(|o| o.work.document())
+            .map(|d| d.id);
+        if let (Some(link), Some(document)) = (&self.link, document)
+            && !link.allows(document, role)
+        {
+            return self.say_bad(tw("away.role", &[&Self::role_name(role)]), cx);
+        }
         self.save_typed(cx);
         if let Some(o) = &mut self.open {
             o.work.role = role;

@@ -26,16 +26,17 @@ use omegaq_core::{
     queries::Place,
     screenshots::{
         ByHand, Folder, From, Inside, KnownTexts, Listed, Picture, Rules, Screenshots, Shot, Shots,
-        Source, connect, ending_of, here, in_document, moved, name_for, size_of,
+        Source, connect, ending_of, here, in_document, is_inside, name_for, size_of,
     },
 };
-use omegaq_net::Web;
+use omegaq_net::{Of, Server, Web};
 
 use crate::{
     commands::Command,
     editor::Editor,
     layout::Pane,
     querywindow::For,
+    sharing::Theirs,
     texts::{t, tw},
 };
 
@@ -68,6 +69,8 @@ pub struct Screens {
     folder: Arc<Folder>,
     listed: Vec<(From, Vec<Listed>)>,
     by_hand: HashMap<SegmentId, ByHand>,
+    /// What the server has found in its documents.
+    pub theirs: Theirs,
     shots: Shots,
     pictured: HashSet<SegmentId>,
     /// The Excel documents have been looked through.
@@ -95,6 +98,20 @@ impl Screens {
 
     pub fn has_some(&self) -> bool {
         !self.pictured.is_empty()
+    }
+
+    /// Another one for each project that is opened.
+    pub fn number(&self) -> u64 {
+        self.number
+    }
+
+    /// The server could not be asked what is in the documents.
+    pub fn ask_again(&mut self) {
+        self.documents_read = false;
+    }
+
+    pub fn wants_documents(&self) -> bool {
+        self.rules.documents && !self.documents_read && !self.running
     }
 
     pub fn folder(&self) -> &Folder {
@@ -236,6 +253,8 @@ enum Bytes {
     /// A part of a document of the project.
     Document(Vec<u8>, String),
     Link(String),
+    /// One of a document that is on a server: of which segment, and which of its pictures.
+    There(Server, Of, SegmentId, usize),
 }
 
 impl Bytes {
@@ -246,6 +265,9 @@ impl Bytes {
             Self::Read(bytes, part) => image_of(pictures::part(&bytes, &part)?, &part),
             Self::Document(bytes, part) => image_of(pictures::part(&bytes, &part)?, &part),
             Self::Link(link) => image_of(from_web(&link, web, keep)?, &link),
+            Self::There(server, of, segment, at) => {
+                image_of(server.picture(&of, segment, at)?, &t("shots.in.document"))
+            }
         }
     }
 }
@@ -323,7 +345,9 @@ impl Editor {
         if s.running {
             return;
         }
-        let books: Vec<Book> = if s.rules.documents && !s.documents_read {
+        let number = s.number;
+        let theirs = o.work.away().is_some() && s.rules.documents && !s.documents_read;
+        let books: Vec<Book> = if s.rules.documents && !s.documents_read && !theirs {
             // what cannot be read has no pictures
             o.work.books().unwrap_or_default()
         } else {
@@ -331,6 +355,13 @@ impl Editor {
         };
         let s = &mut o.screens;
         s.documents_read = true;
+        if theirs {
+            self.fetch_pictured(number, cx);
+        }
+        let Some(o) = &mut self.open else {
+            return;
+        };
+        let s = &mut o.screens;
         if s.place.is_none() && s.list.is_none() && books.is_empty() {
             if !s.by_hand.is_empty() {
                 self.connect_screenshots(cx);
@@ -403,18 +434,22 @@ impl Editor {
                     s.listed.push((From::Document, documents));
                 }
                 this.connect_screenshots(cx);
-                // whoever opens a project with screenshots sees them, unless they closed the pane once
-                let some = this.open.as_ref().is_some_and(|o| o.screens.has_some());
-                if some && this.settings.screenshots.is_none() {
-                    this.settings.screenshots = Some(true);
-                    this.show_found_pane(Some(Pane::Screenshots), cx);
-                    this.save_settings(cx);
-                }
-                cx.notify();
+                this.screenshots_seen(cx);
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Whoever opens a project with screenshots sees them, unless they closed the pane once.
+    pub fn screenshots_seen(&mut self, cx: &mut Context<Self>) {
+        let some = self.open.as_ref().is_some_and(|o| o.screens.has_some());
+        if some && self.settings.screenshots.is_none() {
+            self.settings.screenshots = Some(true);
+            self.show_found_pane(Some(Pane::Screenshots), cx);
+            self.save_settings(cx);
+        }
+        cx.notify();
     }
 
     /// Finds again which segments the screenshots are of: the segments may be other ones now.
@@ -423,7 +458,11 @@ impl Editor {
             return;
         };
         let s = &o.screens;
-        if s.folder.files().is_empty() && s.listed.is_empty() && s.by_hand.is_empty() {
+        if s.folder.files().is_empty()
+            && s.listed.is_empty()
+            && s.by_hand.is_empty()
+            && s.theirs.all.is_empty()
+        {
             return;
         }
         let all = o.work.all_segments();
@@ -449,6 +488,7 @@ impl Editor {
                 by_name: s.rules.by_name,
                 listed: &s.listed,
                 by_hand: &s.by_hand,
+                known: &s.theirs.all,
             },
             places,
         );
@@ -500,6 +540,8 @@ impl Editor {
         let o = self.open.as_ref()?;
         let s = &o.screens;
         Some(Ok(match picture {
+            // nothing else that somebody has written there
+            Picture::File(file) if !is_inside(file) => return None,
             Picture::File(file) => Bytes::File(s.place.as_ref()?.join(file)),
             Picture::Name(_) => return None,
             // not before somebody has said that it may ask the web
@@ -507,6 +549,12 @@ impl Editor {
             Picture::Link(link) => Bytes::Link(link.clone()),
             Picture::Part(Inside::List, part) => Bytes::Part(s.list.clone()?, part.clone()),
             Picture::Part(Inside::Queries, part) => Bytes::Read(o.queries.bytes()?, part.clone()),
+            Picture::Part(Inside::Document(_), _) if self.is_copy() => {
+                match self.picture_there(picture) {
+                    Some((server, of, segment, at)) => Bytes::There(server, of, segment, at),
+                    None => return Some(Err(Error::new("server.sign_in", &[]))),
+                }
+            }
             Picture::Part(Inside::Document(id), part) => match o.work.original(*id) {
                 Ok(bytes) => Bytes::Document(bytes, part.clone()),
                 Err(e) => return Some(Err(e)),
@@ -734,6 +782,18 @@ impl Editor {
         .detach();
     }
 
+    /// What people have said about screenshots, when somebody else has.
+    pub fn take_by_hand(&mut self, all: HashMap<SegmentId, ByHand>, cx: &mut Context<Self>) {
+        if let Some(o) = &mut self.open
+            && o.screens.by_hand != all
+        {
+            o.screens.by_hand = all;
+            self.show_by_hand(cx);
+            // there can be a new file, too
+            self.look_at_screenshots(cx);
+        }
+    }
+
     /// Keeps what a person said about screenshots, and shows what comes of it.
     fn said_by_hand(&mut self, cx: &mut Context<Self>) {
         let Some(o) = &mut self.open else {
@@ -742,12 +802,17 @@ impl Editor {
         o.screens.by_hand.retain(|_, s| *s != ByHand::default());
         let kept = o.work.set_screenshots_by_hand(&o.screens.by_hand);
         self.tell(kept, cx);
+        self.show_by_hand(cx);
+    }
+
+    fn show_by_hand(&mut self, cx: &mut Context<Self>) {
         self.connect_screenshots(cx);
         // the last one of all is gone
         if let Some(o) = &mut self.open
             && o.screens.folder.files().is_empty()
             && o.screens.listed.is_empty()
             && o.screens.by_hand.is_empty()
+            && o.screens.theirs.all.is_empty()
         {
             o.screens.shots.clear();
             o.screens.pictured.clear();
@@ -794,12 +859,7 @@ impl Editor {
                 let Some(said) = said.map(|s| beside.join(s)) else {
                     return;
                 };
-                let new = moved(&said.to_string_lossy(), &folder.to_string_lossy());
-                this.settings.moved.retain(|(from, _)| *from != new.0);
-                this.settings.moved.insert(0, new);
-                this.save_settings(cx);
-                this.load_screenshots(cx);
-                this.load_queries(cx);
+                this.is_here(&said, &folder, cx);
             },
             window,
             cx,
@@ -1042,7 +1102,7 @@ impl Editor {
                         .label(t("shots.again"))
                         .on_click(cx.listener(|this, _, _, cx| this.screenshots_again(cx))),
                 );
-        } else {
+        } else if self.manages() {
             buttons = buttons.child(
                 Button::new("shots-set-up")
                     .xsmall()

@@ -288,12 +288,23 @@ impl Editor {
         let (Some(entry), Some(base)) = (self.written_entry(cx), self.open_base()) else {
             return;
         };
+        let was = self.entry.as_ref().and_then(|f| f.was.clone());
+        let there = self.entry.as_ref().map(|f| f.base.clone());
+        if there.is_some_and(|base| self.is_there(&base)) {
+            if was.is_some() {
+                return self.say_bad(t("away.entry"), cx);
+            }
+            let then = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                this.say(t("entry.saved"), cx);
+                this.leave_entry(window, cx);
+            };
+            return self.add_term_there(&entry, then, window, cx);
+        }
         let person = self.settings.person();
         let by = By {
             person: &person,
             at: &now(),
         };
-        let was = self.entry.as_ref().and_then(|f| f.was.clone());
         let done = base.and_then(|mut b| match &was {
             Some(was) => b.change(was, &entry, by),
             None => b.add(&entry, by),
@@ -310,6 +321,10 @@ impl Editor {
         let (Some(was), Some(base)) = (was, self.open_base()) else {
             return;
         };
+        let there = self.entry.as_ref().map(|f| f.base.clone());
+        if there.is_some_and(|base| self.is_there(&base)) {
+            return self.say_bad(t("away.entry"), cx);
+        }
         let done = base.and_then(|mut b| b.remove(&was));
         if self.tell(done, cx).is_some() {
             self.base_changed(1);

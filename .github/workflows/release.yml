@@ -71,7 +71,8 @@ jobs:
       # what goes out is tried: installed, started, and taken away again
       - if: runner.os == 'Linux'
         run: |
-          mkdir try && tar -xzf dist/*.tar.gz -C try && cd "try/OmegaQ Editor"
+          mkdir try && tar -xzf dist/OmegaQ-Server-*.tar.gz -C try && "try/OmegaQ Server/omegaq-server" help | head -1
+          tar -xzf dist/OmegaQ-Editor-*.tar.gz -C try && cd "try/OmegaQ Editor"
           ./omegaq help | head -1
           ldd omegaq-editor | grep "not found" && exit 1
           HOME="$PWD/home" ./install.sh && test -x home/.local/bin/omegaq-editor
@@ -91,7 +92,17 @@ jobs:
           $editor = Start-Process "$folder\OmegaQ Editor.exe" -PassThru
           Start-Sleep 15
           if ($editor.HasExited) { throw "The editor closed by itself, with $($editor.ExitCode)" }
+          # an update waits until the editor is closed, takes its place and starts it again
+          $update = Start-Process $setup '/S /UPDATE' -PassThru
+          Start-Sleep 5
+          if ($update.HasExited) { throw 'The update did not wait for the editor' }
           Stop-Process $editor
+          if (-not $update.WaitForExit(60000)) { throw 'The update does not end' }
+          if ($update.ExitCode -ne 0) { throw "The update ended with $($update.ExitCode)" }
+          Start-Sleep 10
+          $again = Get-Process 'OmegaQ Editor' -ErrorAction SilentlyContinue
+          if (-not $again) { throw 'The update did not start the editor again' }
+          Stop-Process $again
           Start-Sleep 3
           Start-Process "$folder\Uninstall.exe" '/S' -Wait
           # it goes on by itself for a moment

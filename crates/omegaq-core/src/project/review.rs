@@ -6,8 +6,8 @@ use std::{collections::HashMap, ops::Range};
 use rusqlite::params;
 
 use super::{
-    Confirmed, DocumentId, Highlight, Origin, Project, Segment, SegmentId, now, person_id,
-    undo::Before, waiting::Waiting,
+    Confirmed, DocumentId, Highlight, Origin, Project, Segment, SegmentId, now, undo::Before,
+    waiting::Waiting,
 };
 use crate::{
     Error, Language, Result, Text,
@@ -373,12 +373,8 @@ impl Project {
                 continue;
             }
             let who = if who.is_empty() { by } else { who };
-            let person = person_id(&self.db, who)?;
             let at = if *at == 0 { now() } else { *at };
-            self.db.execute(
-                "INSERT INTO comments (segment, language, at, person, text) VALUES (?, ?, ?, ?, ?)",
-                params![id, number, at, person, text],
-            )?;
+            self.add_comment(id, number, who, at, text)?;
             count += 1;
         }
         Ok(count)

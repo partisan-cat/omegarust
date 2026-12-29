@@ -18,9 +18,10 @@ use omegaq_core::{
     library::{Kind, Library, SetUp, Template},
     limits::Limits,
     project::{
-        Attached, Choices, Cutting, Details, Document, DocumentId, Highlight, Highlights, Ignored,
-        NewLanguage, Origin, Overview, Overwrite, Own, Project, Removed, Segment, SegmentId, Stand,
-        Taken, TakenOut, TooLong, Unconfirmed, Update, Version, View,
+        Attached, Away, Choices, Cut, Cutting, Details, Document, DocumentId, Highlight,
+        Highlights, Ignored, Mark as Stamp, NewLanguage, Origin, Overview, Overwrite, Own, Project,
+        Segment, SegmentId, Sent, Setting, State, Taken, TakenOut, TooLong, Unconfirmed, Update,
+        Version, View,
         compare::{Against, Comparison},
         context,
         corrections::{Client, Correction, What},
@@ -42,6 +43,7 @@ use omegaq_core::{
     tm::{Entry, Fill, Wanted, delta::size, shelf::memories_of},
     tracked::{Change, Tracked},
     view::Conditions,
+    wire::{self, Took},
     workflow::{Order, Role, Step},
 };
 
@@ -112,8 +114,6 @@ pub struct Work {
     pending: Pending,
     /// Coloured parts of the texts of the open language.
     highlights: Highlights,
-    /// How many words the documents have, for those that were counted.
-    words: HashMap<(Language, DocumentId), usize>,
     /// Who has worked in the project, the first one first: each has a colour.
     people: Vec<String>,
     platforms: Vec<Platform>,
@@ -172,7 +172,12 @@ pub struct Done {
 
 impl Work {
     pub fn open(path: &Path, person: &str) -> Result<Self> {
-        Self::with(Project::open(path, person)?, path)
+        let mut project = Project::open(path, person)?;
+        // what is done in a copy is done by the account
+        if let Some(name) = project.away().map(|a| a.name.clone()) {
+            project.work_as(&name);
+        }
+        Self::with(project, path)
     }
 
     /// A new project with its documents. When one cannot be read, there is no project either.
@@ -219,7 +224,6 @@ impl Work {
             pending: Pending::default(),
             highlights: Highlights::new(),
             people: Vec::new(),
-            words: HashMap::new(),
         };
         out.reload()?;
         out.pending = Pending::default();
@@ -235,35 +239,165 @@ impl Work {
         self.reload()
     }
 
-    /// How far each document is, in each language.
-    pub fn stands(&self) -> Result<Vec<(Language, HashMap<DocumentId, Stand>)>> {
-        let all = self.project.targets();
-        all.map(|l| Ok((l.clone(), self.project.stands(l)?)))
-            .collect()
+    // ------------------------------------------------------------------ a copy of a project on a server
+
+    /// Where it belongs, if it is a copy.
+    pub fn away(&self) -> Option<&Away> {
+        self.project.away()
     }
 
-    /// Counts the words of the documents, for each language: they differ where a language has more plural forms.
-    pub fn count_words(&mut self) -> Result<()> {
-        let mut out = HashMap::new();
-        for l in self.project.targets() {
-            for (document, n) in self.project.words_in(l)? {
-                out.insert((l.clone(), document), n);
+    /// What the server does not have yet, with the versions that the segments have here.
+    pub fn unsent(&self, except: Option<SegmentId>, most: usize) -> Result<Vec<(Sent, i64)>> {
+        self.project.unsent(except, most)
+    }
+
+    pub fn count_unsent(&self) -> Result<usize> {
+        self.project.count_unsent()
+    }
+
+    /// Takes what the server said to what was sent. Gives also the segments that look different now.
+    pub fn take_answers(
+        &mut self,
+        sent: &[(Sent, i64)],
+        took: Vec<Took>,
+    ) -> Result<(omegaq_net::Kept, Vec<SegmentId>)> {
+        let done = omegaq_net::take_answers(&mut self.project, sent, took)?;
+        self.renew(&done.1)?;
+        Ok(done)
+    }
+
+    /// The segments that are different on the server. `None`: the copy has to be fetched again.
+    pub fn stale(&self, marks: &[(SegmentId, Stamp)], all: bool) -> Result<Option<Vec<SegmentId>>> {
+        self.project.stale(marks, all)
+    }
+
+    /// Takes segments as they are on the server, but for the one that somebody types in. Gives those that look different
+    /// now.
+    pub fn take_states(
+        &mut self,
+        states: &[State],
+        except: Option<SegmentId>,
+    ) -> Result<Vec<SegmentId>> {
+        let mut changed = Vec::new();
+        self.project.together(|p| {
+            for s in states.iter().filter(|s| Some(s.segment) != except) {
+                if p.take_state(s)? {
+                    changed.push(s.segment);
+                }
             }
+            Ok(())
+        })?;
+        self.renew(&changed)?;
+        Ok(changed)
+    }
+
+    /// Whether the person may change the settings of the project in this copy.
+    pub fn manage(&mut self, manages: bool) {
+        self.project.manage(manages);
+    }
+
+    pub fn unsent_settings(&self) -> Result<Vec<Setting>> {
+        self.project.unsent_settings()
+    }
+
+    pub fn settings_sent(&mut self, sent: &[Setting]) -> Result<()> {
+        self.project.settings_sent(sent)
+    }
+
+    pub fn has_other_settings(&self, there: i64) -> Result<bool> {
+        self.project.has_other_settings(there)
+    }
+
+    /// Takes the settings as they are on the server. Gives the names of the new ones.
+    pub fn take_settings(&mut self, there: &[Setting]) -> Result<Vec<String>> {
+        let changed = self.project.take_settings(there)?;
+        if !changed.is_empty() {
+            self.platforms = self.project.platforms()?;
+            self.reload()?;
         }
-        self.words = out;
+        Ok(changed)
+    }
+
+    pub fn linked_queries(&self) -> Result<HashMap<String, SegmentId>> {
+        self.project.linked_queries()
+    }
+
+    pub fn by_hand(&self) -> Result<HashMap<SegmentId, ByHand>> {
+        self.project.screenshots_by_hand()
+    }
+
+    /// What the project says about files, for the server that it goes to.
+    pub fn places(&self, library: &Library) -> Result<wire::Settings> {
+        crate::sharing::places(&self.project, &self.path, library)
+    }
+
+    /// Reads these segments again, if they are loaded.
+    fn renew(&mut self, ids: &[SegmentId]) -> Result<()> {
+        let two = self.project.with_two_versions(&self.language)?;
+        self.two = two.into_iter().collect();
+        self.lqa_open = self.project.lqa_open(&self.language)?;
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let ids: HashSet<SegmentId> = ids.iter().copied().collect();
+        for s in self.segments.iter_mut().filter(|s| ids.contains(&s.id)) {
+            self.pending.segments.insert(s.id);
+            *s = self.project.segment(s.id, &self.language)?;
+        }
         Ok(())
     }
 
-    /// The words of a document's source in a language, once [`Self::count_words`] counted them.
-    pub fn words_of(&self, language: &Language, document: DocumentId) -> usize {
-        let key = (language.clone(), document);
-        self.words.get(&key).copied().unwrap_or_default()
+    /// Takes what came of something that was done on the server. Whether the copy has the segments now that it should
+    /// have.
+    pub fn take_outcome(&mut self, outcome: &wire::Outcome) -> Result<bool> {
+        let cut = self.project.take_cuts(&outcome.cuts)?;
+        // what was written here meanwhile stays
+        let mine = self.project.unsent(None, usize::MAX)?;
+        let new = |s: &&State| !mine.iter().any(|(m, _)| m.segment == s.segment);
+        let states: Vec<State> = outcome.states.iter().filter(new).cloned().collect();
+        self.take_states(&states, None)?;
+        if cut {
+            self.reload()?;
+        }
+        self.has_shape(outcome.ground, outcome.shape)
+    }
+
+    /// Cuts paragraphs as they are cut on the server.
+    pub fn take_cuts(&mut self, cuts: &[Cut]) -> Result<()> {
+        if self.project.take_cuts(cuts)? {
+            self.reload()?;
+        }
+        Ok(())
+    }
+
+    /// Whether the copy has just the segments that it should have.
+    pub fn has_shape(&mut self, ground: i64, shape: i64) -> Result<bool> {
+        self.project.has_shape(ground, shape)
+    }
+
+    /// Whether only the cuts can be another way than when the copy was made.
+    pub fn has_ground(&self, ground: i64) -> Result<bool> {
+        self.project.has_ground(ground)
+    }
+
+    /// How many changes can be taken back.
+    pub fn undo_steps(&self) -> usize {
+        self.project.undo_steps()
+    }
+
+    /// Why the segments of these documents cannot be changed now.
+    pub fn close_documents(&mut self, closed: HashMap<DocumentId, Error>) {
+        self.project.close_documents(closed);
+    }
+
+    /// Why the document that is open cannot be worked on now.
+    pub fn closed(&self) -> Option<&Error> {
+        self.project.closed_documents().get(&self.document()?.id)
     }
 
     /// More languages to translate into: all of them, or none if one cannot be.
     pub fn add_languages(&mut self, languages: &[Language]) -> Result<Vec<NewLanguage>> {
-        let project = &mut self.project;
-        project.together(|p| languages.iter().map(|l| p.add_language(l)).collect())
+        self.project.add_languages(languages)
     }
 
     /// Gives a new project what a template has.
@@ -349,11 +483,6 @@ impl Work {
     pub fn rename_document(&mut self, id: DocumentId, name: &str) -> Result<()> {
         self.project.rename_document(id, name)?;
         self.other_documents()
-    }
-
-    /// The documents that were taken out, the last one first.
-    pub fn removed(&self) -> Result<Vec<Removed>> {
-        self.project.removed_documents()
     }
 
     pub fn remove_document(&mut self, id: DocumentId) -> Result<()> {
@@ -507,27 +636,37 @@ impl Work {
                 if language == open {
                     seen = segments.len();
                 }
-                let conditions = Conditions {
-                    listed: true,
-                    ..Conditions::default()
-                };
-                let mut words = 0;
-                for id in &segments {
-                    words += size(&p.segment(*id, &language)?.source).words;
-                }
-                let taken = p.views(&language)?;
-                let mut free = name.to_owned();
-                let mut n = 2;
-                while taken.iter().any(|v| v.name == free) {
-                    free = format!("{name} ({n})");
-                    n += 1;
-                }
-                p.add_view(&language, &free, &conditions, &segments, words)?;
+                list_view(p, &language, name, &segments)?;
             }
             Ok(())
         })?;
         self.other_documents()?;
         Ok(seen)
+    }
+
+    /// Makes a view with some segments, as far as they are here. Says how many it has.
+    pub fn list_view(&mut self, name: &str, segments: &[SegmentId]) -> Result<usize> {
+        let mut here: Vec<SegmentId> = Vec::new();
+        for id in segments {
+            if self.project.segment(*id, &self.language).is_ok() {
+                here.push(*id);
+            }
+        }
+        if !here.is_empty() {
+            list_view(&mut self.project, &self.language, name, &here)?;
+            self.reload()?;
+        }
+        Ok(here.len())
+    }
+
+    /// How a document is cut by slices that the server has.
+    pub fn slicing_by(&self, document: DocumentId, slices: Vec<Slice>) -> Result<Slicing> {
+        self.project.slicing_by(document, &self.language, slices)
+    }
+
+    /// How far every document is in every language, what was taken out, and the earlier versions.
+    pub fn inventory(&self) -> Result<wire::Inventory> {
+        self.project.inventory()
     }
 
     pub fn versions(&self, document: DocumentId) -> Result<Vec<Version>> {
@@ -556,6 +695,11 @@ impl Work {
     }
 
     /// Everything into the project file itself; see [`Project::settle`].
+    /// The TMs and term bases that the project uses.
+    pub fn used_by_project(&self) -> Result<crate::server::ProjectUses> {
+        crate::server::ProjectUses::of(&self.project, &self.path)
+    }
+
     /// Writes a copy of the project as it is now.
     pub fn copy_to(&self, to: &std::path::Path) -> Result<()> {
         self.project.copy_to(to)
@@ -946,6 +1090,9 @@ impl Work {
     /// Why the text of a row cannot be changed now, if so.
     pub fn why_not(&self, row: usize) -> Option<Error> {
         let s = self.get(row)?;
+        if let Some(why) = self.closed() {
+            return Some(why.clone());
+        }
         if s.locked {
             return Some(Error::new("segment.locked", &[]));
         }
@@ -1120,10 +1267,10 @@ impl Work {
         Ok((lock, done))
     }
 
-    /// Joins a row with the next one of its document. Gives the row of the new segment.
-    pub fn join(&mut self, row: usize) -> Result<usize> {
+    /// The segment of a row that is to be joined with the next one, if one can see that one.
+    pub fn to_join(&self, row: usize) -> Result<Option<SegmentId>> {
         let Some((id, unit)) = self.get(row).map(|s| (s.id, s.unit)) else {
-            return Ok(row);
+            return Ok(None);
         };
         let next = self.place(row) + 1;
         if self.segments.get(next).is_some_and(|s| s.unit == unit)
@@ -1131,6 +1278,14 @@ impl Work {
         {
             return Err(next_is_hidden());
         }
+        Ok(Some(id))
+    }
+
+    /// Joins a row with the next one of its document. Gives the row of the new segment.
+    pub fn join(&mut self, row: usize) -> Result<usize> {
+        let Some(id) = self.to_join(row)? else {
+            return Ok(row);
+        };
         let new = self.project.join(id, &self.language, self.role)?;
         self.reload()?;
         Ok(self.row_of(new).unwrap_or(row))
@@ -1282,6 +1437,20 @@ impl Work {
     pub fn empty(&self) -> usize {
         let none = |s: &&Segment| !s.header && s.target().is_none_or(Text::is_empty);
         self.of_document().iter().filter(none).count()
+    }
+
+    /// How many segments a step has not confirmed yet, of a document or of all of them, and how many there are.
+    pub fn left_at(&self, document: Option<DocumentId>, step: Step) -> Result<(usize, usize)> {
+        let done = self.project.confirmed_at(&self.language, step)?;
+        let (mut left, mut all) = (0, 0);
+        for d in &self.documents {
+            if document.is_none_or(|id| id == d.id) {
+                let segments = self.project.segments(d.id, &self.language)?;
+                all += segments.len();
+                left += segments.iter().filter(|s| !done.contains(&s.id)).count();
+            }
+        }
+        Ok((left, all))
     }
 
     /// How many translations nobody has confirmed, besides those that came with the file and are still as they were.
@@ -2149,16 +2318,8 @@ impl Work {
 
     /// Takes what rules have marked out of the documents' translations, or only counts it.
     pub fn take_out_marks(&mut self, documents: &[Document], count: bool) -> Result<TakenOut> {
-        let mut all = TakenOut::default();
-        self.project.together(|p| {
-            for d in documents {
-                let one = p.take_out_marks(d.id, count)?;
-                all.tags += one.tags;
-                all.segments += one.segments;
-                all.locked += one.locked;
-            }
-            Ok(())
-        })?;
+        let documents: Vec<DocumentId> = documents.iter().map(|d| d.id).collect();
+        let all = self.project.take_out_of(&documents, count)?;
         if !count {
             self.reload()?;
         }
@@ -2170,6 +2331,32 @@ impl Work {
         let texts = self.of_document().iter().filter(|s| !s.header);
         texts.map(|s| s.source.clone()).collect()
     }
+}
+
+/// Makes a view with these segments; if there is one of its name, "(2)" comes after it.
+fn list_view(
+    p: &mut Project,
+    language: &Language,
+    name: &str,
+    segments: &[SegmentId],
+) -> Result<()> {
+    let conditions = Conditions {
+        listed: true,
+        ..Conditions::default()
+    };
+    let mut words = 0;
+    for id in segments {
+        words += size(&p.segment(*id, language)?.source).words;
+    }
+    let taken = p.views(language)?;
+    let mut free = name.to_owned();
+    let mut n = 2;
+    while taken.iter().any(|v| v.name == free) {
+        free = format!("{name} ({n})");
+        n += 1;
+    }
+    p.add_view(language, &free, &conditions, segments, words)?;
+    Ok(())
 }
 
 /// A name without the characters that file names cannot have.

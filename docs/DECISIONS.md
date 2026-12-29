@@ -776,3 +776,181 @@ says otherwise. They are copied here one by one, when the module that needs them
 - **Prepared, not built**: a company's own sign-in and a second factor. An account can have several ways to sign in, and the answer to a password can be "something else is needed"; programs know that answer already.
 - **Taking a project away** hides it from everybody. Its file stays on the server until module 11 says how things are deleted for good.
 - **The book** says who signed in, who tried to, and who changed people and projects, for 90 days. A wrong name is written as "(not an account)", since it is often a password.
+
+## The library of the server (module 9, second part, 2026-12-28)
+
+- **The same files as on people's computers**: a TM is an `.omegatm`, a term base a `.tsv`. They are called by their number in the server's folder `library`; the name that people see is only in the server's database, so no name can lead anywhere.
+- **Who may do what is as in the Java version**: project managers and administrators keep the library and see all of it. Linguists get only what a project uses in a language that they work in: matches for the segments that they may see, a search in the
+  project and its TMs, a copy of its term bases. They never get a whole TM. The search goes through the whole project, not only one's own slice, as in Java: whoever translates a slice wants to know how the others have said it.
+- **What a project uses is said on the server**, for each language, and not in the project's file. A TM can get what is confirmed; one term base gets the new terms. Only managers say so. Linguists may add terms unless the project says that only managers do.
+- **Who added a translation or a term is what the server says**, as everywhere.
+- **A project brings its TMs and term bases with it**, if the person wants that. What the server has under the same name and for the same languages is used as it is there.
+- **A file is read to its end beside the TM first**; a damaged one changes nothing. Then its entries go in, 5,000 at a time, so that others can go on confirming. The state before is kept (the last ten), and one can go back to it.
+- **What comes from outside**: a TM file has the tables of a TM and nothing else; a text of more than 16 MB in a TMX is refused, on people's computers too; entities of a file are not looked up; a term base has at most 64 MB. Excel lists get their columns on the person's computer, so the server reads no Excel file.
+- **A TM or term base that projects use cannot be taken away**, and what is taken away stays among the server's files until module 11.
+- **Measured** in the workspace: 300,000 entries came in in 48 seconds; a search for words in them took 1.5 to 2 seconds (one and the same TM, one search at a time); the server held 86 MB then.
+- **Not yet**: correcting single entries of a server's TM or term base from the editor, a TM that gets only finished work (the master TM) on the server, and clients that keep project managers apart from each other.
+
+## Working in projects of a server (module 10, first part, 2026-12-28)
+
+- **The grid works on a copy on the person's computer**, an ordinary project file with the same ids as on the server. So everything works as in a project of one's own (QA, search, terms, views), nobody waits for the network while typing, and
+  without a connection the work goes on. There is one copy for each project and language, in the folder `copies` beside the settings.
+- **A copy has only what the person may read.** The server makes it by putting that in a new file, not by taking the rest out of a copy: one language, the documents and slices that were given, their history and comments. It does not have the
+  documents' files (a multilingual one holds the other languages, a slice's file the whole text), nor the project's client and what else only its managers know.
+- **What is done goes to the server segment by segment, as it is in the end**, with the version that the segment had there. Every three seconds the editor sends what is new and asks what is new there; when nothing is, the server answers in about 10 ms.
+- **Two people at the same segment**: whoever comes first is in it, and the other text waits beside it, in both copies and on the server, until somebody chooses. The same happens to work that comes after it was delivered, or after a later step has
+  confirmed. Nobody's work is written over. Sending the same thing twice, after an answer was lost, changes nothing.
+- **The server checks each segment by itself** when it arrives, by the same rules as a single change. A tag in a translation has to be in the source or in the translation that was there: otherwise a copy could put anything into the client's file.
+- **When a project has other segments for the person than before** (another document, another slice), the copy is made again, and what was not sent goes over into it. If somebody has worked on segments that are not theirs any more, the older copy stays
+  beside the new one, and the editor says where.
+- **What was not sent when the program was closed** goes to the server when the person signs in the next time, also from copies that are not open.
+- **Term bases** come with the copy, so that terms are underlined at once; new terms go to the server's term base. TMs stay on the server, which is asked for the matches of each segment and for words.
+- **Handing in** sends everything first. Whoever handed it in can open it again until a later step has been handed in; a manager always can.
+- **Not in a copy**: what needs the whole project is done on the server: joining and splitting, locking, LQA errors and exporting (see the second part below), and documents and languages (see the third part).
+- **Measured** in the workspace, with 100,000 segments in one document: a copy is there in 0.5 to 1.5 seconds; sending 200 confirmed segments took 0.1 seconds.
+
+## Joining, locking, LQA and exporting on the server, and who is where (module 10, second part, 2026-12-28)
+
+- **Done at once, or not at all**: joining, splitting, locking and LQA errors change something for everybody, or give out a number that only the server can give. So they are done there while the person waits (a fraction of a second), and need a
+  connection. What was not sent before goes first. Everything else works without a connection as before.
+- **Joining and splitting is for managers**, as it is by default in the Java version; a project can give it to all who may change the segments. A locked segment is neither joined nor split. Only managers lock.
+- **Other copies follow without being fetched again**: the server sends how the paragraphs are cut, and the segments keep their numbers. What somebody had written for a segment that is not there any more waits beside the one in its place; the texts of
+  several joined segments wait as one.
+- **Ctrl+Z right after joining or splitting** takes it back on the server, if nobody has worked on what came of it. One's own work on it can be taken back first, with the same key. Locking and LQA errors are not taken back with Ctrl+Z; press Ctrl+L again,
+  or remove the error.
+- **LQA errors**: whoever may record errors in the project does so in the segments that are theirs. Only the one who recorded an error, or a manager, changes or removes it. The translator can still accept a correction after handing in, since LQA comes last.
+- **The translated document comes from the server**, with what everybody has done until then; the checks of the project run in the editor before. Linguists get a document that is wholly theirs, in their language. Of a slice there is no document, and a
+  table with a column for each language has the work of others in it, so those are for managers. The first Ctrl+D asks for the place, the next ones write over the same file.
+- **Who is where** is asked and said with the exchange every three seconds, and is kept nowhere: the server forgets it 12 seconds after somebody was last heard of. One sees only people in segments that one may read. It is a hint and locks nothing: two
+  people can still write in the same segment, and then the second text waits beside the first.
+- **Corrected from the first part**: a confirmation that somebody took back while the text stayed as it was did not reach the server.
+
+## Documents and languages of a project that is on a server (module 10, third part, 2026-12-28)
+
+- **A manager uses the same pages as in a project of their own**: the page of the project, documents to add, new versions, earlier versions, slices, pre-translation. The server does the work in its project, and the copies of everybody are fetched again
+  by themselves. Nobody else sees these pages; the server asks again whether somebody manages the project.
+- **A file is sent first and waits there** for an hour, for the person who sent it and for this project only. Then it is said what becomes of it. So what a new version would change can be looked at as often as one likes without sending the file again.
+  The largest document is 200 MB.
+- **A new version is compared by the server**, with what everybody has done until then, and again at the moment when it is taken. All documents of one request go in, or none.
+- **What somebody was writing meanwhile is not lost**: a text for a segment whose source has changed waits beside it (Two versions), or is the match from before. A text for a segment that is gone stays in the older copy, and the editor says where that is.
+- **Work that was handed in stays handed in.** The editor tells the manager how many of those have new segments; opening them again is their decision.
+- **New documents belong to whoever has all documents of a language**; for the others they do not exist until they are given.
+- **New languages** get a TM and a term base in the library of the server, if the manager wants it.
+- **Slices are cut there**; who gets which is said in the team of the project. The names typed in the slices of a project on one's own computer mean nothing on a server.
+- **Pre-translation uses the TMs of the server.** A manager has it done there, in steps of a second and a half, so that the others go on working; also in all languages. Everybody else fills in their own copy with what the server finds, and that goes the way of
+  all their work. Only managers lock.
+- **Corrected from module 4**: files with very many texts (flat JSON, CSV, plain text, HTML) were read or written in a time that grew with the square of their size: 100,000 texts in JSON took over a minute to export, now one second. `tests/many.rs` measures it,
+  by hand.
+
+## Settings, query sheets and screenshots of a project that is on a server (module 10, fourth part, 2026-12-28)
+
+- **A manager changes the settings in the copy**, on the same pages as in a project of their own: client, subject, domain, description, deadline, platforms, roles, tracked changes, QA, LQA, length limits, query sheet, screenshots, automatic actions. They go to
+  the server with the next exchange, and from there into all copies within seconds, which are not fetched again for it. Without a connection they wait like everything else. If two managers change the same one, the last one counts.
+- **The server takes each setting by its name and reads it before it keeps it.** One that it does not know, or that is not valid, is refused by itself, and the manager is told. A linguist's program cannot send any.
+- **Only managers get** the client, the description and the automatic actions.
+- **The query sheet stays where it is**: in a shared folder, or at Google, Microsoft or Dropbox. Every editor reads it and writes in it by itself, with the person's own account; the server never sees it and needs no access to it. A file in a folder that is
+  somewhere else on another computer is found once by hand, and then for all projects. How the sheet is made is kept in the project, since everybody has a library of their own.
+- **The same for the folder and the list of screenshots.** Pictures inside the project's Excel documents come from the server, one by one and only those at the person's own segments: a copy does not have the documents.
+- **What people say about single segments** goes to everybody who has them, also from work without a connection: which query is about it, which screenshots were added or taken away, and which QA warnings are right as they are. Ignoring a kind of warning in the
+  whole project is a setting, so it is for managers.
+- **The name of a screenshot can only be one in the folder or on the web.** Otherwise a copy could make the programs of others open any place, also one on the network.
+- **When a project goes to a server**, the places of its sheet and its screenshots are written out in full, and what the person's library says for all projects goes into it.
+- **Tag rules of documents that are in the project** are changed on the server, and the copies are fetched again. A text that somebody wrote before gets the tags that the rules mark now.
+- **Automatic actions**: in a project on a server, pre-translation after import and after an update is done, with the TMs that are there, when a manager brings the files. The others (reports, checks, exports into folders, the master TM) need a place that the
+  server does not have, so they are not done; the page says so.
+- **Only in one's own copy** stay highlights and views.
+
+## Three people on one computer, and what the first run found (2026-12-28)
+
+- **`tools/three-people.cmd`** opens three editors, each with settings, copies and a sign-in of its own; the name of the person is in the title of the window (`window_name` in the settings file). They use the real server over HTTPS.
+- **The translator is connected through a cable that can be cut**: `omegaq-cable`, a small program that passes everything on to the server, until somebody presses Enter in its window. Turning off the network of the computer would not do it: a program reaches a server on the
+  same computer without it.
+- **What one computer cannot show**: a firewall, a name or address that another computer does not find, a slow line, and a clock that is wrong. That still needs a second computer once.
+- **A version that a manager takes stays the work of whoever wrote it**, on the server too, with the confirmation that it had. The copy says which version it took; if somebody has changed the segment meanwhile, it is a third version beside it.
+- **"Deliver" counts what is missing in the open copy**, not in the list of one's work, which can be from a while ago.
+
+## Backups, what was taken away, and room on the disk (module 11, first part, 2026-12-28)
+
+- **A backup is a plain folder** with the server's database, its certificate, every project, and the library with its earlier versions. It becomes a server again with one command, also on another computer, and without OmegaQ it can still be read: the projects are ordinary project files.
+- **One is made every night** (02:00 UTC, `--backup-at`), and soon after the start if one was missed. Fourteen stay (`--keep`). People go on working meanwhile.
+- **Each file is opened and looked through when it is written**, and its sum goes into the list of the backup. The newest backup is read again every week, and whenever an administrator asks. A backup that nobody has opened is not one.
+- **What nobody has changed takes up no more room**: the file of the backup before is there again (a hard link). On a disk that cannot do that it is copied. Because of this a damaged file could be in several backups, so one that was found damaged is written anew the next time.
+- **A file that cannot be read does not keep the others from being there.** The backup says what it lacks, and as long as it lacks something, no older one is deleted.
+- **By default the folder is beside everything else**, so that there are backups from the first day. That does not help when the disk breaks, so the program says it at the start and on the page, until `--backups` names a folder on another disk.
+- **The backup has what proves to the programs that it is this server**, and the hashes of the passwords: the folder has to be as safe as the server's.
+- **After a restore everybody has to sign in again.**
+- **One project can be taken out of a backup.** It comes back as another project, with its team, TMs and term bases, and the one that is there now stays as it is: nobody's work since then is overwritten.
+- **What somebody takes away is not deleted.** An administrator puts it back, or deletes it for good. Nothing is deleted by itself after a time.
+- **With less than 2 GB of room** (`--room`) the server takes no projects, files or exports any more, and makes no backup, but keeps everything that people translate. A disk that is really full is the one thing that a database file does not forgive.
+- **Times are UTC**, as everywhere on the server: a night has no hour twice.
+- One more library: `fs4`, which only says how much room there is, because Rust itself cannot, and the project has no `unsafe` code.
+
+## Customers, versions and updates (module 11, second part, 2026-12-28)
+
+- **One Linux computer has the servers of many customers**, as the plan of the Java version says, but with fewer pieces: a service of systemd for each customer instead of a Docker container, and no gate that puts servers to sleep. A Rust server
+  that does nothing is small, and starts in less than a second. `docs/HOSTING.md` says how.
+- **Each customer has an account of the computer, a folder that only it can read, a port and a program version of its own.** The service gets nothing but its folder and connections to this computer.
+- **Caddy has the certificates and is the only thing that is reached from outside.** The command writes a small file for each customer and one line in Caddy's own; without Caddy it says what is to be passed on.
+- **`customer add` is all or nothing**: if one step does not work, nothing of the customer stays. `customer remove` deletes nothing; it puts the files aside.
+- **An update copies the data first, while the server is stopped.** If the new version does not answer, the old program and the old data are there again, and the customers after it are left alone. A new version may change the databases, so the program alone could not go back.
+- **Options are in `server.conf` in the server's folder**, one per line, with the names of the command line; what is typed counts more. So one folder is a whole server, and the backups have the options too.
+- **On Windows a server is set up with `omegaq-server setup`, but it does not start by itself with the computer yet.** Servers for customers run on Linux; this waits until somebody needs it.
+
+- **Each side says which version of the exchange it has** (`omegaq-speaks`, in every request and answer), and knows the oldest that it still understands (`wire::OLDEST`). Before, a program found out only when it connected for the first time. What is only added does not
+  count as a new version; `OLDEST` goes up as rarely as possible, because everybody with an older program has to update then.
+- **A program that is too old can still sign in and fetch the update**, and nothing else. Work in its copies goes on, and is sent after the update.
+
+- **The server hands out the editor, but it is not trusted with it.** A version is signed with a key that is on neither the server nor GitHub, and each editor looks at the signature before it reads anything else. Otherwise, whoever gets into one server would get into
+  the computers of everybody who works with it.
+- **Nobody is updated without being asked.** The start page and the server's page offer the version; the person says when.
+- **How a version takes the place of the old one depends on how that came**: the installer waits until the editor is closed and starts it again; the portable version and the Linux folder replace their own files, and put them back if one of them cannot be replaced. An
+  editor that somebody has built updates nothing.
+- **Only newer versions are offered**, so an old one with a known fault cannot be handed out again, even though its signature is genuine.
+- **One key, made by `tools\pack.cmd` on the computer of whoever makes the programs** (Ed25519, with `ring`, which was there already for HTTPS). Several can be known at once, for the day when it has to change.
+- **The server says no to a large file before it is sent** ("Expect: 100-continue"), since the first part of this module.
+
+## Logs, forgetting, monitoring and customer versions (module 11, third part, 2026-12-28)
+
+- **The log is one plain file for each day, for 30 days**, with numbers instead of names and never a text of a project, so that it can be passed on. The administrator sees in the tab Server what went wrong lately.
+- **Whoever meets an error is told only that something went wrong on the server; the reason is in the log.** What a database says about itself is not for everybody.
+- **Forgetting a person takes the name away and keeps the work** (decided for the Java version). A stand-in such as "person-x4k2p9" takes their place in projects, TMs, term bases and the library, so that what one person did is still seen as the work of one. An administrator does it for anybody, a project manager for linguists, nobody for themselves.
+- **It cannot be undone, so the name to sign in with has to be typed once more**, and the server asks for it, not only the editor.
+- **The account is empty at once; the files follow in the background**, because there can be many. A server that is ended meanwhile goes on after the next start, and if a file cannot be changed it says so and tries again every hour.
+- **Names are replaced only where the program itself has put them**, never in translations, comments or other things that somebody has typed.
+- **The databases are written anew afterwards**: a name that was replaced would otherwise still be in the unused parts of the file.
+- **Backups are not changed.** They would not be what was written that night any more. Instead no backup but the newest gets older than 90 days, also when fewer than `--keep` are left then. A project that comes out of a backup is freed of the names before anybody sees it.
+- **`/well` says yes or no to everybody and the reason to nobody**: whoever watches needs no account, and a stranger learns nothing.
+- **What makes a program a customer's is one file beside it** (`customer.zip`, made of the folder `customers/NAME`). The program itself is the same for all, apart from the icon and the name that Windows shows of the file. No branches, no other source, and a correction reaches everybody.
+- **The profile is looked at when packages are made**, not when the program starts: a wrong text or colour is an error there. A program whose file was damaged later starts as OmegaQ, rather than not at all.
+- **Settings of a customer are only the beginning**: what a person changes counts. What is about one person or one computer is left out, so that whoever makes the profile can use their own settings file.
+- **Each customer's program has its own folder for settings, by the id and not by the name**, and its own sign-in. Several can be on one computer, beside the usual one.
+- **An update says for whom it was made**, inside what is signed, and a program takes only its own.
+- **"Made with OmegaQ", the licence and the address of the source stay** in About, whatever a profile says: the GPL asks for it.
+- One library more in the packer: `image` (the editor has it anyway), for the sizes of the icon.
+
+## The load simulation (module 11, fourth part, 2026-12-29)
+
+- **It is the test of the Java version, with its data**: 69 people (54 translate, 12 review, 3 manage) in three projects of 50,000, 10,000 and 3,000 strings and three languages, a TM of 300,000 entries for each, about 5 seconds for a segment, 20 minutes. `crates/omegaq-load` can also make data of the same size itself.
+- **The made-up people use the same code as the editor**: a copy of their own, work that goes to the server every three seconds, matches, rates of what is in sight, concordance. Meanwhile the managers pre-translate, look at the progress, export, and take in a new version of every document.
+- **"Nothing is lost" is counted, not believed**: each text that somebody confirmed and the server took is looked for in the project's file at the end, and every copy is compared with it, segment by segment.
+- **The server is also ended hard in the middle** (`--kill`), as in a power cut, and started again. A small run of this kind is among the tests of the server, so it is done on every change.
+- **What it showed first: one project has one thread, and that did too much.** Whoever saved something waited for somebody else's search in the TMs. Now each language of a project is searched in a thread of its own (`searching.rs`), which gets what has changed in the order in which it was saved. What is confirmed is in the TM a moment later for that reason; the project itself has it before the answer.
+- **The progress of a project is counted without reading its texts**, and "what is new" looks only at the segments that somebody has touched since (`project/touched.rs`), not at all of them. The test builds of the server compare both ways each time.
+- **Pre-translation searches while the project is free**, 100 segments at a time. What somebody has changed meanwhile is left alone.
+- **Measured** (20 minutes; a small Linux computer with 2 processors, which the made-up people used too):
+
+| | Java (12 processors, Windows) | Rust, first run | Rust now | Rust, ended hard in the middle |
+|---|---|---|---|---|
+| Texts that somebody confirmed | 13,345 | 14,329 | 15,382 | 15,379 |
+| Lost | 0 | 0 | 0 | 0 |
+| Memory of the server, at most | 1,876 MB, and 719 MB for its jobs | 869 MB | 817 MB | 801 MB |
+| Sending work in the large project, half are under | 189 ms | 68 ms | 5 ms | 4 ms |
+| The same, 95 of 100 are under | 5.5 s | 663 ms | 12 ms | 11 ms |
+| Opening the large project, when 36 people do at once, half are under | about 25 s | 15 s | 0.3 s | 0.3 s |
+| The same, 95 of 100 are under | | 19.5 s | 3.6 s | 2.9 s |
+| Its progress | 31 ms | 2.9 s | 97 ms | 96 ms |
+| Concordance | 824 ms | 263 ms | 181 ms | 184 ms |
+| A new version of the large document | 45 s | 6.0 s | 3.8 s | 3.5 s |
+
+  The computers are not the same, so the times say only how large the difference is about. `tools\load.cmd` does the run on Windows.
+- **Whoever works on a segment that a new version of the document takes away keeps the work in the older copy**, and nowhere else (0 to 2 segments in a run). That is not counted as lost, but the report names it.

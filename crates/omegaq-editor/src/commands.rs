@@ -90,6 +90,7 @@ pub enum Command {
     Home,
     Library,
     Server,
+    MyAssignments,
     Dashboard,
     Update,
     AskQuery,
@@ -145,7 +146,7 @@ const fn about(
     }
 }
 
-const ALL: [About; 99] = [
+const ALL: [About; 100] = [
     about(Command::Confirm, "confirm", "ctrl-enter", "circle-check"),
     about(
         Command::TakeBack,
@@ -261,6 +262,12 @@ const ALL: [About; 99] = [
     about(Command::Home, "home", "", "folder-kanban"),
     about(Command::Library, "library", "", "library"),
     about(Command::Server, "server", "", "server"),
+    about(
+        Command::MyAssignments,
+        "my_assignments",
+        "ctrl-shift-y",
+        "list-todo",
+    ),
     about(Command::Dashboard, "dashboard", "", "layout-list"),
     about(Command::Update, "update", "", "file-diff"),
     about(
@@ -375,6 +382,7 @@ impl Command {
                 | Self::Keys
                 | Self::Library
                 | Self::Server
+                | Self::MyAssignments
                 | Self::ReplaceInTms
                 | Self::Dashboard
                 | Self::Palette

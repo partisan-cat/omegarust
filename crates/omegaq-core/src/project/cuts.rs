@@ -64,6 +64,7 @@ impl Project {
     /// # Errors
     /// When it is the last of its paragraph, one of the two may not be changed, or the file itself cut the paragraph.
     pub fn join(&mut self, id: SegmentId, language: &Language, role: Role) -> Result<SegmentId> {
+        self.at_home()?;
         let a = self.to_change(id, language, role)?;
         let segments = self.of_unit(a.unit, language)?;
         let next = segments
@@ -165,6 +166,7 @@ impl Project {
         role: Role,
         at: usize,
     ) -> Result<[SegmentId; 2]> {
+        self.at_home()?;
         let old = self.to_change(id, language, role)?;
         let segments = self.of_unit(old.unit, language)?;
         self.uncut(old.unit)?;

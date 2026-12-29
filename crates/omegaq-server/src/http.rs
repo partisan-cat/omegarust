@@ -35,6 +35,8 @@ use crate::{
 const JSON: usize = 1024 * 1024;
 /// How long such a request may take to come.
 const JSON_TIME: Duration = Duration::from_secs(20);
+/// After so many bytes of a file it is seen whether there is still room.
+const ROOM: u64 = 64 * 1024 * 1024;
 /// How long the next part of a file may take to come.
 const PART_TIME: Duration = Duration::from_secs(30);
 /// How long a request waits for its turn.
@@ -133,7 +135,7 @@ impl Drop for Arriving {
 enum What {
     Nothing,
     Json(Vec<u8>),
-    File(PathBuf),
+    File { path: PathBuf, stays: bool },
 }
 
 pub struct Answer(What);
@@ -149,10 +151,16 @@ impl Answer {
         Self(What::Nothing)
     }
 
+    /// A file of the server that is sent and stays.
+    #[must_use]
+    pub fn kept(path: PathBuf) -> Self {
+        Self(What::File { path, stays: true })
+    }
+
     /// A file that is sent and then deleted.
     #[must_use]
     pub fn file(path: PathBuf) -> Self {
-        Self(What::File(path))
+        Self(What::File { path, stays: false })
     }
 }
 
@@ -163,6 +171,8 @@ pub struct Refusal {
     pub error: Error,
     /// The answer comes after this time.
     wait: Duration,
+    /// What is only for the server's log.
+    inside: Option<Error>,
 }
 
 impl Refusal {
@@ -172,7 +182,26 @@ impl Refusal {
             status,
             error: Error::new(key, &[]),
             wait: Duration::ZERO,
+            inside: None,
         }
+    }
+
+    /// An error that is told as it is.
+    #[must_use]
+    pub fn of(status: u16, error: Error) -> Self {
+        Self {
+            status,
+            error,
+            wait: Duration::ZERO,
+            inside: None,
+        }
+    }
+
+    /// The same, with something for the server's log.
+    #[must_use]
+    pub fn with(self, inside: Error) -> Self {
+        let inside = Some(inside);
+        Self { inside, ..self }
     }
 
     #[must_use]
@@ -186,16 +215,39 @@ impl From<Error> for Refusal {
         // what is told outside; everything else can name files of this computer
         let status = match error.key {
             "server.trouble" | "server.certificate" => 500,
-            "server.no_segment" | "segment.missing" => 404,
+            "server.no_segment" | "segment.missing" | "server.no_resource"
+            | "server.no_document" | "server.no_picture" | "server.no_backup"
+            | "server.no_project" | "server.no_update" | "lqa.gone" => 404,
+            "server.too_large" => 413,
+            "server.full" => 507,
+            "server.update" => 426,
             "server.changed" => 409,
-            "server.not_yours" | "server.not_allowed" | "server.turn" | "server.delivered" => 403,
-            k if ["server.", "segment.", "workflow.", "language."]
-                .iter()
-                .any(|p| k.starts_with(p)) =>
+            "server.not_yours"
+            | "server.not_allowed"
+            | "server.turn"
+            | "server.delivered"
+            | "server.not_delivered"
+            | "server.delivered_later"
+            | "server.cuts_by_manager"
+            | "server.export_by_manager"
+            | "server.terms_are_managers" => 403,
+            k if [
+                "server.",
+                "segment.",
+                "workflow.",
+                "language.",
+                "concordance.",
+                "cut.",
+                "lqa.",
+                "export.",
+            ]
+            .iter()
+            .any(|p| k.starts_with(p)) =>
             {
                 400
             }
             // about a file that somebody has sent, without its place here
+            "update.not_one" => 400,
             "project.not_one" | "project.newer" | "project.old" | "project.damaged"
                 if error.with.iter().all(|w| !w.contains(['/', '\\'])) =>
             {
@@ -203,16 +255,10 @@ impl From<Error> for Refusal {
             }
             _ => 500,
         };
-        let error = if status == 500 {
-            eprintln!("{error}");
-            Error::new("server.failed", &[])
+        if status == 500 {
+            Self::new(500, "server.failed").with(error)
         } else {
-            error
-        };
-        Self {
-            status,
-            error,
-            wait: Duration::ZERO,
+            Self::of(status, error)
         }
     }
 }
@@ -221,7 +267,7 @@ impl From<Error> for Refusal {
 struct Sent {
     file: File,
     left: u64,
-    _gone: Arriving,
+    _gone: Option<Arriving>,
 }
 
 impl hyper::body::Body for Sent {
@@ -267,6 +313,7 @@ fn respond(status: u16, kind: &'static str, body: Body) -> Response<Body> {
     ] {
         headers.insert(name, HeaderValue::from_static(value));
     }
+    headers.insert(wire::SPEAKS, HeaderValue::from(wire::VERSION));
     out
 }
 
@@ -289,9 +336,9 @@ async fn answered(answer: Answer) -> Result<Response<Body>, Refusal> {
     Ok(match answer.0 {
         What::Nothing => respond(200, IS_JSON, "{}".into()),
         What::Json(body) => respond(200, IS_JSON, body.into()),
-        What::File(path) => {
-            let gone = Arriving(path);
-            let file = File::open(&gone.0).await.map_err(wrong)?;
+        What::File { path, stays } => {
+            let gone = (!stays).then(|| Arriving(path.clone()));
+            let file = File::open(&path).await.map_err(wrong)?;
             let left = file.metadata().await.map_err(wrong)?.len();
             let sent = Sent {
                 file,
@@ -322,6 +369,8 @@ async fn read_file(server: &Server, mut body: Body) -> Result<Arriving, Refusal>
     let file = Arriving(server.arriving()?);
     let mut to = File::create_new(&file.0).await.map_err(wrong)?;
     let mut size: u64 = 0;
+    // others bring files at the same time
+    let mut look = ROOM;
     loop {
         let next = tokio::time::timeout(PART_TIME, body.frame()).await;
         let next = next.map_err(|_| Refusal::new(408, "server.too_slow"))?;
@@ -333,6 +382,10 @@ async fn read_file(server: &Server, mut body: Body) -> Result<Arriving, Refusal>
         size += part.len() as u64;
         if size > server.options.largest {
             return Err(Refusal::new(413, "server.too_large"));
+        }
+        if size > look {
+            server.has_room()?;
+            look = size + ROOM;
         }
         to.write_all(&part).await.map_err(wrong)?;
     }
@@ -361,7 +414,10 @@ async fn beside<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Refusal> + Send + 'static,
 ) -> Result<T, Refusal> {
     let done = tokio::task::spawn_blocking(work).await;
-    done.unwrap_or_else(|_| Err(Refusal::new(500, "server.failed")))
+    done.unwrap_or_else(|e| {
+        let inside = Error::new("server.trouble", &[&e]);
+        Err(Refusal::new(500, "server.failed").with(inside))
+    })
 }
 
 /// All of a request, from its first line to its answer.
@@ -372,6 +428,14 @@ async fn serve(
     parts: Vec<(String, String)>,
     request: Request,
 ) -> Result<Response<Body>, Refusal> {
+    // whoever is too old can still find out about it, and get a newer program
+    let open = matches!(route.run, gate::Run::Anybody(_) | gate::Run::Early(_))
+        || route.path.starts_with("/update");
+    let speaks = request.headers().get(wire::SPEAKS);
+    let speaks = wire::spoken(speaks.and_then(|v| v.to_str().ok()));
+    if speaks < wire::OLDEST && !open {
+        return Err(Refusal::new(426, "server.update"));
+    }
     let bearer = request.headers().get(header::AUTHORIZATION);
     let token = bearer
         .and_then(|v| v.to_str().ok()?.strip_prefix("Bearer "))
@@ -434,9 +498,14 @@ pub fn router(server: &Arc<Server>, peer: IpAddr) -> Router {
                     .iter()
                     .map(|(n, v)| (n.to_owned(), v.to_owned()))
                     .collect();
+                // languages and numbers, and no names
+                let what = format!("{} {}", request.method(), request.uri().path());
                 match serve(&server, route, peer, parts, request).await {
                     Ok(answer) => answer,
                     Err(refusal) => {
+                        if let Some(inside) = &refusal.inside {
+                            server.log.wrong(&format!("{what}: {inside}"));
+                        }
                         tokio::time::sleep(refusal.wait).await;
                         refused(refusal)
                     }

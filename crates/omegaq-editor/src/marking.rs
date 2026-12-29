@@ -28,6 +28,7 @@ use omegaq_core::{
     },
     project::{Document, TakenOut},
     tm::delta::Part,
+    wire::{Build, Built},
 };
 
 use crate::{
@@ -977,16 +978,18 @@ impl Editor {
         parts.push(self.heading(t("marks.out")).into_any_element());
         parts.push(self.hint(t("marks.out.help")).into_any_element());
         let ask = |id: &'static str, key: &str, all: bool| {
-            Button::new(id)
-                .small()
-                .label(t(key))
-                .on_click(cx.listener(move |this, _, _, cx| {
+            Button::new(id).small().label(t(key)).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    if this.is_copy() {
+                        return this.take_out_there(all, true, window, cx);
+                    }
                     let would = this.take_out(all, true, cx);
                     if let Some(m) = &mut this.marking {
                         m.taking = would.map(|w| (w, all));
                     }
                     cx.notify();
-                }))
+                },
+            ))
         };
         parts.push(
             div()
@@ -1023,6 +1026,9 @@ impl Editor {
                                     .disabled(would.segments == 0)
                                     .label(t("marks.out.now"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
+                                        if this.is_copy() {
+                                            return this.take_out_there(all, false, window, cx);
+                                        }
                                         if let Some(done) = this.take_out(all, false, cx) {
                                             this.after_marking(window, cx);
                                             let said =
@@ -1075,6 +1081,10 @@ impl Editor {
             return;
         };
         let documents = self.documents_to_mark(all);
+        if self.is_copy() {
+            let documents = documents.iter().map(|d| d.id).collect();
+            return self.mark_there(Build::Marks { documents, rules }, window, cx);
+        }
         let Some(o) = &mut self.open else {
             return;
         };
@@ -1083,6 +1093,57 @@ impl Editor {
             self.after_marking(window, cx);
             self.say(t("done.marked"), cx);
         }
+    }
+
+    /// Has the tags marked on the server; the copy is fetched again afterwards.
+    fn mark_there(&mut self, build: Build, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self
+            .open
+            .as_ref()
+            .and_then(|o| o.work.document())
+            .map(|d| d.id);
+        let then =
+            move |this: &mut Self, built: Built, window: &mut Window, cx: &mut Context<Self>| {
+                this.marking = None;
+                this.fetch_again(open, None, window, cx);
+                let out = built.taken_out;
+                let said = if out.tags > 0 {
+                    tw("marks.out.done", &[&out.tags, &out.segments])
+                } else {
+                    t("done.marked")
+                };
+                this.say(said, cx);
+            };
+        self.build_there(move |_, _| Ok(build), then, window, cx);
+    }
+
+    /// The same for taking out what is marked; or only asks how much that would be.
+    fn take_out_there(
+        &mut self,
+        all: bool,
+        only_count: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.may_build(cx) {
+            return;
+        }
+        let documents = self.documents_to_mark(all).iter().map(|d| d.id).collect();
+        let build = Build::TakeOut {
+            documents,
+            only_count,
+        };
+        if !only_count {
+            return self.mark_there(build, window, cx);
+        }
+        let work = move |s: &omegaq_net::Server, of: &omegaq_net::Of| s.build(of.project, &build);
+        let then = move |this: &mut Self, built: Built, _: &mut Window, cx: &mut Context<Self>| {
+            if let Some(m) = &mut this.marking {
+                m.taking = Some((built.taken_out, all));
+            }
+            cx.notify();
+        };
+        self.with_there(work, then, window, cx);
     }
 
     fn after_marking(&mut self, window: &mut Window, cx: &mut Context<Self>) {

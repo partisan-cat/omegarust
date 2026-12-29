@@ -1,2 +1,2 @@
-As long as this file is beside the program, it keeps its settings, dictionaries and words in the folder "OmegaQ data"
+As long as this file is beside the program, it keeps its settings, dictionaries and words in the folder "{data}"
 here, and nothing in this computer's own folders.

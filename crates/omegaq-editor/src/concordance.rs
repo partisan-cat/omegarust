@@ -13,7 +13,10 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use omegaq_core::tm::concordance::{Found, Options};
+use omegaq_core::{
+    tm::concordance::{Found, Hit, Options},
+    wire::Hits,
+};
 
 use crate::{
     editor::{Editor, Side},
@@ -35,6 +38,41 @@ pub struct Finder {
     /// The project and the TMs, by the numbers that the hits have.
     names: Vec<String>,
     _subscription: Subscription,
+}
+
+/// What the server has found, with what is only in the TMs of this computer. The project's own work is there too.
+fn both(own: Found, mut names: Vec<String>, there: Hits) -> (Found, Vec<String>) {
+    let range = |(from, to): (usize, usize)| from..to;
+    let mut hits: Vec<Hit> = Vec::with_capacity(there.hits.len());
+    for h in there.hits {
+        let from = if h.from.is_empty() {
+            0
+        } else if let Some(at) = names.iter().skip(1).position(|n| *n == h.from) {
+            at + 1
+        } else {
+            names.push(h.from);
+            names.len() - 1
+        };
+        hits.push(Hit {
+            from,
+            id: 0,
+            source: h.source,
+            target: h.target,
+            in_target: h.in_target,
+            found: h.found.into_iter().map(range).collect(),
+            guess: h.guess.map(range),
+            changed_by: h.by,
+            changed_at: h.at,
+            document: h.document,
+        });
+    }
+    hits.extend(own.hits.into_iter().filter(|h| h.from > 0));
+    let found = Found {
+        hits,
+        more: there.more || own.more,
+        translations: there.translations,
+    };
+    (found, names)
 }
 
 impl Editor {
@@ -105,11 +143,18 @@ impl Editor {
         f.searching = true;
         cx.notify();
         let asked = options.query.clone();
+        let there = self.words_there();
         let done = cx.background_executor().spawn(async move {
+            let there = there.map(|ask| ask(&options));
             let shelf = lock(&shelf);
             let names = shelf.memories().map(|(_, name, _)| name.to_owned());
             let names: Vec<String> = std::iter::once(t("match.project")).chain(names).collect();
-            shelf.concordance(&options).map(|found| (found, names))
+            let own = shelf.concordance(&options)?;
+            // without an answer, there is still what is here
+            Ok(match there {
+                Some(Ok(hits)) => both(own, names, hits),
+                _ => (own, names),
+            })
         });
         cx.spawn(async move |this, cx| {
             let done = done.await;

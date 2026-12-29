@@ -1,4 +1,4 @@
--- The server's own database, version 1. The projects are files of their own beside it. Times are milliseconds since 1970.
+-- The server's own database, version 4. The projects are files of their own beside it. Times are milliseconds since 1970.
 
 CREATE TABLE people (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -9,7 +9,10 @@ CREATE TABLE people (
     email        TEXT NOT NULL,
     kind         TEXT NOT NULL,             -- linguist, manager, admin
     active       INTEGER NOT NULL,
-    new_password INTEGER NOT NULL
+    new_password INTEGER NOT NULL,
+    former       TEXT NOT NULL DEFAULT '[]',  -- JSON: the names that others saw before, which projects still have
+    forgotten    INTEGER NOT NULL DEFAULT 0,  -- 1: nobody knows any more who it was; the name says nothing
+    names        TEXT                         -- JSON: names that are still to be taken out of the files
 );
 
 -- How somebody signs in. Now only "password"; an account of a company and a second factor are other rows.
@@ -40,7 +43,9 @@ CREATE TABLE projects (
     removed   INTEGER,                      -- when it was taken away; its file is still there
     in_turn   INTEGER NOT NULL DEFAULT 0,
     ends      INTEGER NOT NULL DEFAULT 0,
-    version   INTEGER NOT NULL DEFAULT 0    -- of its team
+    version   INTEGER NOT NULL DEFAULT 0,   -- of its team
+    terms     INTEGER NOT NULL DEFAULT 0,   -- 1: only managers add terms
+    cuts      INTEGER NOT NULL DEFAULT 0    -- 1: not only managers join and split segments
 );
 
 CREATE TABLE managers (

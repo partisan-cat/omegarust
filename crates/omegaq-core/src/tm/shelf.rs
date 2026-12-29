@@ -127,13 +127,7 @@ impl Shelf {
             memories: Vec::new(),
             words: [Words::of(source), Words::of(target)],
         };
-        let mut errors = Vec::new();
-        for (path, writes) in memories {
-            match Memory::open(path) {
-                Ok(m) => out.memories.push((path.clone(), *writes, m)),
-                Err(e) => errors.push(e),
-            }
-        }
+        let errors = out.set_memories(memories);
         out.changed(
             &[],
             own.into_iter()
@@ -141,6 +135,32 @@ impl Shelf {
                 .collect(),
         )?;
         Ok((out, errors))
+    }
+
+    /// Uses these TMs from now on, and closes the ones that it had. Those that cannot be opened are told.
+    pub fn set_memories(&mut self, memories: &[(PathBuf, bool)]) -> Vec<Error> {
+        self.memories.clear();
+        let mut errors = Vec::new();
+        for (path, writes) in memories {
+            match Memory::open(path) {
+                Ok(m) => self.memories.push((path.clone(), *writes, m)),
+                Err(e) => errors.push(e),
+            }
+        }
+        errors
+    }
+
+    /// Goes through the project's own translations for a search, as number 0. Whether it goes on.
+    ///
+    /// # Errors
+    /// Only when there is no memory left.
+    pub fn look(&self, search: &mut Search) -> Result<bool> {
+        let mut goes_on = true;
+        self.own.each(|m| {
+            goes_on = search.look(0, m.id, &m.entry);
+            Ok(goes_on)
+        })?;
+        Ok(goes_on)
     }
 
     /// What a project uses for a language; `path` is where the project is, since a TM's path may start there.

@@ -10,7 +10,7 @@ use omegaq_core::{
     project::Project,
     wire::{
         Assignment, Change, Given, Kind, Line, Listed, NewPassword, Opened, Part, Person, Row,
-        Session, What,
+        Session, Sort, What,
     },
 };
 use omegaq_server::{Method, Takes, routes::ROUTES};
@@ -28,7 +28,7 @@ const WHO: [&str; 7] = [
 ];
 
 /// Who may: "y", or how the others are refused. "4" is 401, "3" is 403, "0" is 404 (it does not exist for them).
-const TABLE: [(Method, &str, &str); 23] = [
+const TABLE: [(Method, &str, &str); 79] = [
     (Method::Get, "/hello", "yyyyyyy"),
     (Method::Post, "/sign-in", "yyyyyyy"),
     (Method::Post, "/sign-out", "44yyyyy"),
@@ -41,6 +41,7 @@ const TABLE: [(Method, &str, &str); 23] = [
     (Method::Put, "/people/{i}", "4433yyy"),
     (Method::Post, "/people/{i}/password", "4433yyy"),
     (Method::Get, "/people/{i}/sessions", "443333y"),
+    (Method::Post, "/people/{i}/forget", "4433yyy"),
     (Method::Get, "/book", "443333y"),
     (Method::Get, "/projects", "44yyyyy"),
     (Method::Post, "/projects", "4433yyy"),
@@ -58,6 +59,121 @@ const TABLE: [(Method, &str, &str); 23] = [
     (
         Method::Post,
         "/projects/{p}/documents/{d}/{l}/{s}",
+        "440y0yy",
+    ),
+    (Method::Get, "/me/assignments", "44yyyyy"),
+    (
+        Method::Post,
+        "/projects/{p}/assignments/{i}/open-again",
+        "440y0yy",
+    ),
+    (Method::Get, "/projects/{p}/languages/{l}/copy", "440y0yy"),
+    (Method::Post, "/projects/{p}/languages/{l}/news", "440y0yy"),
+    (
+        Method::Post,
+        "/projects/{p}/languages/{l}/segments",
+        "440y0yy",
+    ),
+    (Method::Post, "/projects/{p}/languages/{l}/work", "440y0yy"),
+    (Method::Get, "/projects/{p}/languages/{l}/cuts", "440y0yy"),
+    (Method::Post, "/projects/{p}/languages/{l}/deeds", "440y0yy"),
+    (
+        Method::Get,
+        "/projects/{p}/documents/{d}/{l}/export/{how}",
+        "440y0yy",
+    ),
+    (
+        Method::Get,
+        "/projects/{p}/documents/{d}/export/{how}",
+        "44030yy",
+    ),
+    (Method::Get, "/projects/{p}/documents", "44030yy"),
+    (Method::Post, "/projects/{p}/arrivals", "44030yy"),
+    (Method::Post, "/projects/{p}/look", "44030yy"),
+    (Method::Post, "/projects/{p}/report", "44030yy"),
+    (Method::Post, "/projects/{p}/build", "44030yy"),
+    (
+        Method::Get,
+        "/projects/{p}/documents/{d}/versions/{v}",
+        "44030yy",
+    ),
+    (
+        Method::Post,
+        "/projects/{p}/languages/{l}/pretranslate",
+        "44030yy",
+    ),
+    (Method::Post, "/projects/{p}/languages/{l}/fills", "440y0yy"),
+    (Method::Put, "/projects/{p}/settings", "44030yy"),
+    (
+        Method::Get,
+        "/projects/{p}/languages/{l}/settings",
+        "440y0yy",
+    ),
+    (
+        Method::Get,
+        "/projects/{p}/languages/{l}/pictures",
+        "440y0yy",
+    ),
+    (
+        Method::Get,
+        "/projects/{p}/languages/{l}/segments/{s}/pictures/{n}",
+        "440y0yy",
+    ),
+    (Method::Get, "/update", "44yyyyy"),
+    (Method::Get, "/update/{n}", "44yyyyy"),
+    (Method::Post, "/update", "443333y"),
+    (Method::Delete, "/update", "443333y"),
+    (Method::Get, "/server", "443333y"),
+    (Method::Get, "/server/log", "443333y"),
+    (Method::Get, "/well", "yyyyyyy"),
+    (Method::Post, "/server/backups", "443333y"),
+    (Method::Get, "/server/backups/{b}", "443333y"),
+    (Method::Post, "/server/backups/{b}/check", "443333y"),
+    (Method::Post, "/server/backups/{b}/projects/{i}", "443333y"),
+    (Method::Get, "/server/taken-away", "443333y"),
+    (Method::Post, "/server/taken-away/projects/{i}", "443333y"),
+    (Method::Delete, "/server/taken-away/projects/{i}", "443333y"),
+    (Method::Post, "/server/taken-away/library/{i}", "443333y"),
+    (Method::Delete, "/server/taken-away/library/{i}", "443333y"),
+    (Method::Get, "/library", "4433yyy"),
+    (Method::Post, "/library", "4433yyy"),
+    (Method::Put, "/library/{r}", "4433yyy"),
+    (Method::Delete, "/library/{r}", "4433yyy"),
+    (Method::Post, "/library/{r}/bring/{f}", "4433yyy"),
+    (Method::Get, "/library/{r}/file/{f}", "4433yyy"),
+    (Method::Post, "/library/{r}/look", "4433yyy"),
+    (Method::Get, "/library/{r}/versions", "4433yyy"),
+    (Method::Post, "/library/{r}/versions/{v}", "4433yyy"),
+    (
+        Method::Get,
+        "/projects/{p}/languages/{l}/library",
+        "440y0yy",
+    ),
+    (
+        Method::Put,
+        "/projects/{p}/languages/{l}/library/{r}",
+        "44030yy",
+    ),
+    (
+        Method::Delete,
+        "/projects/{p}/languages/{l}/library/{r}",
+        "44030yy",
+    ),
+    (
+        Method::Get,
+        "/projects/{p}/languages/{l}/terms/{r}",
+        "440y0yy",
+    ),
+    (Method::Post, "/projects/{p}/languages/{l}/terms", "440y0yy"),
+    (Method::Post, "/projects/{p}/languages/{l}/rates", "440y0yy"),
+    (
+        Method::Post,
+        "/projects/{p}/languages/{l}/concordance",
+        "440y0yy",
+    ),
+    (
+        Method::Get,
+        "/projects/{p}/documents/{d}/{l}/{s}/matches",
         "440y0yy",
     ),
 ];
@@ -98,6 +214,8 @@ fn every_request_by_everybody() {
         t.assignments = vec![w.assignment(&w.lin1, Part::Translator, Some(w.a), None)];
     });
     let segment = w.rows(&w.lin1, w.a, &es()).unwrap().rows[0].id;
+    let terms = w.resource(Sort::Terms, "Farm words");
+    w.link(&terms, true);
     assert_eq!(ROUTES.len(), TABLE.len());
     for route in ROUTES {
         let row = TABLE
@@ -116,13 +234,31 @@ fn every_request_by_everybody() {
             .replace("{d}", &w.a.to_string())
             .replace("{l}", "es-419")
             .replace("{s}", &segment.to_string())
-            .replace("{i}", &number.to_string());
+            .replace("{i}", &number.to_string())
+            .replace("{r}", &terms.id.to_string())
+            .replace("{how}", "all")
+            .replace("{n}", "0")
+            .replace("{b}", "0")
+            .replace("{f}", "tsv");
         let url = format!("{}/api/v1{path}", w.place.address);
         for (name, expected) in WHO.iter().zip(expected.chars()) {
             // the ones that would change the world for the others are left to whoever is refused
-            let changes = ["/sign-out", "/people/{i}/password"].contains(&route.path)
+            let changes = ["/sign-out", "/people/{i}/password", "/people/{i}/forget"].contains(&route.path)
+                // there is none: see the tests of the settings
+                || route.path.ends_with("pictures/{n}")
+                || route.path.contains("{v}")
+                // see the tests of what administrators do there
+                || route.path.contains("{b}")
+                || route.path.contains("taken-away/")
+                // nothing is handed out: see the tests of the updates
+                || route.path == "/update/{n}"
                 || route.method == Method::Delete
-                || route.path.ends_with("deliver");
+                // a text file has no place for all languages: see the tests of the copies
+                || route.path.ends_with("{d}/export/{how}")
+                // any file may wait there
+                || route.path.ends_with("arrivals")
+                || route.path.ends_with("deliver")
+                || route.path.ends_with("open-again");
             if expected == 'y' && changes {
                 continue;
             }

@@ -5,17 +5,20 @@ use std::collections::HashMap;
 
 use super::{DocumentId, Project, SegmentId};
 use crate::{
-    Result,
+    Language, Result,
     formats::{
         Format, Options,
-        pictures::{Pictures, in_excel},
+        pictures::{self, Pictures, in_excel},
         table::Grid,
     },
-    screenshots::{ByHand, Screenshots},
+    queries::Place,
+    screenshots::{
+        Folder, KnownTexts, Listed, Picture, Screenshots, connect::belonging, in_document,
+    },
 };
 
 const WHERE: &str = "screenshots";
-const BY_HAND: &str = "screenshots_by_hand";
+pub(super) const BY_HAND: &str = "screenshots_by_hand";
 
 /// An Excel document of the project, to be looked through for pictures.
 #[derive(Debug)]
@@ -54,23 +57,6 @@ impl Project {
         self.set_value(WHERE, &written.unwrap_or_default())
     }
 
-    /// What a person said about the screenshots of segments.
-    ///
-    /// # Errors
-    /// When the file cannot be read.
-    pub fn screenshots_by_hand(&self) -> Result<HashMap<SegmentId, ByHand>> {
-        let kept = self.value(BY_HAND)?;
-        let read = kept.and_then(|v| serde_json::from_str(&v).ok());
-        Ok(read.unwrap_or_default())
-    }
-
-    /// # Errors
-    /// When the file cannot be written.
-    pub fn set_screenshots_by_hand(&mut self, all: &HashMap<SegmentId, ByHand>) -> Result<()> {
-        let written = serde_json::to_string(all).unwrap_or_default();
-        self.set_value(BY_HAND, &written)
-    }
-
     /// The Excel documents of the project.
     ///
     /// # Errors
@@ -90,11 +76,73 @@ impl Project {
         Ok(out)
     }
 
+    /// The pictures in the Excel documents, and those that their cells name, by the segments of a language that they are
+    /// about. A name is not looked for anywhere: only the person's computer knows the folder.
+    ///
+    /// # Errors
+    /// When the file cannot be read. A document that cannot be read has no pictures.
+    pub fn pictured(&self, language: &Language) -> Result<HashMap<SegmentId, Vec<Picture>>> {
+        let books = self.books()?;
+        let mut out = HashMap::new();
+        if books.is_empty() {
+            return Ok(out);
+        }
+        let mut segments = Vec::new();
+        for d in self.documents()? {
+            let all = self.segments(d.id, language)?.into_iter();
+            segments.push((d.name, all.filter(|s| !s.header).collect::<Vec<_>>()));
+        }
+        let places = || {
+            segments.iter().flat_map(|(document, all)| {
+                all.iter().map(move |s| Place {
+                    segment: s.id,
+                    document,
+                    name: &s.name,
+                    context: &s.context,
+                    source: &s.source,
+                })
+            })
+        };
+        let mut known = KnownTexts::default();
+        places().for_each(|p| known.add(&p));
+        let folder = Folder::default();
+        let mut rows: Vec<Listed> = Vec::new();
+        for book in &books {
+            if let Ok((grid, pictures)) = book.read() {
+                rows.extend(in_document(
+                    book.document,
+                    &grid,
+                    &pictures,
+                    &known,
+                    &folder,
+                ));
+            }
+        }
+        for (segment, pictures) in belonging(&rows, places()) {
+            let all: &mut Vec<Picture> = out.entry(segment).or_default();
+            for picture in pictures {
+                if !all.contains(picture) {
+                    all.push(picture.clone());
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// A picture that is in a document.
+    ///
+    /// # Errors
+    /// When it is not there, or the file cannot be read.
+    pub fn picture(&self, document: DocumentId, part: &str) -> Result<Vec<u8>> {
+        pictures::part(&self.original(document)?, part)
+    }
+
     /// A document as it came.
     ///
     /// # Errors
     /// When there is none, or the file cannot be read.
     pub fn original(&self, document: DocumentId) -> Result<Vec<u8>> {
+        self.at_home()?;
         let sql = "SELECT bytes FROM documents WHERE id = ?";
         Ok(self.db.query_row(sql, [document], |r| r.get(0))?)
     }

@@ -20,6 +20,7 @@ use omegaq_core::{
         lqa::{Answer, Category, Found, Lqa, LqaError, Placed, Score, State, Who},
     },
     tm::delta::{Part, difference},
+    wire::Deed,
 };
 
 use crate::{
@@ -30,6 +31,7 @@ use crate::{
     matches::shown,
     side::time,
     texts::{language, t, tw},
+    there::{noted, verdict},
 };
 
 const SHOWN: usize = 100;
@@ -177,6 +179,7 @@ impl Editor {
 
     pub fn record_lqa(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save_typed(cx);
+        let copy = self.is_copy();
         let (Some(o), Some(f)) = (&mut self.open, &self.lqa_form) else {
             return;
         };
@@ -191,10 +194,27 @@ impl Editor {
             proposal: (text != f.was).then_some(text),
         };
         let put = found.proposal.is_some() && o.work.role.step().is_none() && o.work.lqa().corrects;
-        let done = o.work.record_lqa(f.segment, f.error, &found);
-        if self.tell(done, cx).is_none() {
-            return;
+        let (segment, error) = (f.segment, f.error);
+        if copy {
+            let noted = noted(&found);
+            let then =
+                move |this: &mut Self, _: &_, window: &mut Window, cx: &mut Context<Self>| {
+                    this.lqa_recorded(put, window, cx);
+                };
+            return self.do_there(
+                vec![(segment, Deed::Record { error, noted })],
+                then,
+                window,
+                cx,
+            );
         }
+        let done = o.work.record_lqa(segment, error, &found);
+        if self.tell(done, cx).is_some() {
+            self.lqa_recorded(put, window, cx);
+        }
+    }
+
+    fn lqa_recorded(&mut self, put: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.lqa_form = None;
         self.lqa_changed(window, cx);
         self.say(
@@ -230,16 +250,33 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.save_typed(cx);
+        let accepted = answer == Answer::Accept;
+        if self.is_copy() {
+            let (verdict, why) = verdict(answer);
+            let deed = Deed::Answer {
+                error: error.id,
+                verdict,
+                why,
+            };
+            let then =
+                move |this: &mut Self, _: &_, window: &mut Window, cx: &mut Context<Self>| {
+                    this.lqa_answered(accepted, window, cx);
+                };
+            return self.do_there(vec![(error.segment, deed)], then, window, cx);
+        }
         let Some(o) = &mut self.open else {
             return;
         };
         let done = o.work.answer_lqa(error.segment, error.id, answer);
-        if self.tell(done, cx).is_none() {
-            return;
+        if self.tell(done, cx).is_some() {
+            self.lqa_answered(accepted, window, cx);
         }
+    }
+
+    fn lqa_answered(&mut self, accepted: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.lqa_page.rejecting = None;
         self.lqa_changed(window, cx);
-        if answer == Answer::Accept {
+        if accepted {
             self.say(t("lqa.accepted"), cx);
         }
     }
@@ -251,6 +288,13 @@ impl Editor {
         }
         self.lqa_page.sure = None;
         self.save_typed(cx);
+        if self.is_copy() {
+            let deed = Deed::Unrecord { error: error.id };
+            let then = |this: &mut Self, _: &_, window: &mut Window, cx: &mut Context<Self>| {
+                this.lqa_changed(window, cx);
+            };
+            return self.do_there(vec![(error.segment, deed)], then, window, cx);
+        }
         let Some(o) = &mut self.open else {
             return;
         };
@@ -429,6 +473,9 @@ impl Editor {
         };
         let (lqa, role) = (o.work.lqa(), o.work.role);
         let (records, answers) = (lqa.may_record(role), lqa.may_answer(role));
+        // on a server, only a manager changes what somebody else has recorded
+        let own = || error.by == self.person_here();
+        let records = records && self.link.as_ref().is_none_or(|l| l.manager || own());
         let open = error.state == State::Open;
         let state = message::text(error.state.key(), &[]);
         let head = div()

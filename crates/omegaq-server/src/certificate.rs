@@ -87,6 +87,9 @@ fn write_secret(to: &Path, text: &str) -> Result<()> {
     file.sync_all().map_err(trouble)
 }
 
+/// Its files in the server's folder.
+pub const FILES: [&str; 2] = ["authority.key", "authority.pem"];
+
 impl Authority {
     /// Reads it from a folder, or makes it there.
     ///
@@ -94,7 +97,7 @@ impl Authority {
     /// When the files cannot be read or written. It is never made anew if a part of it is missing: every program would
     /// refuse the server then, and somebody should know why.
     pub fn open(folder: &Path, names: Vec<String>) -> Result<Self> {
-        let (key_file, file) = (folder.join("authority.key"), folder.join("authority.pem"));
+        let [key_file, file] = FILES.map(|f| folder.join(f));
         if !key_file.exists() && !file.exists() {
             let key = KeyPair::generate().map_err(trouble)?;
             let own = authority().self_signed(&key).map_err(trouble)?;

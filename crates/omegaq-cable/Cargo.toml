@@ -1,0 +1,13 @@
+[package]
+name = "omegaq-cable"
+description = "A cable to a server that can be cut and put back, to try what programs do without it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+

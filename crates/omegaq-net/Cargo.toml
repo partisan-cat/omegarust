@@ -17,6 +17,7 @@ getrandom = "0.4"
 omegaq-core = { version = "0.6.0", path = "../omegaq-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 sha2 = "0.11"
 ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default", "rustls-no-provider"] }

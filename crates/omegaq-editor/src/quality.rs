@@ -909,7 +909,12 @@ impl Editor {
                 all.languages.remove(&code);
                 all.all = profile;
             }
-            o.work.set_profiles(&all)
+            // nobody is kept on the page who only looks at it
+            if all == o.work.profiles()? {
+                Ok(())
+            } else {
+                o.work.set_profiles(&all)
+            }
         });
         if self.tell(done, cx).is_none() {
             return false;

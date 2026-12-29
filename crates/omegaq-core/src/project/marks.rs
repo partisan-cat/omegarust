@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
 
 use super::{DocumentId, Origin, Project, edit::Entry, from_place, now, place, tags_of, text_from};
 use crate::{
@@ -32,6 +33,7 @@ impl Project {
     /// # Errors
     /// When a rule is not valid, or the file cannot be written.
     pub fn set_marks(&mut self, document: DocumentId, rules: &[Mark]) -> Result<()> {
+        self.at_home()?;
         let mut options = self.options(document)?;
         if options.marks == rules {
             return Ok(());
@@ -62,13 +64,14 @@ impl Project {
             }
         }
         tx.commit()?;
-        self.undo.clear();
+        self.forget_undo();
         Ok(())
     }
 }
 
 /// What was taken out of translations, or would be.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TakenOut {
     pub tags: usize,
     /// In so many translations.
@@ -85,6 +88,7 @@ impl Project {
     /// # Errors
     /// When the file cannot be read or written.
     pub fn take_out_marks(&mut self, document: DocumentId, only_count: bool) -> Result<TakenOut> {
+        self.at_home()?;
         // the segment and the language, the translation and the draft, whether it is locked
         type Row = ([i64; 2], [Option<Text>; 2], bool);
         let found: Vec<Row> = {
@@ -175,6 +179,24 @@ impl Project {
             Ok(())
         })?;
         Ok(out)
+    }
+
+    /// The same for several documents, all of them or none.
+    ///
+    /// # Errors
+    /// As [`Self::take_out_marks`].
+    pub fn take_out_of(&mut self, documents: &[DocumentId], only_count: bool) -> Result<TakenOut> {
+        let mut all = TakenOut::default();
+        self.together(|p| {
+            for d in documents {
+                let one = p.take_out_marks(*d, only_count)?;
+                all.tags += one.tags;
+                all.segments += one.segments;
+                all.locked += one.locked;
+            }
+            Ok(())
+        })?;
+        Ok(all)
     }
 }
 

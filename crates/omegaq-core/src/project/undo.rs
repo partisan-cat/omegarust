@@ -65,7 +65,7 @@ impl Before {
     }
 
     /// Puts back what was there, for the segments that `wanted` says.
-    fn restore(
+    pub(super) fn restore(
         &self,
         tx: &Connection,
         person: i64,
@@ -154,6 +154,29 @@ impl Project {
         }
     }
 
+    /// Nothing that was done until now can be taken back any more.
+    pub(super) fn forget_undo(&mut self) {
+        self.undo.clear();
+        self.cuts.clear();
+    }
+
+    /// How many changes can be taken back.
+    #[must_use]
+    pub fn undo_steps(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Somebody else works now: of what `person` has done, only joining and splitting can still be taken back.
+    pub(super) fn keep_cuts(&mut self, person: &str) {
+        for mut all in self.undo.drain(..) {
+            if all.len() == 1 && all[0].replaced.is_some() {
+                self.cuts.extend(all.pop().map(|b| (person.to_owned(), b)));
+            }
+        }
+        let over = self.cuts.len().saturating_sub(MOST);
+        self.cuts.drain(..over);
+    }
+
     /// Does several changes as one: all of them, or none if one fails. They are also taken back as one.
     ///
     /// # Errors
@@ -179,6 +202,9 @@ impl Project {
                 let all: Vec<Before> = self.undo.drain(from..).flatten().collect();
                 if !all.is_empty() {
                     self.undo.push(all);
+                    if self.undo.len() > MOST {
+                        self.undo.remove(0);
+                    }
                 }
                 Ok(v)
             }

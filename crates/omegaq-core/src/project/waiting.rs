@@ -14,7 +14,7 @@ use crate::{
     workflow::{Order, Role, Step},
 };
 
-const WAITING: &str = "waiting";
+pub(super) const WAITING: &str = "waiting";
 
 /// A translation that waits beside its segment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,7 +69,7 @@ impl Project {
         Ok(read.unwrap_or_default())
     }
 
-    fn keep_waiting(&mut self, all: &[Waiting]) -> Result<()> {
+    pub(super) fn keep_waiting(&mut self, all: &[Waiting]) -> Result<()> {
         let written = serde_json::to_string(all).unwrap_or_default();
         self.set_value(WAITING, &written)
     }
@@ -220,6 +220,9 @@ impl Project {
             !one || left.iter().any(|l| is(l, w))
         });
         self.keep_waiting(&all)?;
+        let decided = chosen.iter().filter(|c| !left.iter().any(|l| is(l, c)));
+        let decided: Vec<Waiting> = decided.cloned().collect();
+        self.note_settled(&decided, theirs)?;
         Ok((left.len(), why))
     }
 

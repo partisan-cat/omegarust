@@ -2,6 +2,28 @@ OmegaQ's server. It keeps projects for many people; everybody sees only what the
 
   omegaq-server start            starts it, until you press Ctrl+C
   omegaq-server admin NAME       makes an administrator, or gives one a new password; the server must not run meanwhile
+  omegaq-server check-backup FOLDER
+                                 reads all of a backup and says whether every file is as it was written
+  omegaq-server restore FOLDER --data NEW
+                                 makes the server's folder NEW of a backup; then start the server with --data NEW
+
+  omegaq-server setup --data FOLDER [OPTIONS]
+                                 makes a new server in FOLDER with its first administrator, and writes the options there;
+                                 then start it with --data FOLDER, and they apply
+
+Servers for several customers on one Linux computer, behind Caddy (docs/HOSTING.md); as root:
+
+  omegaq-server customer add NAME --name translations.example.com [OPTIONS]
+                                 folder, account, service, first administrator and address of a new customer
+  omegaq-server customer update NAME|--all
+                                 gives them the version of this program, and the old one back if that does not work
+  omegaq-server customer remove NAME
+                                 stops the server of a customer and puts its files aside
+  omegaq-server customer list    who is there, with which version, and whether all is well
+  omegaq-server customer check   the same as one answer, also for a program that looks every few minutes: it ends with an
+                                 error if a server does not answer or somebody should look after it
+
+Options, typed or in server.conf in the server's folder:
 
   --data FOLDER                  where everything is kept (normally: "server" in OmegaQ's folder of your account)
   --address ADDRESS:PORT         where it answers (normally 0.0.0.0:7443: every address of this computer)
@@ -11,3 +33,11 @@ OmegaQ's server. It keeps projects for many people; everybody sees only what the
   --plain                        without HTTPS; only together with --only-here
   --behind-proxy                 a proxy on this computer passes the requests on and says from whom (X-Forwarded-For)
   --largest MB                   the largest project that somebody may bring (normally 2048)
+
+  --backups FOLDER               where the backups go (normally: "backups" in the server's folder; another disk is better)
+  --backup-at HH:MM              when one is made every day, in UTC (normally 02:00); one that was missed is made soon after the start
+  --keep NUMBER                  so many backups stay (normally 14)
+  --no-backups                   makes none
+  --room GB                      with less room than this on the disk the server takes no large files any more (normally 2)
+
+A backup has everything of the server, also what proves to the programs that it is this one: keep it where only you can read it.

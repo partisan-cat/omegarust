@@ -275,6 +275,9 @@ impl Render for ShotSetUpWindow {
 
 impl Editor {
     pub fn open_shot_setup(&mut self, of: For, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(of, For::Project) && !self.may_set(cx) {
+            return;
+        }
         let library = self.library();
         let had = library.screenshot_rules();
         let (said, project) = match &of {
@@ -413,6 +416,10 @@ impl Editor {
             self.heading(t("shots.folder")).into_any_element(),
             self.hint(t("shots.folder.help")).pb_2().into_any_element(),
         ];
+        if self.is_copy() && matches!(setup.of, For::Project) {
+            let help = self.hint(t("away.shared_file"));
+            out.push(help.pb_2().into_any_element());
+        }
         let name = setup.folder.as_ref().map(|f| f.display().to_string());
         out.push(line(
             look,
@@ -787,6 +794,10 @@ impl Editor {
                     |p: &Option<PathBuf>| p.as_ref().map(|p| near(&path, p)).unwrap_or_default();
                 said.folder = near(&setup.folder);
                 said.list = near(&setup.list);
+                if o.work.away().is_some() {
+                    // the others have another library
+                    said.own = Some(setup.rules.clone());
+                }
                 if !some {
                     // nor those that would be found by themselves
                     said = Screenshots {

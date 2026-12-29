@@ -209,6 +209,7 @@ fn which_segments() {
             by_name: true,
             listed: &listed,
             by_hand: &by_hand,
+            known: &HashMap::from([(1, vec![Picture::Name("shop".into())])]),
         },
         places(),
     );
@@ -217,7 +218,9 @@ fn which_segments() {
         all.map(|s| (s.picture.clone(), s.from)).collect()
     };
     let file = |f: &str| Picture::File(f.into());
-    assert_eq!(of(1), [(file("menu.start.png"), From::Name)]);
+    // what a server has found in a document is looked for in the folder of the person
+    let by_name = (file("menu.start.png"), From::Name);
+    assert_eq!(of(1), [(file("shop.png"), From::Document), by_name]);
     assert_eq!(of(2), [(file("menu.start.png"), From::List)]);
     assert_eq!(of(3), [(file("shop.png"), From::List)]);
     assert_eq!(

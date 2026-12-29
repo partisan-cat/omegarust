@@ -28,7 +28,7 @@ pub struct FilterBar {
     pub target: Entity<InputState>,
     filter: Filter,
     /// It asks for the rates of all segments, and they are not all there yet.
-    waits: bool,
+    pub waits: bool,
     /// The segment that was open when nothing was left to show.
     last: Option<SegmentId>,
     _subscriptions: [Subscription; 2],
@@ -148,9 +148,10 @@ impl Editor {
         if !self.filter.waits || self.page != Page::Grid {
             return;
         }
+        let there = self.is_connected();
         let ready = self.open.as_ref().is_some_and(|o| {
             let known =
-                |s: &omegaq_core::project::Segment| s.header || o.matches.rates.contains_key(&s.id);
+                |s: &omegaq_core::project::Segment| s.header || o.matches.is_rated(s.id, there);
             o.typed.is_none() && o.work.rows().all(known)
         });
         if ready {

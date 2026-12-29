@@ -50,6 +50,28 @@ pub struct Source<'a> {
     pub by_name: bool,
     pub listed: &'a [(From, Vec<Listed>)],
     pub by_hand: &'a HashMap<SegmentId, ByHand>,
+    /// What a server has found in the documents: a copy does not have them.
+    pub known: &'a HashMap<SegmentId, Vec<Picture>>,
+}
+
+/// The segments that each row is about, with its pictures.
+pub(crate) fn belonging<'a, 'b>(
+    listed: &'b [Listed],
+    segments: impl IntoIterator<Item = Place<'a>>,
+) -> Vec<(SegmentId, &'b [Picture])> {
+    let rows: Vec<Query> = listed
+        .iter()
+        .map(|l| Query {
+            id: l.id.clone(),
+            source: l.source.clone(),
+            file: l.file.clone(),
+            ..Query::default()
+        })
+        .collect();
+    let found = queries::connect(&rows, segments);
+    let all = listed.iter().zip(found);
+    all.flat_map(|(row, segments)| segments.into_iter().map(|s| (s, row.pictures.as_slice())))
+        .collect()
 }
 
 impl Folder {
@@ -84,23 +106,15 @@ pub fn connect<'a>(source: &Source<'_>, segments: impl IntoIterator<Item = Place
         }
     }
     for (from, listed) in source.listed {
-        let rows: Vec<Query> = listed
-            .iter()
-            .map(|l| Query {
-                id: l.id.clone(),
-                source: l.source.clone(),
-                file: l.file.clone(),
-                ..Query::default()
-            })
-            .collect();
-        let found = queries::connect(&rows, segments.iter().copied());
-        for (row, segments) in listed.iter().zip(found) {
-            let pictures = row.pictures.iter().flat_map(|p| source.folder.resolved(p));
-            for picture in pictures {
-                for segment in &segments {
-                    add(*segment, picture.clone(), *from);
-                }
+        for (segment, pictures) in belonging(listed, segments.iter().copied()) {
+            for picture in pictures.iter().flat_map(|p| source.folder.resolved(p)) {
+                add(segment, picture, *from);
             }
+        }
+    }
+    for (segment, pictures) in source.known {
+        for picture in pictures.iter().flat_map(|p| source.folder.resolved(p)) {
+            add(*segment, picture, From::Document);
         }
     }
     if source.by_name {

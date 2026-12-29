@@ -4,6 +4,7 @@
 use std::{borrow::Cow, collections::BTreeMap, path::Path};
 
 use rusqlite::{Connection, OptionalExtension as _, params};
+use serde::{Deserialize, Serialize};
 
 use super::{DocumentId, Project, now, person_id, place, tags_of};
 use crate::{
@@ -13,7 +14,8 @@ use crate::{
 };
 
 /// How a document's paragraphs are cut into segments.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Cutting {
     /// By the project's sentence rules.
     #[default]
@@ -57,6 +59,7 @@ impl Project {
         options: &Options,
         cutting: &Cutting,
     ) -> Result<Added> {
+        self.at_home()?;
         let format = Format::of(Path::new(name), bytes)
             .ok_or_else(|| Error::new("document.format", &[&name]))?;
         // what is guessed now is kept, so that the file is always read the same way

@@ -1,6 +1,6 @@
 # Audits of OmegaQ in Rust
 
-Four audits made on 2026-12-26 and 27 in another conversation, on a separate Linux copy of this folder. That
+Five audits made from 2026-12-26 to 28 in another conversation, on a separate Linux copy of this folder. That
 conversation wrote nothing here but this folder and `tools/check-all.cmd`.
 
 | File | What it is about |
@@ -14,11 +14,18 @@ conversation wrote nothing here but this folder and `tools/check-all.cmd`.
 | `tests/audit_module6.rs` | Nine tests, for findings 1 to 7 of `AUDIT-module-6.md` and one small note. Goes in `crates/omegaq-core/tests/`. |
 | `AUDIT-module-7.md` | Module 7, first and second part, the folder as it was at 20:14 UTC on the 26th. Seven findings. All 23 of the first three audits were still open then. |
 | `tests/audit_module7.rs` | Eight tests, for findings 1, 2, 3, 5 and 6 of `AUDIT-module-7.md` and two small notes. Goes in `crates/omegaq-core/tests/`. |
+| `AUDIT-modules-7-9.md` | The rest of module 7, module 8 and the first part of module 9 (the server), the folder as it was at 03:52 UTC on the 28th. Six findings. 29 of the 30 of the first four audits were still open then. |
+| `tests/audit_modules7to9.rs` | Seven tests, for findings 1, 3, 4, 5 and 6 of `AUDIT-modules-7-9.md`. Goes in `crates/omegaq-core/tests/`. |
 
-What changed in this folder after 20:14 UTC on 26 December is not audited: the batch of 03:56 UTC on the 27th (tag
-rule pairs, Find in more places, Undo for drafts, earlier roles) and the rest of module 7. On that batch the
-project's checks and all tests here were run: `an_xliff_review_file_is_one_change_to_take_back` passes now (finding
-2 of module 6 is fixed), the other 25 tests still fail.
+The project is audited as it was at 03:52 UTC on 28 December; each report says what was run and what was only
+read. On those files all tests here were run:
+`an_xliff_review_file_is_one_change_to_take_back` passes (finding 2 of module 6 was fixed on the 27th), the other 32
+tests fail, as they should until their findings are fixed.
+
+**Where to begin**, of all that is open: finding 1 of `AUDIT.md` together with finding 3 of `AUDIT-modules-7-9.md`
+(a document's name can lead out of the project's folder, and an action now exports by itself); finding 1 of
+`AUDIT-modules-7-9.md` (a new version of a JSON file can empty the document); finding 2 of `AUDIT.md` together
+with finding 2 of `AUDIT-modules-7-9.md` (a very long paragraph is slow, and on the server it makes everybody wait).
 
 ## Using the tests
 
@@ -31,6 +38,7 @@ with its fix. They are formatted and pass clippy.
     cargo test -p omegaq-net --test audit_module5
     cargo test -p omegaq-core --test audit_module6
     cargo test -p omegaq-core --test audit_module7
+    cargo test -p omegaq-core --test audit_modules7to9
 
 The two speed tests of `audit_regressions.rs` are meant for `--release`. `a_grammar_answer_with_numbers_too_big` fails
 only without `--release`.
@@ -44,6 +52,11 @@ only without `--release`.
 - Whether "Reject all" goes on until no change is left (finding 7 of `AUDIT-module-6.md`).
 - Whether a project remembers library TMs and term bases by the library and not by a full path (finding 4 of
   `AUDIT-module-7.md`); it goes with the first decision above.
+- Whether a kit that brings work for documents that were not in it is refused whole, or only those rows are left
+  out (finding 5 of `AUDIT-modules-7-9.md`).
+- Whether a name on the server is closed for a while after some wrong passwords (first small note of
+  `AUDIT-modules-7-9.md`).
+- The exception for `zbus` in `deny.toml` (`DECISIONS.md` asks for it; `cargo deny` fails until then).
 
 ## Checks on Windows
 

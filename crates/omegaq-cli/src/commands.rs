@@ -145,11 +145,7 @@ pub fn person(args: &mut Args) -> String {
 fn add_language(project: &mut Project, args: &mut Args) -> Done {
     let all = languages(&args.words("LANGUAGE")?)?;
     args.end()?;
-    let added = project.together(|p| {
-        all.iter()
-            .map(|l| p.add_language(l))
-            .collect::<Result<Vec<_>, _>>()
-    })?;
+    let added = project.add_languages(&all)?;
     for new in added {
         say(&text("language.added", &[&new.language, &new.translations]));
     }

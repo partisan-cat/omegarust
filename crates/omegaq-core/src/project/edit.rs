@@ -65,7 +65,9 @@ impl Severity {
         }
     }
 
-    pub(super) fn name(self) -> &'static str {
+    /// Its name in files.
+    #[must_use]
+    pub fn name(self) -> &'static str {
         match self {
             Self::Neutral => "neutral",
             Self::Minor => "minor",
@@ -189,6 +191,12 @@ impl Project {
         language: &Language,
         role: Role,
     ) -> Result<Segment> {
+        if !self.closed.is_empty() {
+            let of = self.documents_of(&[id])?;
+            if let Some(why) = of.iter().find_map(|d| self.closed.get(d)) {
+                return Err(why.clone());
+            }
+        }
         let segment = self.segment(id, language)?;
         segment.confirmations().may_change(role)?;
         if segment.locked {
@@ -335,6 +343,10 @@ impl Project {
     /// The translation of a file's header may change how many plural forms the language has there: they are
     /// shown from now on, or not any more.
     pub(super) fn header_changed(&mut self, id: SegmentId, language: i64) -> Result<()> {
+        // a copy does not have the file; the server sees it
+        if self.away.is_some() {
+            return Ok(());
+        }
         let (key, unit): (String, i64) = self
             .db
             .prepare_cached(
@@ -466,6 +478,7 @@ impl Project {
     /// # Errors
     /// When there is no such segment.
     pub fn set_locked(&mut self, id: SegmentId, language: &Language, locked: bool) -> Result<()> {
+        self.at_home()?;
         if self.segment(id, language)?.locked == locked {
             return Ok(());
         }
@@ -498,12 +511,7 @@ impl Project {
     /// When there is no such segment.
     pub fn comment(&mut self, id: SegmentId, language: &Language, text: &str) -> Result<()> {
         self.segment(id, language)?;
-        let language = self.target(language)?;
-        let (tx, person) = self.change()?;
-        tx.execute(
-            "INSERT INTO comments (segment, language, at, person, text) VALUES (?, ?, ?, ?, ?)",
-            params![id, language, now(), person, text],
-        )?;
-        Ok(tx.commit()?)
+        let person = self.person.clone();
+        self.add_comment(id, self.target(language)?, &person, now(), text)
     }
 }

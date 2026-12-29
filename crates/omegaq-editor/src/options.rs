@@ -11,6 +11,7 @@ use gpui_kit::{
     },
     *,
 };
+use omegaq_core::customer::customer;
 
 use crate::{
     commands::Command,
@@ -204,13 +205,14 @@ impl Editor {
                     .label(t("settings.notices"))
                     .on_click(move |_, _, cx| cx.open_with_system(&path))
             }))
-            .child(
+            // a customer's comes from their server
+            .children(customer().is_none().then(|| {
                 Button::new("newer")
                     .small()
                     .label(t("settings.newer"))
                     .tooltip(NEWER)
-                    .on_click(|_, _, cx| cx.open_url(NEWER)),
-            );
+                    .on_click(|_, _, cx| cx.open_url(NEWER))
+            }));
         div()
             .size_full()
             .flex()
@@ -373,6 +375,16 @@ impl Editor {
                         t("settings.licence"),
                         about.into_any_element(),
                     ))
+                    .children(customer().map(|c| {
+                        let source = env!("CARGO_PKG_REPOSITORY");
+                        let made = tw("about.made_with", &[&env!("CARGO_PKG_VERSION"), &source]);
+                        div()
+                            .pt_2()
+                            .text_size(px(11.))
+                            .text_color(look.text3)
+                            .child(made)
+                            .child(div().pt_1().child(c.support.clone()))
+                    }))
                     .children(self.pace.summary().map(|(n, ms)| {
                         div()
                             .pt_4()

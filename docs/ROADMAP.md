@@ -319,7 +319,7 @@ Excel; and corrections back into the client's table (3).
 
 **Done when** your permission tests and the attack scripts of 28 October and 3 November have been rewritten for the new server, and all are refused.
 
-**First part, 2026-12-28:** the server itself (`omegaq-server`): accounts, sign-ins, HTTPS with a certificate of its own, one check in front of every request, limits, and a store of projects. Your permission rules and the attack scripts of both days are tests now, and all of them are refused. The editor has a page for it: connect, sign in, put a project there, say who does what, and see what one may see. **Still open here:** the library with its TMs and term bases on the server, and a company's own sign-in and a second factor (their places are there, the ways themselves are not).
+**First part, 2026-12-28:** the server itself (`omegaq-server`): accounts, sign-ins, HTTPS with a certificate of its own, one check in front of every request, limits, and a store of projects. Your permission rules and the attack scripts of both days are tests now, and all of them are refused. The editor has a page for it: connect, sign in, put a project there, say who does what, and see what one may see. **Second part, the same day:** the library, with TMs and term bases, what projects use of it, matches, a search in the TMs and terms, each behind the same check. **Still open here:** a company's own sign-in and a second factor (their places are there, the ways themselves are not); they wait until a customer needs them.
 
 ### 10. Working together
 
@@ -332,6 +332,8 @@ Excel; and corrections back into the client's table (3).
 
 **Done when** a PM, a translator and a reviewer on three computers finish a project together, including one cut connection and one conflict.
 
+**State (2026-12-28):** the first part is written: my work with deadlines and how far each piece is, opening it in the grid, sending and receiving while people work, working without a connection, two versions of a segment, handing in and opening again, and matches, concordance and terms from the server. The second part is written too: joining, splitting, locking, LQA and exporting in projects of a server, and seeing who is in which segment. The third part as well: documents, new versions, languages and slices for a project that is on a server already, and pre-translation there. The fourth part as well: the settings of such a project, with its query sheet, its screenshots and what people say about single segments. The whole scenario was run with three editors on one computer on 28 December, with a cut connection and a conflict; two faults that it found are corrected. Guido's own run (`tools/three-people.cmd`) and one with a second computer are still to do.
+
 ### 11. Running for customers
 
 - Set-up of a customer in one command, version check between apps and server, app updates from the server.
@@ -340,6 +342,8 @@ Excel; and corrections back into the client's table (3).
 - Your sleeping-server gate only if still needed: an idle Rust server may be small enough to leave running.
 
 **Gate C, done when** the 69-person load simulation loses nothing, uses less memory than Java’s run, and an outside penetration test finds nothing serious. This is release 3.
+
+**State (2026-12-28):** the first part is written: a backup every night that is looked through when it is made, reading one again, making a server of one, taking a single project out of one, putting back or deleting for good what was taken away, and a limit for the room on the disk. An administrator sees all of it on the page of the server. The second part too: a customer is set up, updated and taken away with one command on a Linux computer (`docs/HOSTING.md`), editor and server say to each other which version they have, and a server hands out signed new versions of the editor. The set-up was tried with real servers in a folder that stands for a computer; it is not yet tried on a rented one. The third part too: a log without names, "Forget a person", an address that says whether a server is well and a command that asks all of them, and customer versions of the editor (name, icon, logo, colours, texts, server and default settings from one folder, `docs/CUSTOMERS.md`). The fourth part (2026-12-29): the load simulation, with the data of the Java version. 69 people work for 20 minutes on one server: 15,382 confirmed texts, none lost, also when the server is ended hard in the middle; at most 817 MB of memory, where Java needed 1,876 MB and 719 MB for its jobs (on another computer; `tools\load.cmd` repeats it on Windows). It also showed where people waited, and that is mended. **Of gate C two of three points are met here; the test by somebody from outside is open**, and so is a real computer to rent.
 
 ### 12. Remaining file formats
 

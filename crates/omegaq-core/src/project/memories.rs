@@ -8,6 +8,7 @@ use std::{
 };
 
 use rusqlite::{Connection, OpenFlags, params};
+use serde::{Deserialize, Serialize};
 
 use super::{Origin, Project, Segment, SegmentId, now};
 use crate::{
@@ -41,7 +42,8 @@ pub struct Own {
 }
 
 /// Which segments pre-translation may fill. Never a locked one, one that somebody confirmed, or a file's header.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Overwrite {
     /// Those with nothing in them.
     #[default]

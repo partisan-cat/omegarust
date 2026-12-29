@@ -18,6 +18,13 @@ pub fn is_picture(name: &str) -> bool {
     ending.is_some_and(|e| ENDINGS.contains(&e.as_str()))
 }
 
+/// Whether a name is of something in the folder, and not of a place anywhere else.
+#[must_use]
+pub fn is_inside(name: &str) -> bool {
+    let part = |p: &str| !p.is_empty() && p != "." && p != "..";
+    !name.contains(['\\', ':', '\0']) && name.split('/').all(part)
+}
+
 /// The pictures of a folder and of those in it.
 #[derive(Clone, Debug, Default)]
 pub struct Folder {

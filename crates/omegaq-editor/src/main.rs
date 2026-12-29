@@ -4,6 +4,8 @@
 
 mod actions;
 mod alignment;
+mod away;
+mod building;
 mod changes;
 mod commands;
 mod comparison;
@@ -16,6 +18,7 @@ mod entry;
 mod extraction;
 mod faces;
 mod filter;
+mod forgetting;
 mod grammar;
 mod grid;
 mod heights;
@@ -30,6 +33,7 @@ mod look;
 mod lqa;
 mod marking;
 mod matches;
+mod mine;
 mod online;
 mod options;
 mod pace;
@@ -43,13 +47,17 @@ mod quality;
 mod queries;
 mod querywindow;
 mod reading;
+mod renewal;
 mod replace;
 mod reviewing;
 mod ribbon;
 mod screenshots;
 mod server;
+mod servercare;
+mod serverlibrary;
 mod serverpage;
 mod settings;
+mod sharing;
 mod shotsetup;
 mod shotwindow;
 mod side;
@@ -61,6 +69,7 @@ mod tagwindow;
 mod termlist;
 mod terms;
 mod texts;
+mod there;
 mod tmlist;
 mod tmreplace;
 mod updating;
@@ -76,6 +85,7 @@ use gpui_kit::{
     App, AppContext as _, Bounds, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions,
     assets::AllAssets, point, px, size,
 };
+use omegaq_core::customer::customer;
 use settings::Settings;
 
 /// Where the window was the last time, if that is still on a screen; or else in the middle.
@@ -106,6 +116,7 @@ fn main() {
     let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     gpui_kit::application().with_assets(AllAssets).run(|cx| {
         let settings = Settings::load();
+        omegaq_net::renewal::tidy();
         gpui_kit::init(cx);
         commands::bind(&settings, cx);
         cx.on_window_closed(|cx, _| {
@@ -118,9 +129,10 @@ fn main() {
             window_bounds: Some(place(&settings, cx)),
             window_min_size: Some(size(px(720.), px(420.))),
             titlebar: Some(TitlebarOptions {
-                title: Some(texts::t("app.title").into()),
+                title: Some(settings.title(texts::t("app.title")).into()),
                 ..TitlebarOptions::default()
             }),
+            app_id: customer().map(|c| c.id.clone()),
             ..WindowOptions::default()
         };
         gpui_kit::open_window(options, cx, |window, cx| {

@@ -1,0 +1,2 @@
+# The public keys of whoever makes OmegaQ's programs. An editor takes only updates that were signed with one of them.
+# "omegaq-pack key" makes a key and adds a line here. The secret half stays with whoever makes the programs.

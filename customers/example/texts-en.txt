@@ -1,0 +1,2 @@
+# Texts that this customer has in another way. The names are those in crates/omegaq-editor/data/texts-en.txt.
+server.sign_in.help = Sign in with the name and the first password that the localization team has sent you.

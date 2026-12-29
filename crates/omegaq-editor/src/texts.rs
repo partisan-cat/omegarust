@@ -5,7 +5,7 @@ use std::{fmt::Display, sync::LazyLock};
 
 use omegaq_core::message::Texts;
 
-static TEXTS: LazyLock<Texts> = LazyLock::new(|| Texts::read(include_str!("../data/texts-en.txt")));
+static TEXTS: LazyLock<Texts> = LazyLock::new(|| Texts::own(include_str!("../data/texts-en.txt")));
 
 /// A text.
 pub fn t(key: &str) -> String {
@@ -39,6 +39,23 @@ mod tests {
     fn languages_have_names() {
         assert_eq!(language("es-AR"), "Spanish (es-AR)");
         assert_eq!(language("tlh"), "tlh");
+    }
+
+    /// The second one would be shown in the place of the first.
+    #[test]
+    fn no_text_is_there_twice() {
+        for file in [
+            include_str!("../data/texts-en.txt"),
+            include_str!("../../omegaq-core/data/texts-en.txt"),
+            include_str!("../../omegaq-server/data/texts-en.txt"),
+        ] {
+            let mut seen = std::collections::HashSet::new();
+            for line in file.lines().filter(|l| !l.starts_with('#')) {
+                if let Some((key, _)) = line.split_once('=') {
+                    assert!(seen.insert(key.trim()), "twice: {key}");
+                }
+            }
+        }
     }
 
     /// Every text the code asks for is there, and none is left over.

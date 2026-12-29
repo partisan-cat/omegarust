@@ -382,6 +382,12 @@ impl Editor {
         if let Some(path) = o.work.terms_to() {
             return Some(path);
         }
+        if self.link.is_some() {
+            // one of this computer would not go to the others
+            self.say_bad(t("away.no_base"), cx);
+            return None;
+        }
+        let o = self.open.as_mut()?;
         let folder = o.work.path().parent().unwrap_or(Path::new("")).to_owned();
         let name = PathBuf::from(o.work.new_base());
         let path = folder.join(&name);
@@ -410,7 +416,7 @@ impl Editor {
     }
 
     /// Adds what is selected on both sides, without asking anything.
-    pub fn quick_term(&mut self, cx: &mut Context<Self>) {
+    pub fn quick_term(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let [source, target] = self.picked(cx);
         if source.is_empty() || target.is_empty() {
             return self.say(t("terms.pick"), cx);
@@ -426,6 +432,13 @@ impl Editor {
             target: vec![Term::typed(&target)],
             ..Entry::default()
         };
+        if self.is_there(&path) {
+            let said = tw("terms.added", &[&source, &target, &t("away.base")]);
+            let then = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                this.say(said, cx);
+            };
+            return self.add_term_there(&entry, then, window, cx);
+        }
         let person = self.settings.person();
         let by = By {
             person: &person,

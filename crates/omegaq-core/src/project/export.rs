@@ -131,6 +131,7 @@ impl Project {
         unconfirmed: Unconfirmed,
         segments: impl Fn(&Language) -> Result<Vec<Segment>>,
     ) -> Result<Vec<u8>> {
+        self.at_home()?;
         let options = self.options(document)?;
         let (format, bytes) = self.db.query_row(
             "SELECT format, bytes FROM documents WHERE id = ?",

@@ -2,7 +2,7 @@
 //! OmegaQ's server, from the editor: which one it is, signing in, and what the person does there. How it looks is in
 //! `serverpage.rs`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::{
     component::input::{InputEvent, InputState},
@@ -10,9 +10,13 @@ use gpui_kit::{
 };
 use omegaq_core::{
     Error, Language, Result,
+    customer::{self, customer},
+    project::Project,
+    terms::bases_of,
+    tm::shelf::memories_of,
     wire::{
-        Assignment, Given, Line, Listed, NewPassword, Opened, Part, Person, Rows, Rules, SignIn,
-        SignedIn, Team,
+        Assignment, Given, Kind, Line, Listed, Mine, NewPassword, Opened, Part, Person, Rows,
+        Rules, Settings, SignIn, SignedIn, Team,
     },
 };
 use omegaq_net::{Found, Place, Server, look};
@@ -20,17 +24,32 @@ use omegaq_net::{Found, Place, Server, look};
 use crate::{
     comparison::when,
     editor::Editor,
+    forgetting::Forgetting,
+    servercare::Care,
+    serverlibrary::{self, Shelves, uses_of},
     texts::{t, tw},
 };
 
-/// Where the computer keeps the sign-in.
-const STORE: &str = "omegaq:server";
+/// Where the computer keeps the sign-in. An editor with settings of its own has a sign-in of its own.
+fn store() -> String {
+    let own = std::env::var("OMEGAQ_SETTINGS").unwrap_or_else(|_| customer::id().to_owned());
+    if own.is_empty() {
+        "omegaq:server".to_owned()
+    } else {
+        format!("omegaq:server:{own}")
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
     #[default]
     Projects,
+    /// What the person has to do.
+    Mine,
     People,
+    Library,
+    /// The server itself.
+    Care,
     Book,
 }
 
@@ -39,6 +58,12 @@ pub enum Tab {
 pub enum Sure {
     TakeAway(i64),
     NewPassword(i64),
+    Resource(i64),
+    Deliver(i64),
+    /// The version of the editor that the server hands out.
+    NoUpdate,
+    /// Of the library (`true`) or a project.
+    ForGood(bool, i64),
     Forget,
 }
 
@@ -66,6 +91,40 @@ pub struct Giving {
     pub slice: Option<String>,
 }
 
+/// The TMs and term bases that a project of this computer uses, for each of its languages (`true`: they are written).
+#[derive(Default)]
+pub struct ProjectUses {
+    source: Option<Language>,
+    files: Vec<(Language, Vec<(PathBuf, bool)>)>,
+}
+
+impl ProjectUses {
+    /// `path`: where the project is.
+    ///
+    /// # Errors
+    /// When the project cannot be read.
+    pub fn of(project: &Project, path: &Path) -> Result<Self> {
+        let mut files = Vec::new();
+        for target in project.targets() {
+            let mut all = memories_of(project, path, target)?;
+            all.extend(bases_of(project, path, target)?);
+            files.push((target.clone(), all));
+        }
+        Ok(Self {
+            source: Some(project.source().clone()),
+            files,
+        })
+    }
+}
+
+/// Some segments of a document of the server.
+pub struct Shown {
+    pub document: i64,
+    pub name: String,
+    pub language: Language,
+    pub rows: Rows,
+}
+
 #[derive(Default)]
 pub struct OnServer {
     pub boxes: Option<Boxes>,
@@ -79,20 +138,36 @@ pub struct OnServer {
     pub busy: bool,
     pub tab: Tab,
     pub projects: Vec<Listed>,
+    pub mine: Vec<Mine>,
     pub opened: Option<Opened>,
     pub team: Option<Team>,
     pub giving: Giving,
-    /// The segments of a document that somebody looks at: its name and its language.
-    pub shown: Option<(String, Language, Rows)>,
+    /// The segments of a document that somebody looks at.
+    pub shown: Option<Shown>,
+    pub shelves: Shelves,
     pub people: Vec<Person>,
-    pub kind: omegaq_core::wire::Kind,
+    pub kind: Kind,
     /// A password that the person has to tell somebody.
     pub given: Option<Given>,
+    /// Somebody who is about to be forgotten.
+    pub forgetting: Option<Forgetting>,
     pub book: Vec<Line>,
+    pub care: Care,
     pub sure: Option<Sure>,
 }
 
 impl OnServer {
+    /// The server that was accepted, whoever is signed in.
+    pub fn server(&self) -> Option<Server> {
+        self.server.clone()
+    }
+
+    /// The server, if the person is signed in and may do something there.
+    pub fn way_in(&self) -> Option<Server> {
+        let in_ = self.person.as_ref().is_some_and(|p| !p.new_password);
+        self.server.clone().filter(|_| in_)
+    }
+
     pub fn person_name(&self, id: i64) -> String {
         let of = |all: &[Person]| all.iter().find(|p| p.id == id).map(|p| p.name.clone());
         let team = self.team.as_ref().and_then(|t| of(&t.people));
@@ -112,7 +187,12 @@ impl Editor {
                         .default_value(value)
                 })
             };
-            let address = plain(t("server.address.hint"), &self.settings.server.address);
+            // a customer's program knows where their server is
+            let mut known = self.settings.server.address.as_str();
+            if let Some(customer) = customer().filter(|_| known.is_empty()) {
+                known = &customer.server;
+            }
+            let address = plain(t("server.address.hint"), known);
             let user = plain(t("server.user"), &self.settings.server_user);
             let person = [
                 plain(t("server.person.name"), ""),
@@ -143,13 +223,24 @@ impl Editor {
                 }),
                 on_enter(&again, Self::choose_password),
             ];
+            let library = serverlibrary::Boxes::new(window, cx);
+            let looks = cx.subscribe_in(
+                library.words(),
+                window,
+                |this, _, e: &InputEvent, window, cx| {
+                    if matches!(e, InputEvent::PressEnter { .. }) {
+                        this.look_into(window, cx);
+                    }
+                },
+            );
+            self.on_server.shelves.boxes = Some(library);
             self.on_server.boxes = Some(Boxes {
                 address,
                 user,
                 password,
                 new,
                 again,
-                _entered: entered,
+                _entered: entered.into_iter().chain([looks]).collect(),
                 person,
                 deadline,
             });
@@ -166,7 +257,12 @@ impl Editor {
             };
             first.update(cx, |b, cx| b.focus(window, cx));
         }
-        if self.on_server.server.is_none() && !self.settings.server.address.is_empty() {
+        if first
+            && self.on_server.found.is_none()
+            && customer().is_some_and(|c| !c.server.is_empty())
+        {
+            self.look_for_server(window, cx);
+        } else if self.on_server.server.is_none() && !self.settings.server.address.is_empty() {
             self.sign_in_again(window, cx);
         } else if self.on_server.person.is_some() {
             self.read_server(window, cx);
@@ -216,6 +312,8 @@ impl Editor {
         match e.key {
             "server.sign_in" => self.leave_server(cx),
             "server.new_password" => self.on_server.changing = true,
+            // whoever may do nothing else gets the newer version
+            "server.update" => self.look_for_update(cx),
             _ => {}
         }
         self.say_bad(e.to_string(), cx);
@@ -230,7 +328,10 @@ impl Editor {
         };
         let typed = boxes.address.read(cx).value().to_string();
         let then = |this: &mut Self, found: Found, window: &mut Window, cx: &mut Context<Self>| {
-            if found.0.fingerprint().is_some() {
+            let print = found.0.fingerprint();
+            // whoever has made a customer's program has compared it already
+            let known = |own: &String| customer().is_some_and(|c| c.knows(own));
+            if print.is_some_and(|own| !known(&own)) {
                 this.on_server.found = Some(found);
             } else {
                 this.accept_server(found, window, cx);
@@ -265,9 +366,9 @@ impl Editor {
     // ------------------------------------------------------------------ signing in
 
     /// With what the computer has kept of the last time.
-    fn sign_in_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn sign_in_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let place = self.settings.server.clone();
-        let kept = cx.read_credentials(STORE);
+        let kept = cx.read_credentials(&store());
         self.on_server.busy = true;
         cx.spawn_in(window, async move |this, cx| {
             // a computer without such a store has nothing
@@ -291,9 +392,16 @@ impl Editor {
 
     fn is_in(&mut self, person: Person, window: &mut Window, cx: &mut Context<Self>) {
         self.on_server.changing = person.new_password;
-        self.on_server.tab = Tab::default();
+        // who has only this to do sees it at once; and somebody may have asked for it
+        if person.kind == Kind::Linguist {
+            self.on_server.tab = Tab::Mine;
+        } else if self.on_server.tab != Tab::Mine {
+            self.on_server.tab = Tab::default();
+        }
         self.on_server.person = Some(person);
+        self.look_for_update(cx);
         if !self.on_server.changing {
+            self.send_waiting(window, cx);
             self.read_server(window, cx);
         }
     }
@@ -306,7 +414,10 @@ impl Editor {
         let asked = SignIn {
             user: boxes.user.read(cx).value().trim().to_owned(),
             password: boxes.password.read(cx).value().to_string(),
-            device: tw("server.device", &[&std::env::consts::OS]),
+            device: tw(
+                "server.device",
+                &[&env!("CARGO_PKG_VERSION"), &std::env::consts::OS],
+            ),
         };
         // a password that was given has to be typed once only
         if let Some(given) = &self.on_server.boxes {
@@ -331,7 +442,7 @@ impl Editor {
                     return this.say_bad(tw("server.needs", &[&what]), cx);
                 }
             };
-            let kept = cx.write_credentials(STORE, &person.user, server.token().as_bytes());
+            let kept = cx.write_credentials(&store(), &person.user, server.token().as_bytes());
             cx.spawn(async move |this, cx| {
                 if kept.await.is_err() {
                     this.update(cx, |this: &mut Self, cx| this.say(t("online.not_kept"), cx))
@@ -386,10 +497,15 @@ impl Editor {
         let old = std::mem::take(&mut self.on_server);
         self.on_server = OnServer {
             boxes: old.boxes,
+            shelves: Shelves {
+                boxes: old.shelves.boxes,
+                ..Shelves::default()
+            },
             server: Server::new(self.settings.server.clone(), "").ok(),
+            tab: old.tab,
             ..OnServer::default()
         };
-        let gone = cx.delete_credentials(STORE);
+        let gone = cx.delete_credentials(&store());
         cx.background_executor()
             .spawn(async move {
                 gone.await.ok();
@@ -415,6 +531,7 @@ impl Editor {
     /// Reads the part of the page that is shown.
     pub fn read_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.on_server.tab {
+            Tab::Mine => self.read_mine(window, cx),
             Tab::Projects => self.with_server(
                 |s| s.get::<Vec<Listed>>("/projects"),
                 |this, all, window, cx| {
@@ -435,6 +552,8 @@ impl Editor {
                 window,
                 cx,
             ),
+            Tab::Library => self.read_library_there(window, cx),
+            Tab::Care => self.read_care(window, cx),
             Tab::Book => self.with_server(
                 |s| {
                     Ok((
@@ -455,14 +574,16 @@ impl Editor {
     pub fn open_on_server(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         let work = move |s: &Server| {
             let opened: Opened = s.get(&format!("/projects/{id}"))?;
+            let uses = uses_of(s, &opened)?;
             if !opened.about.manager {
-                return Ok((opened, None, Vec::new()));
+                return Ok((opened, uses, None, Vec::new(), Vec::new()));
             }
             let team: Team = s.get(&format!("/projects/{id}/team"))?;
-            Ok((opened, Some(team), s.get("/people")?))
+            let library = s.get("/library")?;
+            Ok((opened, uses, Some(team), s.get("/people")?, library))
         };
         let then = |this: &mut Self,
-                    (opened, team, people): (Opened, _, _),
+                    (opened, uses, team, people, library): (Opened, _, _, _, _),
                     _: &mut Window,
                     _: &mut Context<Self>| {
             let page = &mut this.on_server;
@@ -475,21 +596,67 @@ impl Editor {
             }
             (page.opened, page.team, page.people) = (Some(opened), team, people);
             page.shown = None;
+            (page.shelves.uses, page.shelves.all) = (uses, library);
         };
         self.with_server(work, then, window, cx);
     }
 
-    fn put_there(&mut self, file: &Path, gone: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Sends a project file, and then what it uses. `gone`: it was only a copy for this.
+    fn put_there(
+        &mut self,
+        file: &Path,
+        gone: bool,
+        uses: Option<(ProjectUses, Settings)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let file = file.to_path_buf();
+        let without = self.on_server.shelves.without;
+        let library = self.library();
         let work = move |s: &Server| {
+            // one that is not open is looked into
+            let (uses, places) = match uses {
+                Some((uses, places)) => (Ok(uses), Ok(places)),
+                None => {
+                    let project = Project::open(&file, "")?;
+                    let places = crate::sharing::places(&project, &file, &library);
+                    (ProjectUses::of(&project, &file), places)
+                }
+            };
+            let uses = if without {
+                Ok(ProjectUses::default())
+            } else {
+                uses
+            };
             let sent = s.send_file::<Listed>("/projects", &file);
             if gone {
                 let _ = std::fs::remove_file(&file);
             }
-            sent
+            let (new, uses) = (sent?, uses?);
+            let (mut n, mut errors) = (0, Vec::new());
+            let places = places?;
+            if !places.is_empty() {
+                errors.extend(s.give_settings(new.id, &places)?);
+            }
+            for (target, files) in uses.files {
+                let languages = [uses.source.clone(), Some(target)];
+                let [Some(source), Some(target)] = languages else {
+                    continue;
+                };
+                let (some, more) = s.put_uses(new.id, &[source, target], &files)?;
+                n += some;
+                errors.extend(more);
+            }
+            Ok((new, n, errors))
         };
-        let then = |this: &mut Self, new: Listed, window: &mut Window, cx: &mut Context<Self>| {
-            this.say(tw("server.project.there", &[&new.name]), cx);
+        let then = |this: &mut Self,
+                    (new, n, errors): (Listed, usize, Vec<Error>),
+                    window: &mut Window,
+                    cx: &mut Context<Self>| {
+            this.say(tw("server.project.there", &[&new.name, &n]), cx);
+            for e in errors {
+                this.say_bad(e.to_string(), cx);
+            }
             let id = new.id;
             this.on_server.projects.insert(0, new);
             this.open_on_server(id, window, cx);
@@ -505,9 +672,13 @@ impl Editor {
         };
         let to = std::env::temp_dir().join(format!("omegaq-{}.sent", std::process::id()));
         let _ = std::fs::remove_file(&to);
-        let done = o.work.copy_to(&to);
-        if self.tell(done, cx).is_some() {
-            self.put_there(&to, true, window, cx);
+        let library = self.library();
+        let done = o
+            .work
+            .copy_to(&to)
+            .and_then(|()| Ok((o.work.used_by_project()?, o.work.places(&library)?)));
+        if let Some(uses) = self.tell(done, cx) {
+            self.put_there(&to, true, Some(uses), window, cx);
         }
     }
 
@@ -517,7 +688,7 @@ impl Editor {
                     window: &mut Window,
                     cx: &mut Context<Self>| {
             if let Some(file) = files.first() {
-                this.put_there(file, false, window, cx);
+                this.put_there(file, false, None, window, cx);
             }
         };
         self.ask_files(t("server.project.file"), false, then, window, cx);
@@ -587,8 +758,14 @@ impl Editor {
         };
         let path = format!("/projects/{id}/documents/{document}/{}", language.code());
         let work = move |s: &Server| s.get::<Rows>(&path);
-        let then = |this: &mut Self, rows, _: &mut Window, _: &mut Context<Self>| {
-            this.on_server.shown = Some((name, language, rows));
+        let then = move |this: &mut Self, rows, _: &mut Window, _: &mut Context<Self>| {
+            this.on_server.shelves.matches = None;
+            this.on_server.shown = Some(Shown {
+                document,
+                name,
+                language,
+                rows,
+            });
         };
         self.with_server(work, then, window, cx);
     }

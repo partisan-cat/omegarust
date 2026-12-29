@@ -1,8 +1,8 @@
-OmegaQ Editor {version}
+{app} {version}
 
 A program to translate documents, with translation memories, term bases and QA. Free software: GPL-3.0-or-later, see
 LICENSE.txt. The libraries it is made with, and their licences, are in THIRD-PARTY.txt.
-
+{made}
 {how}
 
 This is an early version. Keep a copy of the projects you work on, and tell us what goes wrong:

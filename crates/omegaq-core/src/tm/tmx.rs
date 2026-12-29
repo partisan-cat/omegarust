@@ -32,6 +32,46 @@ const BEFORE: [&str; 2] = ["x-context-pre", "prev"];
 const AFTER: [&str; 2] = ["x-context-post", "next"];
 const DOCUMENT: [&str; 2] = ["x-document", "file"];
 
+/// The most bytes between two marks of the file, such as the text of a segment. A larger one would only fill the memory.
+const PART: usize = 16 * 1024 * 1024;
+
+/// Reads for a parser that takes in everything up to the next mark, however long that is.
+struct Bounded<R> {
+    from: R,
+    left: usize,
+}
+
+impl<R: BufRead> Read for Bounded<R> {
+    fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.fill_buf()?.read(to)?;
+        self.consume(n);
+        Ok(n)
+    }
+}
+
+impl<R: BufRead> BufRead for Bounded<R> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        if self.left == 0 {
+            return Err(std::io::Error::other("> 16 MB"));
+        }
+        self.from.fill_buf()
+    }
+
+    fn consume(&mut self, n: usize) {
+        // each mark begins anew
+        let ended = self
+            .from
+            .fill_buf()
+            .is_ok_and(|b| b.get(..n).is_some_and(|b| b.contains(&b'>')));
+        self.left = if ended {
+            PART
+        } else {
+            self.left.saturating_sub(n)
+        };
+        self.from.consume(n);
+    }
+}
+
 /// Reads any encoding as UTF-8.
 struct AsUtf8<R> {
     from: R,
@@ -367,7 +407,10 @@ pub fn languages(from: impl Read) -> Result<(String, Vec<String>)> {
 /// When the file cannot be read to its end, or is not TMX.
 pub fn import(from: impl Read, tm: &mut Memory) -> Result<Imported> {
     let utf8 = AsUtf8::new(from)?;
-    let mut xml = Reader::from_reader(BufReader::with_capacity(64 * 1024, utf8));
+    let mut xml = Reader::from_reader(Bounded {
+        from: BufReader::with_capacity(64 * 1024, utf8),
+        left: PART,
+    });
     tm.together(|tm| read(&mut xml, tm))
 }
 

@@ -450,6 +450,9 @@ pub fn line(look: Look, name: String, choice: impl IntoElement) -> AnyElement {
 
 impl Editor {
     pub fn open_query_window(&mut self, of: For, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(of, For::Project) && !self.may_set(cx) {
+            return;
+        }
         let library = self.library();
         let had = library.query_format();
         let (sheet, folder) = match &of {
@@ -707,6 +710,10 @@ impl Editor {
                     .pt_1()
                     .into_any_element(),
             );
+            if self.is_copy() && matches!(setup.of, For::Project) {
+                let help = self.hint(t("away.shared_file"));
+                out.push(help.pt_1().into_any_element());
+            }
         }
         if chosen.is_none() {
             return out;
@@ -959,6 +966,10 @@ impl Editor {
             tw("online.link.help", &[&service.name()])
         };
         out.push(self.hint(help).pt_1().into_any_element());
+        if self.is_copy() && matches!(setup.of, For::Project) {
+            let help = self.hint(t("away.shared_link"));
+            out.push(help.pt_1().into_any_element());
+        }
         out
     }
 
@@ -1276,6 +1287,8 @@ impl Editor {
                 let Some(o) = &mut self.open else {
                     return;
                 };
+                // the others have another library
+                let own = own.or_else(|| o.work.away().map(|_| setup.format.clone()));
                 let mut sheet = spot.sheet(own);
                 if let Spot::File(file) = &spot {
                     sheet.file = beside(o.work.path(), file);

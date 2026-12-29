@@ -23,7 +23,8 @@ use crate::{
 };
 
 /// How far a document is in a language.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Stand {
     pub segments: usize,
     /// They have a translation, confirmed or not.
@@ -63,7 +64,8 @@ pub struct Details {
 }
 
 /// A document that was taken out and can be put back.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Removed {
     pub id: DocumentId,
     pub name: String,
@@ -90,7 +92,7 @@ fn ending(name: &str) -> String {
 }
 
 /// Whether a document can have this name on every system.
-fn can_be(name: &str) -> bool {
+pub(super) fn can_be(name: &str) -> bool {
     !name.is_empty()
         && !name.contains(|c: char| c.is_control() || "<>:\"/\\|?*".contains(c))
         && !name.ends_with(['.', ' '])
@@ -199,6 +201,7 @@ impl Project {
     /// # Errors
     /// When the project has the language, or a document cannot be read any more. The project is then as it was.
     pub fn add_language(&mut self, language: &Language) -> Result<NewLanguage> {
+        self.at_home()?;
         if *language == self.source {
             return Err(Error::new("project.same_language", &[language]));
         }
@@ -372,6 +375,7 @@ impl Project {
     /// # Errors
     /// When there is a document of that name, a file cannot have it, or its ending is that of another kind of file.
     pub fn rename_document(&mut self, id: DocumentId, name: &str) -> Result<()> {
+        self.at_home()?;
         let name = name.trim();
         let documents = self.documents()?;
         let old = documents.iter().find(|d| d.id == id);
@@ -408,6 +412,7 @@ impl Project {
     /// # Errors
     /// When it is not there, or the file cannot be written.
     pub fn remove_document(&mut self, id: DocumentId) -> Result<()> {
+        self.at_home()?;
         let person = person_id(&self.db, &self.person)?;
         // its name is free for another one
         let done = self.db.execute(
@@ -418,7 +423,7 @@ impl Project {
         if done == 0 {
             return Err(Error::new("document.missing", &[]));
         }
-        self.undo.clear();
+        self.forget_undo();
         Ok(())
     }
 
@@ -457,6 +462,7 @@ impl Project {
     /// # Errors
     /// When there is another one of its name now, or the file cannot be written.
     pub fn put_back_document(&mut self, id: DocumentId) -> Result<()> {
+        self.at_home()?;
         let name = self.removed_name(id)?;
         self.free(&self.documents()?, id, &name)?;
         self.db.execute(
@@ -471,6 +477,7 @@ impl Project {
     /// # Errors
     /// When it was not taken out, or the file cannot be written.
     pub fn delete_document(&mut self, id: DocumentId) -> Result<()> {
+        self.at_home()?;
         self.remember_document(id)?;
         self.removed_name(id)?;
         self.db

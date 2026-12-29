@@ -15,6 +15,7 @@ workspace = true
 argon2 = "0.6"
 axum = { version = "0.8", default-features = false }
 base64 = "0.23"
+fs4 = { version = "1.1", default-features = false }
 getrandom = "0.4"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
@@ -32,5 +33,6 @@ tokio-rustls = { version = "0.26", default-features = false }
 tower-service = "0.3"
 
 [dev-dependencies]
+omegaq-load = { version = "0.6.0", path = "../omegaq-load" }
 omegaq-net = { version = "0.6.0", path = "../omegaq-net" }
 ureq = { version = "3.6", default-features = false }

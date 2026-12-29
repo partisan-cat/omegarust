@@ -21,9 +21,13 @@ use omegaq_core::{
     formats::{Options, read_file},
     message::text,
     project::{Choices, DocumentId, Fate, Sums, Takes, Update, Version},
+    wire::{Build, Built, Inventory, Looked},
 };
 
+use omegaq_net::{Of, Server};
+
 use crate::{
+    building::{Newest, updates},
     editor::{Editor, Page},
     pages::Coming,
     side::time,
@@ -37,13 +41,17 @@ struct Newer {
     path: PathBuf,
     /// What is in it, as it was when it was chosen.
     bytes: Result<Vec<u8>>,
-    /// It is a version that the project keeps, and not a file on the disk.
-    kept: bool,
+    /// It is this version, which the project keeps, and not a file on the disk.
+    kept: Option<DocumentId>,
+    /// Its name on the server, where it waits.
+    arrival: Option<String>,
     /// Of which one; nobody knows yet if it is `None`.
     document: Option<DocumentId>,
     /// How somebody said that it is read.
     how: Option<Options>,
-    read: Option<Result<Update>>,
+    read: Option<Result<Looked>>,
+    /// The same with all that is needed to take it, if the project is here.
+    update: Option<Update>,
     /// What would become of the segments, by language; one line for all if it is the same for them.
     sums: Vec<(Option<Language>, Sums)>,
 }
@@ -56,6 +64,10 @@ pub struct Updating {
     view: bool,
     /// The versions that the translations can come from, when there is one file.
     versions: Vec<Version>,
+    /// The server is comparing them.
+    pub waits: bool,
+    /// How often it was asked: an answer to an earlier question does not count.
+    asked: usize,
 }
 
 /// The earlier versions of a document.
@@ -68,12 +80,46 @@ pub struct Versions {
 }
 
 impl Updating {
-    fn ready(&self) -> impl Iterator<Item = &Update> {
-        let read = self
-            .files
+    fn ready(&self) -> impl Iterator<Item = &Newer> {
+        let ready = |f: &&Newer| matches!(&f.read, Some(Ok(l)) if l.ready);
+        self.files.iter().filter(ready)
+    }
+
+    /// What the server needs to know about the files that have a document.
+    fn there(&self, only_ready: bool) -> Vec<Newest> {
+        let ready = |f: &&Newer| !only_ready || matches!(&f.read, Some(Ok(l)) if l.ready);
+        let all = self.files.iter().filter(ready).filter_map(|f| {
+            Some(Newest {
+                document: f.document?,
+                path: f.path.clone(),
+                arrival: f.arrival.clone(),
+                version: f.kept,
+                how: f.how.clone(),
+            })
+        });
+        all.collect()
+    }
+}
+
+impl Newer {
+    /// One line for all languages if it is the same for them.
+    fn sum_up(&mut self) {
+        self.sums.clear();
+        let Some(Ok(looked)) = &self.read else {
+            return;
+        };
+        let all = looked
+            .sums
             .iter()
-            .filter_map(|f| f.read.as_ref()?.as_ref().ok());
-        read.filter(|u| u.is_ready())
+            .map(|(l, s)| (Some(l.clone()), s.clone()));
+        self.sums = all.collect();
+        if self.sums.windows(2).all(|w| w[0].1 == w[1].1) {
+            let several = self.sums.len() > 1;
+            self.sums.truncate(1);
+            if several {
+                self.sums.iter_mut().for_each(|s| s.0 = None);
+            }
+        }
     }
 }
 
@@ -96,13 +142,19 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.link.as_ref().is_some_and(|l| l.inventory.is_none()) {
+            let then = move |this: &mut Self, _, window: &mut Window, cx: &mut Context<Self>| {
+                this.ask_newer(document, choices, window, cx);
+            };
+            return self.with_inventory(then, window, cx);
+        }
         self.ask_files(
             t("update.ask"),
             document.is_none(),
             move |this, files, window, cx| {
                 let read = |path: PathBuf| {
                     let bytes = read_file(&path);
-                    (path, bytes)
+                    (path, bytes, None)
                 };
                 let files = files.into_iter().map(read).collect();
                 this.begin_updating(files, document, choices, window, cx);
@@ -114,7 +166,7 @@ impl Editor {
 
     fn begin_updating(
         &mut self,
-        files: Vec<(PathBuf, Result<Vec<u8>>)>,
+        files: Vec<(PathBuf, Result<Vec<u8>>, Option<DocumentId>)>,
         document: Option<DocumentId>,
         choices: Choices,
         window: &mut Window,
@@ -127,26 +179,24 @@ impl Editor {
         let mut there = if more { self.updating.take() } else { None }.unwrap_or_default();
         self.enter_page(Page::Update, window, cx);
         self.coming = None;
-        let Some(o) = &self.open else {
-            return;
-        };
+        let documents = self.documents_here();
         if !more {
             there.choices = choices;
         }
-        for (path, bytes) in files {
+        for (path, bytes, kept) in files {
             if there.files.iter().any(|f| f.path == path) {
                 continue;
             }
             let name = file_name(&path).to_lowercase();
             // the one of that name
             let of = document.or_else(|| {
-                let all = o.work.documents();
-                let same = all.iter().find(|d| d.name.to_lowercase() == name);
-                same.map(|d| d.id)
+                let same = documents.iter().find(|(_, n)| n.to_lowercase() == name);
+                same.map(|(id, _)| *id)
             });
             there.files.push(Newer {
-                // only a name
-                kept: path.parent().is_none_or(|p| p.as_os_str().is_empty()),
+                kept,
+                arrival: None,
+                update: None,
                 path,
                 bytes,
                 document: of,
@@ -156,15 +206,17 @@ impl Editor {
             });
         }
         self.updating = Some(there);
-        self.read_newer(cx);
+        self.read_newer(window, cx);
     }
 
     /// Reads and compares the files again.
-    fn read_newer(&mut self, cx: &mut Context<Self>) {
+    fn read_newer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.link.is_some() {
+            return self.read_newer_there(window, cx);
+        }
         let (Some(o), Some(u)) = (&mut self.open, &mut self.updating) else {
             return;
         };
-        let languages = o.work.languages();
         u.versions = match u.files.as_slice() {
             [one] => one
                 .document
@@ -184,40 +236,97 @@ impl Editor {
                 taken.push(d);
                 let bytes = file.bytes.as_ref().map_err(Clone::clone)?;
                 let name = file_name(&file.path);
-                o.work
-                    .read_update(d, &name, bytes, file.how.as_ref(), &u.choices)
+                let read = (o.work).read_update(d, &name, bytes, file.how.as_ref(), &u.choices)?;
+                let looked = read.looked();
+                file.update = Some(read);
+                Ok(looked)
             });
-            file.sums.clear();
-            if let Some(Ok(read)) = &file.read {
-                let all = languages.iter().map(|l| (Some(l.clone()), read.sums(l)));
-                file.sums = all.collect();
-                if file.sums.windows(2).all(|w| w[0].1 == w[1].1) {
-                    file.sums.truncate(1);
-                    if languages.len() > 1 {
-                        file.sums.iter_mut().for_each(|s| s.0 = None);
-                    }
-                }
-            }
+            file.sum_up();
         }
         cx.notify();
+    }
+
+    /// The same by the server.
+    fn read_newer_there(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(link), Some(u)) = (&self.link, &mut self.updating) else {
+            return;
+        };
+        let of = |d: DocumentId| {
+            let all = link.inventory.as_ref().map_or(&[][..], |i| &i.versions);
+            let own = all.iter().find(|(id, _)| *id == d);
+            own.map(|(_, v)| v.clone()).unwrap_or_default()
+        };
+        u.versions = match u.files.as_slice() {
+            [one] => one.document.map(of).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        if !u.versions.iter().any(|v| Some(v.id) == u.choices.from) {
+            u.choices.from = None;
+        }
+        u.asked += 1;
+        let (asked, choices) = (u.asked, u.choices.clone());
+        for f in &mut u.files {
+            f.read = None;
+            f.sums.clear();
+        }
+        let mut all = u.there(false);
+        u.waits = !all.is_empty();
+        cx.notify();
+        if all.is_empty() {
+            return;
+        }
+        let work = move |s: &Server, of: &Of| {
+            for one in &mut all {
+                if one.version.is_none() && one.arrival.is_none() {
+                    one.arrival = Some(s.arrive(of.project, &one.path)?);
+                }
+            }
+            let looked = s.look_at_updates(of.project, &updates(&all, &choices))?;
+            Ok(all.into_iter().zip(looked).collect::<Vec<_>>())
+        };
+        let then = move |this: &mut Self,
+                         all: Vec<(Newest, Result<Looked>)>,
+                         _: &mut Window,
+                         cx: &mut Context<Self>| {
+            let Some(u) = this.updating.as_mut() else {
+                return;
+            };
+            for (newest, looked) in all {
+                let Some(f) = u.files.iter_mut().find(|f| f.path == newest.path) else {
+                    continue;
+                };
+                f.arrival = newest.arrival;
+                if u.asked == asked {
+                    f.read = Some(looked);
+                    f.sum_up();
+                }
+            }
+            u.waits &= u.asked != asked;
+            cx.notify();
+        };
+        self.with_there(work, then, window, cx);
     }
 
     fn change_updating(
         &mut self,
         change: impl FnOnce(&mut Updating),
         again: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(u) = &mut self.updating {
             change(u);
         }
         if again {
-            self.read_newer(cx);
+            self.read_newer(window, cx);
         }
         cx.notify();
     }
 
     fn take_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.link.is_some() {
+            return self.take_updates_there(window, cx);
+        }
         let (Some(o), Some(u)) = (&mut self.open, &self.updating) else {
             return;
         };
@@ -225,7 +334,7 @@ impl Editor {
             let day = moment(omegaq_core::project::Project::time());
             tw("update.view.name", &[&day])
         });
-        let ready: Vec<&Update> = u.ready().collect();
+        let ready: Vec<&Update> = u.ready().filter_map(|f| f.update.as_ref()).collect();
         let n = ready.len();
         let ids: Vec<_> = ready.iter().map(|u| u.document).collect();
         let done = o.work.update_documents(&ready, &u.choices, view.as_deref());
@@ -245,17 +354,62 @@ impl Editor {
         self.happened(When::Update, &ids, &languages, window, cx);
     }
 
+    fn take_updates_there(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(o), Some(u)) = (&self.open, &self.updating) else {
+            return;
+        };
+        let to = o.work.language().clone();
+        let view = u.view.then(|| {
+            let day = moment(omegaq_core::project::Project::time());
+            tw("update.view.name", &[&day])
+        });
+        let ready = u.there(true);
+        let n = ready.len();
+        let build = Build::Update(updates(&ready, &u.choices));
+        let then = move |this: &mut Self,
+                         built: Built,
+                         filled: Vec<String>,
+                         window: &mut Window,
+                         cx: &mut Context<Self>| {
+            this.updating = None;
+            let new = built.to_do.into_iter().find(|(l, _)| *l == to);
+            let list = view.zip(new.map(|(_, all)| all));
+            this.fetch_again(built.documents.first().copied(), list, window, cx);
+            let mut said = vec![tw("update.done", &[&n])];
+            if built.delivered > 0 {
+                said.push(tw("building.delivered", &[&built.delivered]));
+            }
+            said.extend(filled);
+            this.say(said.join("\n"), cx);
+        };
+        self.arrive_there(When::Update, move |_, _| Ok(build), then, window, cx);
+    }
+
     fn save_update_report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(o), Some(u)) = (&self.open, &self.updating) else {
             return;
         };
-        let ready: Vec<&Update> = u.ready().collect();
+        if self.link.is_some() {
+            let asked = updates(&u.there(true), &u.choices);
+            let work = move |s: &Server, of: &Of| s.report_on_updates(of.project, &asked);
+            let then = |this: &mut Self, report, window: &mut Window, cx: &mut Context<Self>| {
+                this.write_update_report(report, window, cx);
+            };
+            return self.with_there(work, then, window, cx);
+        }
+        let ready: Vec<&Update> = u.ready().filter_map(|f| f.update.as_ref()).collect();
         let report = o.work.update_report(&ready);
-        let folder = o.work.path().parent().unwrap_or(Path::new("")).to_owned();
-        let name = tw("update.report.file", &[&o.work.name()]);
-        let Some(report) = self.tell(report, cx) else {
+        if let Some(report) = self.tell(report, cx) {
+            self.write_update_report(report, window, cx);
+        }
+    }
+
+    fn write_update_report(&mut self, report: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(o) = &self.open else {
             return;
         };
+        let folder = self.folder_to_write(o);
+        let name = tw("update.report.file", &[&o.work.name()]);
         self.ask_new_file(
             &folder,
             &name,
@@ -269,6 +423,14 @@ impl Editor {
             window,
             cx,
         );
+    }
+
+    /// Beside the project, or among the person's own documents if it is a copy.
+    fn folder_to_write(&self, o: &crate::editor::Open) -> PathBuf {
+        if self.link.is_some() {
+            return dirs::document_dir().unwrap_or_default();
+        }
+        o.work.path().parent().unwrap_or(Path::new("")).to_owned()
     }
 
     // ------------------------------------------------------------------ the page
@@ -340,7 +502,12 @@ impl Editor {
         };
         let bad = |said: String| div().text_color(look.error).child(said).into_any_element();
         let mut parts: Vec<AnyElement> = Vec::new();
+        let waits = self.updating.as_ref().is_some_and(|u| u.waits);
         match &file.read {
+            None if file.document.is_some() && waits => {
+                parts.push(self.hint(t("building.compares")).into_any_element());
+            }
+            None if file.document.is_some() => {}
             None => parts.push(bad(t("update.which"))),
             Some(Err(e)) => parts.push(bad(e.to_string())),
             Some(Ok(read)) => {
@@ -348,14 +515,14 @@ impl Editor {
                     let said = f.said.clone();
                     parts.push(if f.stops { bad(said) } else { warn(said) });
                 }
-                if !read.is_ready() {
+                if !read.ready {
                     parts.push(self.hint(t("update.columns.help")).into_any_element());
                 } else {
                     parts.push(self.sums_table(&file.sums));
                     if file.sums.iter().any(|(_, s)| s.is_another()) {
                         parts.push(warn(t("update.another")));
                     }
-                    if read.is_same() {
+                    if read.same {
                         parts.push(self.hint(t("update.same")).into_any_element());
                     }
                     let cut: usize = file.sums.iter().map(|(_, s)| s.cut_again).sum();
@@ -365,7 +532,8 @@ impl Editor {
                 }
             }
         }
-        let table = !file.kept && matches!(&file.read, Some(Ok(r)) if r.options().table.is_some());
+        let table =
+            file.kept.is_none() && matches!(&file.read, Some(Ok(r)) if r.options.table.is_some());
         let choosing = self.coming.as_ref().and_then(|c| {
             let same = c.files.first().is_some_and(|(p, _)| *p == file.path);
             c.reading.as_ref().filter(|_| same)
@@ -406,9 +574,9 @@ impl Editor {
                             .ghost()
                             .xsmall()
                             .label(t("new.files.remove"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 this.coming = None;
-                                this.change_updating(|u| drop(u.files.remove(i)), true, cx);
+                                this.change_updating(|u| drop(u.files.remove(i)), true, window, cx);
                             })),
                     ),
             )
@@ -418,12 +586,7 @@ impl Editor {
     }
 
     fn which_document(&self, i: usize, file: &Newer, cx: &mut Context<Self>) -> impl IntoElement {
-        let all = self
-            .open
-            .as_ref()
-            .map(|o| o.work.documents())
-            .unwrap_or_default();
-        let all: Vec<(DocumentId, String)> = all.iter().map(|d| (d.id, d.name.clone())).collect();
+        let all = self.documents_here();
         let now = all.iter().find(|(id, _)| Some(*id) == file.document);
         let label = now.map_or_else(|| t("update.choose"), |(_, name)| name.clone());
         let (this, chosen) = (cx.entity().downgrade(), file.document);
@@ -436,7 +599,7 @@ impl Editor {
                     let (this, id) = (this.clone(), *id);
                     let item = PopupMenuItem::new(name.clone())
                         .checked(Some(id) == chosen)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, window, cx| {
                             this.update(cx, |this, cx| {
                                 this.change_updating(
                                     |u| {
@@ -446,6 +609,7 @@ impl Editor {
                                         }
                                     },
                                     true,
+                                    window,
                                     cx,
                                 );
                             })
@@ -475,13 +639,14 @@ impl Editor {
                     }
                 },
                 true,
+                window,
                 cx,
             );
         }
         let Some(Ok(read)) = &file.read else {
             return;
         };
-        let options = read.options().clone();
+        let options = read.options.clone();
         let (source, targets) = self.coming_languages(cx);
         let mut coming = Coming::new(window, cx);
         coming.add(path, &source, &targets, cx);
@@ -532,10 +697,10 @@ impl Editor {
                 RadioGroup::vertical(id)
                     .children(radios.map(|(i, l)| Radio::new((id, i)).label(l)))
                     .selected_index(Some(now))
-                    .on_change(move |i, _, cx| {
+                    .on_change(move |i, window, cx| {
                         let i = *i;
                         this.update(cx, |this, cx| {
-                            this.change_updating(|u| set(&mut u.choices, i), false, cx);
+                            this.change_updating(|u| set(&mut u.choices, i), false, window, cx);
                         })
                         .ok();
                     })
@@ -546,10 +711,10 @@ impl Editor {
                 Checkbox::new(id)
                     .label(t(key))
                     .checked(on)
-                    .on_change(move |on, _, cx| {
+                    .on_change(move |on, window, cx| {
                         let on = *on;
                         this.update(cx, |this, cx| {
-                            this.change_updating(|u| set(u, on), again, cx);
+                            this.change_updating(|u| set(u, on), again, window, cx);
                         })
                         .ok();
                     })
@@ -684,9 +849,14 @@ impl Editor {
                             menu = menu.item(
                                 PopupMenuItem::new(name.clone())
                                     .checked(id == from)
-                                    .on_click(move |_, _, cx| {
+                                    .on_click(move |_, window, cx| {
                                         this.update(cx, |this, cx| {
-                                            this.change_updating(|u| u.choices.from = id, true, cx);
+                                            this.change_updating(
+                                                |u| u.choices.from = id,
+                                                true,
+                                                window,
+                                                cx,
+                                            );
                                         })
                                         .ok();
                                     }),
@@ -706,16 +876,35 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.link.is_some() {
+            let then = move |this: &mut Self,
+                             all: Inventory,
+                             window: &mut Window,
+                             cx: &mut Context<Self>| {
+                let own = all.versions.into_iter().find(|(d, _)| *d == document);
+                this.these_versions(document, own.map(|v| v.1).unwrap_or_default(), window, cx);
+            };
+            return self.with_inventory(then, window, cx);
+        }
         let Some(o) = &self.open else {
             return;
         };
-        let documents = o.work.documents();
-        let name = documents.iter().find(|d| d.id == document);
-        let name = name.map(|d| d.name.clone()).unwrap_or_default();
         let all = o.work.versions(document);
-        let Some(all) = self.tell(all, cx) else {
-            return;
-        };
+        if let Some(all) = self.tell(all, cx) {
+            self.these_versions(document, all, window, cx);
+        }
+    }
+
+    fn these_versions(
+        &mut self,
+        document: DocumentId,
+        all: Vec<Version>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut documents = self.documents_here().into_iter();
+        let name = documents.find(|(id, _)| *id == document).map(|(_, n)| n);
+        let name = name.unwrap_or_default();
         self.enter_page(Page::Versions, window, cx);
         self.versions = Some(Versions {
             document,
@@ -795,7 +984,9 @@ impl Editor {
                                 )
                                 .when(sure, |b| b.danger())
                                 .on_click(cx.listener(
-                                    move |this, _, _, cx| this.delete_version(document, id, cx),
+                                    move |this, _, window, cx| {
+                                        this.delete_version(document, id, window, cx);
+                                    },
                                 )),
                             ),
                     )
@@ -818,9 +1009,17 @@ impl Editor {
         let Some(o) = &self.open else {
             return;
         };
-        let bytes = o.work.version_file(document, version);
+        // the server has it
+        let bytes = match self.link {
+            Some(_) => Ok(Vec::new()),
+            None => o.work.version_file(document, version),
+        };
         let name = self.versions.as_ref().map(|v| v.name.clone());
-        let file = (PathBuf::from(name.unwrap_or_default()), bytes);
+        let file = (
+            PathBuf::from(name.unwrap_or_default()),
+            bytes,
+            Some(version),
+        );
         let choices = Choices {
             from: Some(version),
             ..Choices::default()
@@ -838,9 +1037,23 @@ impl Editor {
         let (Some(o), Some(v)) = (&self.open, &self.versions) else {
             return;
         };
-        let folder = o.work.path().parent().unwrap_or(Path::new("")).to_owned();
-        let bytes = o.work.version_file(document, version);
+        let folder = self.folder_to_write(o);
         let name = v.name.clone();
+        if self.link.is_some() {
+            let then =
+                move |this: &mut Self, to: PathBuf, window: &mut Window, cx: &mut Context<Self>| {
+                    let file = to.clone();
+                    let work =
+                        move |s: &Server, of: &Of| s.version(of.project, document, version, &file);
+                    let then =
+                        move |this: &mut Self, (), _: &mut Window, cx: &mut Context<Self>| {
+                            this.say_with_file(tw("export.done", &[&to.display()]), &to, cx);
+                        };
+                    this.with_there(work, then, window, cx);
+                };
+            return self.ask_new_file(&folder, &name, then, window, cx);
+        }
+        let bytes = o.work.version_file(document, version);
         let Some(bytes) = self.tell(bytes, cx) else {
             return;
         };
@@ -863,12 +1076,22 @@ impl Editor {
         &mut self,
         document: DocumentId,
         version: DocumentId,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (Some(o), Some(v)) = (&mut self.open, &mut self.versions) else {
             return;
         };
-        if v.sure == Some(version) {
+        if v.sure == Some(version) && self.link.is_some() {
+            v.sure = None;
+            let build = Build::DeleteVersion { document, version };
+            let then = move |this: &mut Self, _, _: &mut Window, _: &mut Context<Self>| {
+                if let Some(v) = &mut this.versions {
+                    v.all.retain(|v| v.id != version);
+                }
+            };
+            self.build_there(move |_, _| Ok(build), then, window, cx);
+        } else if v.sure == Some(version) {
             let done = o.work.delete_version(document, version);
             v.sure = None;
             v.all.retain(|v| v.id != version || done.is_err());

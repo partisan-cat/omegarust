@@ -1,0 +1,44 @@
+# The server of one customer; %i is the customer's name. Written by "omegaq-server customer".
+[Unit]
+Description=OmegaQ server of %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=omegaq-%i
+Group=omegaq-%i
+ExecStart="{customers}/%i/program" start --data "{customers}/%i/data"
+# what is being answered is finished, and every file is closed
+KillSignal=SIGINT
+TimeoutStopSec=90
+Restart=on-failure
+RestartSec=5
+MemoryMax=2G
+
+# it needs its own folder and a connection to this computer, and gets nothing else
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths="{customers}/%i/data"
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

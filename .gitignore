@@ -7,3 +7,9 @@ dist/
 desktop.ini
 # test files that belong to other projects (docs/SAMPLES.md)
 samples/
+release.key
+# customers' own names, logos and servers (docs/CUSTOMERS.md); the example is for everybody
+/customers/*
+!/customers/example/
+# what omegaq-load makes
+/load/

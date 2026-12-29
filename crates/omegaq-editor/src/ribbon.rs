@@ -245,6 +245,7 @@ const TABS: [(&str, &[Group]); 4] = [
                 commands: &[
                     Command::Library,
                     Command::Server,
+                    Command::MyAssignments,
                     Command::Dashboard,
                     Command::Progress,
                 ],

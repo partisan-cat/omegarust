@@ -394,6 +394,7 @@ impl Project {
     /// # Errors
     /// When there is no segment in it, or the project cannot be read.
     pub fn prepare_kit(&self, path: &Path, wish: &Wish) -> Result<Prepared> {
+        self.at_home()?;
         let language = &wish.language;
         let at = Self::time();
         let slices = self.slices()?;

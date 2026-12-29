@@ -1,0 +1,5 @@
+# A customer that does not exist, to copy from: docs/CUSTOMERS.md says what each line does.
+id = example
+name = Lantern Translate
+server = translate.lantern.example
+support = Questions? Ask the localization team: localization@lantern.example

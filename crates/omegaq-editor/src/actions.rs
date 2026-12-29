@@ -22,7 +22,7 @@ use omegaq_core::{
     actions::{Action, Around, Line, Outcome, What, When, Which},
     library::Pretranslation,
     message,
-    project::{DocumentId, Project, SegmentId},
+    project::{DocumentId, Overwrite, Project, SegmentId},
     workflow::Step,
 };
 
@@ -88,6 +88,10 @@ impl Editor {
         let Some(o) = &self.open else {
             return;
         };
+        // in a project of a server, that is said when it is done there
+        if o.work.away().is_some() {
+            return;
+        }
         let actions = o.work.actions_for(when);
         let Some(actions) = self.tell(actions, cx) else {
             return;
@@ -107,7 +111,7 @@ impl Editor {
         let Some(o) = &self.open else {
             return;
         };
-        if o.work.actions_for(when).is_ok_and(|all| all.is_empty()) {
+        if o.work.away().is_some() || o.work.actions_for(when).is_ok_and(|all| all.is_empty()) {
             return;
         }
         let to = o.work.language().clone();
@@ -336,7 +340,9 @@ impl Editor {
         change(&mut all);
         match whose {
             Whose::Open => {
-                if let Some(o) = &mut self.open {
+                if self.may_set(cx)
+                    && let Some(o) = &mut self.open
+                {
                     let done = o.work.set_actions(&all);
                     self.tell(done, cx);
                 }
@@ -459,6 +465,9 @@ impl Editor {
         let replace = change(|a, new| *a = new);
         // what a newer version made cannot be changed here, only taken out
         let known = action.when != When::Unknown && action.what != What::Unknown;
+        let there = whose == Whose::Open && self.is_copy();
+        let when_there = matches!(action.when, When::Import | When::Update);
+        let not_there = known && there && !(when_there && action.what == What::Pretranslate);
         let when = Self::pick_one(
             ("action-when", i),
             t("auto.when"),
@@ -526,7 +535,10 @@ impl Editor {
                                 .small()
                                 .label(t("auto.now"))
                                 .tooltip(t("auto.now.help"))
-                                .disabled(self.automation.working)
+                                .disabled(
+                                    self.automation.working
+                                        || there && action.what != What::Pretranslate,
+                                )
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.do_now(action, window, cx);
                                 })),
@@ -557,6 +569,10 @@ impl Editor {
                         )),
                     ),
             )
+            .when(not_there, |d| {
+                let said = self.hint(t("auto.not_there")).text_color(look.warning);
+                d.child(said.pt_1().pl(px(28.)))
+            })
             .children(fill)
             .children(which.map(|which| {
                 let line = self.choice_line(t("auto.which"), which);
@@ -567,6 +583,13 @@ impl Editor {
 
     /// Does an action now, for all documents and languages.
     pub fn do_now(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_copy() {
+            if self.may_set(cx) {
+                let (all, nothing) = ((true, true), Overwrite::Nothing);
+                self.pretranslate_there(all, action.fill, nothing, window, cx);
+            }
+            return;
+        }
         let Some(o) = &self.open else {
             return;
         };
@@ -583,12 +606,17 @@ impl Editor {
             return div().into_any_element();
         };
         let mut parts = self.action_list(Whose::Open, cx);
+        if self.is_copy() {
+            let help = self.hint(t("auto.there.help")).pt_2();
+            parts.insert(0, help.into_any_element());
+        }
         let masters = |a: &Action| a.what == What::Master;
         let without: Vec<String> = (o.work.languages().iter())
             .filter(|l| o.work.master(l).is_ok_and(|m| m.is_none()))
             .map(|l| language(l.code()))
             .collect();
-        if self.actions_of(Whose::Open).iter().any(masters) && !without.is_empty() {
+        let masters = !self.is_copy() && self.actions_of(Whose::Open).iter().any(masters);
+        if masters && !without.is_empty() {
             parts.push(
                 div()
                     .pt_3()
